@@ -1,0 +1,227 @@
+//! Sonora 数据模型（前后端共享的序列化结构）
+use serde::{Deserialize, Serialize};
+
+/// 资料库中的一首歌曲
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Track {
+    /// 稳定 ID；旧记录保留原 ID，新记录使用内容 SHA-256。
+    pub id: String,
+    pub path: String,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub file_modified_ms: Option<u64>,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub year: Option<i64>,
+    pub track_no: Option<i64>,
+    pub disc_no: Option<i64>,
+    pub duration_ms: u64,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub bit_depth: Option<u32>,
+    pub bitrate_kbps: Option<u32>,
+    /// 格式标签：MP3 / FLAC / AAC / WAV / OGG / ALAC / DSF / DFF / APE ...
+    pub format: String,
+    /// 封面缓存文件（PNG/JPEG 路径）
+    pub cover_path: Option<String>,
+    pub file_size: u64,
+    /// 加入资料库的时间（unix 秒）
+    pub date_added: i64,
+    /// 当前是否有可用解码器
+    pub supported: bool,
+    /// CUE 分轨：本虚拟曲目在音频文件内的起始偏移（毫秒；0 = 普通整轨）
+    #[serde(default)]
+    pub cue_start_ms: u64,
+    /// ReplayGain 轨道增益（dB，来自标签；None = 未标注）
+    #[serde(default)]
+    pub replay_gain_db: Option<f64>,
+    /// ReplayGain 轨道峰值（线性幅度 0..2，用于防削波上限）
+    #[serde(default)]
+    pub replay_gain_peak: Option<f64>,
+}
+
+/// 播放统计
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct TrackStats {
+    #[serde(default)]
+    pub favorite: bool,
+    pub play_count: u64,
+    pub skip_count: u64,
+    /// 评分 0-5（0 表示未评分）
+    pub rating: u8,
+    /// 最近一次播放（unix 秒）
+    pub last_played: i64,
+}
+
+#[cfg(test)]
+mod stats_compat_tests {
+    #[test]
+    fn existing_stats_load_without_favorite_field() {
+        let stats: super::TrackStats =
+            serde_json::from_str(r#"{"play_count":2,"skip_count":0,"rating":4,"last_played":123}"#)
+                .unwrap();
+        assert!(!stats.favorite);
+        assert_eq!(stats.play_count, 2);
+        assert_eq!(stats.rating, 4);
+    }
+}
+
+/// 智能歌单规则
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct SmartRule {
+    /// artist | album | genre | year | rating | playCount | format | added | title
+    pub field: String,
+    /// contains | equals | gt | lt | gte | lte | inLastDays
+    pub op: String,
+    pub value: String,
+    pub limit: u32,
+    /// title | artist | album | added | playCount | rating | year
+    pub sort_by: String,
+    /// asc | desc
+    pub order: String,
+}
+
+/// 播放列表（含智能歌单）
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub track_ids: Vec<String>,
+    #[serde(default)]
+    pub pinned_track_ids: Vec<String>,
+    #[serde(default)]
+    pub excluded_track_ids: Vec<String>,
+    pub created: i64,
+    pub is_smart: bool,
+    #[serde(default)]
+    pub rule: Option<SmartRule>,
+}
+
+/// 播放器完整状态快照（推送到前端）
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct PlayerState {
+    /// Monotonic engine publication order shared by events and snapshot reads.
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub queue_keys: Vec<String>,
+    #[serde(default)]
+    pub queue_history: Vec<String>,
+    #[serde(default)]
+    pub undo_seconds: u64,
+    #[serde(default)]
+    pub pending_a: Option<u64>,
+    #[serde(default)]
+    pub stop_condition: String,
+    #[serde(default)]
+    pub control_owner: String,
+    #[serde(default)]
+    pub status: String,
+    pub track: Option<Track>,
+    pub playing: bool,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub volume: f64,
+    pub muted: bool,
+    /// sequential | shuffle | repeat-one | repeat-list
+    pub mode: String,
+    pub speed: f64,
+    pub eq: [f64; 10],
+    pub eq_enabled: bool,
+    pub crossfade_ms: u32,
+    pub gapless: bool,
+    /// AB 区间循环 (起点, 终点) 毫秒
+    pub ab_loop: Option<(u64, u64)>,
+    /// 睡眠定时剩余秒数
+    pub sleep_timer: Option<u64>,
+    pub queue: Vec<String>,
+    pub queue_index: usize,
+    pub output_device: Option<String>,
+    /// 实际输出采样率（独占模式可跟随源采样率）
+    #[serde(default)]
+    pub output_rate: u32,
+    /// 是否处于无重采样的 Bit-Perfect 独占会话
+    #[serde(default)]
+    pub bit_perfect: bool,
+    /// 引擎级错误信息（如无输出设备）
+    pub notice: Option<String>,
+}
+
+impl Default for PlayerState {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            queue_keys: vec![],
+            queue_history: vec![],
+            undo_seconds: 0,
+            pending_a: None,
+            stop_condition: "off".into(),
+            control_owner: String::new(),
+            status: "idle".into(),
+            track: None,
+            playing: false,
+            position_ms: 0,
+            duration_ms: 0,
+            volume: 0.8,
+            muted: false,
+            mode: "sequential".into(),
+            speed: 1.0,
+            eq: [0.0; 10],
+            eq_enabled: true,
+            crossfade_ms: 0,
+            gapless: true,
+            ab_loop: None,
+            sleep_timer: None,
+            queue: Vec::new(),
+            queue_index: 0,
+            output_device: None,
+            output_rate: 0,
+            bit_perfect: false,
+            notice: None,
+        }
+    }
+}
+
+/// 前端专辑分组视图
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct AlbumGroup {
+    pub album: String,
+    pub artist: String,
+    pub year: Option<i64>,
+    pub cover_path: Option<String>,
+    pub track_ids: Vec<String>,
+}
+
+/// 前端艺术家分组视图
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ArtistGroup {
+    pub artist: String,
+    pub track_count: usize,
+    pub album_count: usize,
+    pub cover_path: Option<String>,
+    pub track_ids: Vec<String>,
+}
+
+/// 歌手附加资料（简介等）。歌手从曲目标签运行时推导、没有实体行，
+/// 资料按小写歌手名存 redb `artist_meta` 表。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ArtistMeta {
+    #[serde(default)]
+    pub bio: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::models::is_zero_u64")]
+    pub updated_at: u64,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}

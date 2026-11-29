@@ -1,0 +1,38 @@
+# 构建产物与依赖（可由 npm install / cargo build 重建）
+node_modules/
+src-tauri/target/
+
+# 发布验证快照与修复工件（release 脚本产物，体积大）
+artifacts/
+
+# 二进制工具链（由 scripts/bootstrap-media-toolchain.py 等重建，不入库）
+tools/media/
+tools/media-build/
+tools/video/
+tools/video-build/
+tools/qkkdecrypt/__pycache__/
+tools/qkkdecrypt/build/
+tools/qkkdecrypt/dist/
+tools/qkkdecrypt/vendor/
+tools/qkkdecrypt/.venv/
+
+# Python
+__pycache__/
+*.pyc
+
+# 验证截图
+.verify-*.png
+
+# Mimosa 扫描器会话状态（本地工具数据）
+.mimosa/
+
+# 系统与日志
+Thumbs.db
+.DS_Store
+*.log
+
+# 解密 sidecar 源码（规避实现随源单独分发、不入仓库；本地保留以维持构建与打包）
+tools/qkkdecrypt/bridge.py
+tools/qkkdecrypt/requirements.txt
+tools/qkkdecrypt/NOTICE.md
+docs/音乐解密集成.md

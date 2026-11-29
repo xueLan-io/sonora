@@ -1,0 +1,151 @@
+/* Keep the primary surfaces open, with controls appearing where they are used. */
+body { --queue-width: 358px; --content-inset: 32px; }
+*::-webkit-scrollbar { width: 6px; height: 6px; }
+*::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
+*::-webkit-scrollbar-thumb { border-radius: 10px; background: color-mix(in srgb, var(--text) 20%, transparent); }
+*::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+#main { container: content / inline-size; }
+#view-library { position: relative; overflow: visible; }
+#view-library > .view-header { max-height: 80px; overflow: clip; transition: max-height 240ms var(--ease-out), margin 240ms var(--ease-out), opacity 180ms var(--ease-out); }
+#view-library.header-collapsed > .view-header:not(:focus-within) { max-height: 0; margin-bottom: 0; opacity: 0; }
+#view-library .library-toolbar { min-height: 36px; transition: min-height 240ms var(--ease-out), margin 240ms var(--ease-out); }
+#view-library.header-collapsed:not(.bulk-active) .library-toolbar:not(:focus-within) { min-height: 0; height: 0; margin-bottom: 0; padding: 0; }
+#view-library.header-collapsed:not(.bulk-active) .library-toolbar:not(:focus-within) > :not(.library-right-tools):not(.column-options) { display: none; }
+#view-library.header-collapsed:not(.bulk-active) .library-toolbar:not(:focus-within) .library-right-tools { position: absolute; right: 0; bottom: calc(100% + 16px); }
+#view-library.header-collapsed .track-count { visibility: hidden; }
+#library-tabs { flex-shrink: 0; min-height: 36px; margin-bottom: 16px; }
+#library-body, #playlist-detail { margin-right: calc(-1 * var(--content-inset) + 3px); scrollbar-gutter: auto; }
+/* 歌单页与音乐库同享右侧全出血：styles.css 的 #view-playlist{overflow:hidden} 会把
+   detail 的负边距出血连同工具条右缘（定位按钮/排序框）整体裁掉，这里放行溢出；
+   hero 与工具条用与曲目行一致的右侧补偿内边距，让内容与行右缘对齐而非伸进出血区。 */
+#view-playlist { overflow: visible; }
+.playlist-hero { padding-right: calc(var(--content-inset) + 21px); }
+.playlist-song-tools, .playlist-song-tools #playlist-search { min-width: 0; }
+/* 表面全出血（行背景/分隔线随表格铺到面板缘，滚动条贴边），内容经末列内边距对称缩进，
+   与首列的视觉缩进对齐，避免右侧出现裸背景带或"操作"贴边。 */
+.track-table th:last-child, .track-table td:last-child { padding-right: calc(var(--content-inset) + 21px); }
+.col-actions { width: calc(82px + var(--content-inset) + 21px); }
+.playlist-track { padding-right: calc(var(--content-inset) + 21px); }
+#library-body { overflow-x: hidden; }
+#library-body, #playlist-detail, #queue-body, #main .view, .floating-panel { scrollbar-width: auto; scrollbar-color: auto; }
+#library-body::-webkit-scrollbar, #playlist-detail::-webkit-scrollbar, #queue-body::-webkit-scrollbar, #main .view::-webkit-scrollbar, .floating-panel::-webkit-scrollbar { width: 6px; height: 6px; }
+#library-body::-webkit-scrollbar-track, #playlist-detail::-webkit-scrollbar-track, #queue-body::-webkit-scrollbar-track, #main .view::-webkit-scrollbar-track, .floating-panel::-webkit-scrollbar-track { background: transparent; border: 0; }
+#library-body::-webkit-scrollbar-thumb, #playlist-detail::-webkit-scrollbar-thumb, #queue-body::-webkit-scrollbar-thumb, #main .view::-webkit-scrollbar-thumb, .floating-panel::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 20%, transparent); border: 0; border-radius: 10px; min-height: 48px; }
+#library-body::-webkit-scrollbar-button, #playlist-detail::-webkit-scrollbar-button, #queue-body::-webkit-scrollbar-button, #main .view::-webkit-scrollbar-button, .floating-panel::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+#library-body:hover::-webkit-scrollbar-thumb, #queue-body:hover::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 34%, transparent); }
+.track-table td { border-bottom-color: transparent; }
+.track-table .favorite-btn, .track-table .row-more, .playlist-track .pt-favorite, .playlist-track .pt-more, .playlist-track .pt-drag { opacity: 0; transition: opacity 140ms var(--ease-out); }
+.track-table tr:hover .favorite-btn, .track-table tr:focus-within .favorite-btn, .track-table tr:hover .row-more, .track-table tr:focus-within .row-more,
+.playlist-track:hover .pt-favorite, .playlist-track:focus-within .pt-favorite, .playlist-track:hover .pt-more, .playlist-track:focus-within .pt-more, .playlist-track:hover .pt-drag, .playlist-track:focus-within .pt-drag { opacity: 1; }
+.playlist-track:nth-child(2n+1) { background: transparent; }
+.playlist-track:hover, .playlist-track:focus-within { background: var(--bg-hover); }
+.playlist-song-toolbar { position: sticky; top: 0; z-index: 6; padding: 12px calc(var(--content-inset) + 21px) 12px 0; margin-bottom: 8px; background: var(--bg); }
+.settings-card { background: transparent; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; padding: 12px 4px 28px; }
+.settings-card:last-child { border-bottom: 0; }
+.settings-page { gap: 24px; }
+.setting-row { min-height: 78px; border-bottom-color: color-mix(in srgb, var(--text) 5%, transparent); }
+
+/* The queue owns a column. Its controls never cover a song's text. */
+/* Column width is a transition; the target state's curve applies (open ease-out, close ease-in).
+   Both states declare three explicit tracks so the queue column interpolates (0px ↔ var(--queue-width)):
+   with differing track counts Chromium pads a null track (auto-sized), which cannot interpolate. */
+#app { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) 0px; transition: grid-template-columns var(--motion-exit) var(--ease-in); }
+.queue-open #app { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--queue-width); transition: grid-template-columns var(--motion-panel) var(--ease-out); }
+/* Pin panel children to full width so the growing column reveals the queue instead of squeezing it. */
+#app > #queue-panel > * { min-width: var(--queue-width); }
+#app > #queue-panel { grid-column: 3; grid-row: 1; position: relative; inset: auto; width: auto; height: auto; min-height: 0; }
+body #queue-panel { border: 0; border-left: 1px solid color-mix(in srgb, var(--text) 7%, transparent); border-radius: 0; box-shadow: none; background: transparent; overflow: hidden; }
+#queue-panel .lyrics-header { flex-shrink: 0; min-height: 66px; padding: 18px 18px 8px; gap: 8px; border: 0; }
+#queue-heading { flex: 1; font-size: 14px; font-weight: 600; }
+#queue-panel .lyrics-header .icon-btn { width: 28px; height: 28px; }
+#queue-panel .queue-info { flex-shrink: 0; font-size: 11px; line-height: 1.8; margin: 0 20px 16px; opacity: .75; }
+#queue-panel .queue-toolbar { flex-shrink: 0; padding: 0 16px 14px; }
+#queue-panel .queue-toolbar[hidden] { display: none; }
+#queue-panel .queue-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 0 3px 12px 12px; }
+#queue-panel .queue-item { position: relative; box-sizing: border-box; height: 66px; border: 0; border-radius: var(--radius-m); gap: 4px; padding: 0 10px 0 0; }
+#queue-panel .queue-item.active { background: color-mix(in srgb, var(--text) 3%, transparent); }
+#queue-panel .queue-item:hover, #queue-panel .queue-item:focus-within { background: var(--bg-hover); }
+#queue-panel .queue-track-button { display: grid; grid-template-columns: 26px 42px minmax(0,1fr); gap: 10px; height: 100%; }
+#queue-panel .qi-index { width: 26px; font-size: 11px; }
+#queue-panel .qi-index .icon { width: 16px; height: 16px; vertical-align: middle; }
+.qi-cover { display: grid; place-items: center; position: relative; width: 42px; height: 42px; border-radius: var(--radius-s); overflow: hidden; background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text-secondary); }
+.qi-cover > .icon { width: 20px; height: 20px; opacity: .6; }
+.qi-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.qi-details { min-width: 0; display: flex; flex-direction: column; gap: 5px; padding-right: 3px; transition: padding-right 170ms ease; }
+#queue-panel .qi-title { display: block; flex: none; font-size: 13px; line-height: 1.4; }
+#queue-panel .qi-artist { display: flex; flex: none; width: auto; max-width: 100%; flex-wrap: wrap; align-items: baseline; gap: 1px 3px; font-size: 11px; line-height: 1.4; }
+/* 队列行内歌手逐段链接：span（按钮内不能嵌 button），但可点击跳歌手页 */
+#queue-panel .qi-artist-link { color: var(--text-secondary); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#queue-panel .qi-artist-link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+#queue-panel .active .qi-title, #queue-panel .active .qi-index { color: var(--text); }
+/* 当前歌曲标志：跳动均衡器（样式与歌曲表/歌单共用 .eq-badge，见 styles.css）。 */
+.qi-actions { display: flex; align-items: center; position: absolute; right: 8px; top: 18px; gap: 1px; opacity: 0; pointer-events: none; transition: opacity 140ms ease; }
+#queue-panel .queue-item .qi-actions .icon-btn { width: 25px; height: 30px; }
+#queue-panel .queue-item .icon-btn .icon { width: 15px; height: 15px; }
+#queue-panel .queue-item:hover .qi-actions, #queue-panel .queue-item:focus-within .qi-actions { opacity: 1; pointer-events: auto; }
+#queue-panel .queue-item:hover .qi-details, #queue-panel .queue-item:focus-within .qi-details { padding-right: 80px; }
+.qi-favorite.is-favorite { color: #ed6a7b; }
+.qi-favorite.is-favorite .icon { fill: currentColor; }
+#queue-panel .queue-grip { flex-shrink: 0; font-size: 18px; padding: 2px; }
+#queue-panel.queue-editing .queue-track-button { grid-template-columns: 36px minmax(0,1fr); gap: 8px; }
+#queue-panel.queue-editing .qi-cover { width: 36px; height: 36px; }
+#queue-panel.queue-editing .qi-index { display: none; }
+#queue-panel.queue-editing .qi-actions { display: none; }
+#queue-panel.queue-editing .qi-details { padding-right: 0; }
+.queue-empty { padding: 48px 20px; text-align: center; color: var(--text-secondary); }
+.queue-empty .icon { width: 44px; height: 44px; opacity: .26; }
+.queue-empty .queue-empty-title { margin-top: 12px; font-size: 13px; color: var(--text); }
+.queue-empty p + p { margin-top: 6px; font-size: 12px; line-height: 1.7; }
+#queue-panel .queue-item.drop-before { box-shadow: inset 0 2px var(--primary); }
+/* 正在播放行的“细条光”：左缘 2px 中性条 + 内侧微光，作为比均衡器标志更稳的
+   位置锚（均衡器随播放冻结，细条常驻；hover 三态切换不影响它）。 */
+#queue-panel .queue-item.active::before,
+.playlist-track.playing::before,
+.shared-song-row.playing::before {
+  content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 2px;
+  border-radius: 1px; background: var(--primary);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--primary) 55%, transparent);
+}
+.playlist-track.playing, .shared-song-row.playing { position: relative; }
+/* 表格行：条挂在序号列左缘（首列在批量模式下是隐藏的复选框列，不能依赖 :first-child） */
+.track-table tr.playing > td.col-index::before {
+  content: ""; position: absolute; left: 0; top: 7px; bottom: 7px; width: 2px;
+  border-radius: 1px; background: var(--primary);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--primary) 55%, transparent);
+}
+#np-full #queue-panel { position: absolute; inset: 64px 0 76px auto; width: var(--queue-width); z-index: 4; background: color-mix(in srgb, var(--scene-base) 22%, transparent); }
+#np-full #npf-spectrum { transition: left var(--motion-panel) var(--ease-out), width var(--motion-panel) var(--ease-out); }
+.queue-open #np-full .npf-panes { right: var(--queue-width); }
+.queue-open #np-full #npf-spectrum { left: 8%; width: calc(84% - var(--queue-width)); }
+
+/* Compact listening layout: cover and song share a header, lyrics keep the stage. */
+.listening-cover { cursor: pointer; }
+.listening-cover:focus-visible { outline: 2px solid var(--scene-accent); outline-offset: 8px; border-radius: 7px; }
+#np-full.listening-compact .npf-pane-lyrics { display: block; padding: 8px 32px 0; }
+#np-full.listening-compact .listening-cover { display: block; position: absolute; left: 32px; top: 8px; right: auto; width: 64px; max-width: none; transform: none; z-index: 3; }
+#np-full.listening-compact .listening-art { border-radius: 7px; border: 1px solid #ffffff12; box-shadow: var(--shadow-1); animation: none; mask: none; }
+#np-full.listening-compact .listening-art img, #np-full.listening-compact .listening-art .cover-fallback { inset: 0; width: 100%; height: 100%; border-radius: 0; animation: none; }
+#np-full.listening-compact .listening-art::after, #np-full.listening-compact .record, #np-full.listening-compact .disc-aura, #np-full.listening-compact .cover-halo, #np-full.listening-compact .listening-cover::after { display: none; }
+#np-full.listening-compact .listening-lyrics { padding: 0; }
+#np-full.listening-compact .listening-song { height: 88px; min-height: 88px; padding: 4px 0 20px 84px; text-align: left; }
+#np-full.listening-compact .listening-song h2 { font-size: clamp(17px, 1.6vw, 22px); line-height: 1.5; -webkit-line-clamp: 1; white-space: nowrap; text-overflow: ellipsis; display: block; }
+#np-full.listening-compact .listening-song > .entity-link { margin: 6px 10px 0 0; }
+#np-full.listening-compact .lyric-drum { height: calc(100% - 88px); mask-image: linear-gradient(transparent, #000 14%, #000 82%, transparent); }
+#np-full.listening-compact .lyric-main-line .lyric-text { font-size: clamp(21px, 2.1vw, 32px); }
+#np-full.listening-compact[data-fullscreen-mode=letter] .lyric-main-line .lyric-text { font-size: clamp(28px, 4vw, 66px); }
+#np-full.listening-compact[data-fullscreen-mode=letter][data-lyric-density=long] .lyric-main-line .lyric-text { font-size: clamp(22px, 2.2vw, 38px); }
+
+@container content (max-width: 700px) {
+  .track-table .col-album, .track-table .col-genre, .track-table .col-year, .track-table .col-format { display: none; }
+  .playlist-track { grid-template-columns: 26px 42px minmax(90px,1fr) 40px 24px 24px; column-gap: 8px; }
+  .playlist-track .pt-album, .playlist-track .pt-drag { display: none; }
+  .playlist-hero { gap: 18px; }
+  .playlist-cover { width: 108px; height: 108px; }
+  .playlist-summary h1 { font-size: 23px; }
+  .playlist-song-toolbar { flex-wrap: wrap; gap: 8px; }
+}
+@media(max-width:1100px) { body { --content-inset: 24px; --queue-width: 320px; } #np-full.listening-compact .npf-pane-lyrics { padding-left: 24px; padding-right: 24px; } #np-full.listening-compact .listening-cover { left: 24px; } }
+@media(max-height:700px) { #np-full #queue-panel { top: 52px; } #np-full.listening-compact .listening-cover { width: 56px; top: 4px; } #np-full.listening-compact .listening-song { height: 76px; min-height: 76px; padding-left: 74px; } #np-full.listening-compact .lyric-drum { height: calc(100% - 76px); } }
+@media(hover:none) { .qi-actions { opacity: 1; pointer-events: auto; } #queue-panel .queue-item .qi-details { padding-right: 80px; } .track-table .favorite-btn, .track-table .row-more, .playlist-track .pt-favorite, .playlist-track .pt-more { opacity: 1; } }
+.reduce-motion #view-library > .view-header, .reduce-motion #view-library .library-toolbar, .reduce-motion .qi-details, .reduce-motion .qi-actions { transition: none; }
+@media(prefers-reduced-motion:reduce) { #view-library > .view-header, #view-library .library-toolbar, .qi-details, .qi-actions { transition: none; } }

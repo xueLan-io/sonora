@@ -1,0 +1,22 @@
+{
+  "name": "sonora",
+  "version": "0.5.24",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "声屿 Sonora — 本地音乐播放器",
+  "scripts": {
+    "icons": "node scripts/gen-icons.mjs",
+    "tauri": "tauri",
+    "clean:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/clean-build.ps1",
+    "check:js": "node scripts/check-js.mjs",
+    "test": "npm run check:js && node --test scripts/test-*.mjs",
+    "icons:ui": "node scripts/gen-ui-icons.mjs",
+    "decrypt:build": "node scripts/build-decrypt.mjs",
+    "release:current": "python scripts/release-current.py"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "lucide-static": "^1.57.0"
+  }
+}

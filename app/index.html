@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>声屿 · SONORA</title>
+    <link rel="icon" href="./icons/sonora.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./features.css" />
+    <link rel="stylesheet" href="./review-fixes.css" />
+    <link rel="stylesheet" href="./listening.css" />
+    <link rel="stylesheet" href="./clip-editor.css" />
+    <link rel="stylesheet" href="./playback.css" />
+    <link rel="stylesheet" href="./compact-ui.css" />
+    <link rel="stylesheet" href="./layout-space.css" />
+    <link rel="stylesheet" href="./experience.css" />
+    <link rel="stylesheet" href="./video.css" />
+    <link rel="stylesheet" href="./design-system.css" />
+    <link rel="stylesheet" href="./scene-compositions.css" />
+    <link rel="stylesheet" href="./motion.css" />
+  </head>
+  <body>
+    <header class="app-titlebar" aria-label="窗口标题栏">
+      <div id="titlebar-drag" class="titlebar-drag">
+        <img src="./icons/sonora.svg" alt="" /><span class="titlebar-label">SONORA <span>声屿</span></span>
+      </div>
+      <div class="window-controls">
+        <button data-window-action="minimize" aria-label="最小化窗口" title="最小化窗口" data-icon="minus"></button>
+        <button data-window-action="maximize" aria-label="最大化窗口" title="最大化窗口" data-icon="square"></button>
+        <button data-window-action="close" aria-label="关闭窗口" title="关闭窗口" data-icon="x"></button>
+      </div>
+    </header>
+    <div id="app">
+      <aside id="sidebar" class="glass">
+        <div class="brand">
+          <img src="./icons/sonora.svg" alt="" /><div>声屿<small>SONORA</small></div>
+        </div>
+        <nav id="nav">
+          <button class="nav-item active" data-view="library">
+            <span data-icon="library"></span>音乐库
+          </button>
+          <button class="nav-item" data-view="ranking"><span data-icon="chart-no-axes-column-increasing"></span>收听排行</button>
+          <button class="nav-item" data-view="mv"><span data-icon="clapperboard"></span>MV</button>
+        </nav>
+        <div class="sidebar-collection">
+          <button class="nav-item" data-collection="favorites">
+            <span data-icon="heart"></span>我喜欢
+          </button>
+          <button class="nav-item" data-collection="recent">
+            <span data-icon="history"></span>最近播放
+          </button>
+          <div class="sidebar-section-title">
+            <span>我的歌单</span
+            ><button
+              class="icon-btn"
+              id="sidebar-new-playlist"
+              aria-label="新建歌单"
+              data-icon="plus"
+            ></button>
+          </div>
+          <div id="sidebar-playlists"></div>
+        </div>
+        <div id="sidebar-footer">
+          <button class="nav-item" data-view="settings">
+            <span data-icon="settings"></span>设置
+          </button>
+          <div class="silent-badge" id="silent-badge" hidden>
+            <span data-icon="volume-x"></span>无可用音频输出
+          </div>
+        </div>
+      </aside>
+
+      <main id="main">
+        <nav id="settings-nav" aria-label="设置分类" hidden>
+          <button class="tab" data-settings-view="settings">
+            <span data-icon="settings"></span>常规
+          </button>
+          <button class="tab" data-settings-view="equalizer">
+            <span data-icon="sliders-horizontal"></span>均衡器与播放
+          </button>
+          <button class="tab" data-settings-view="cast">
+            <span data-icon="cast"></span>投送与共享
+          </button>
+        </nav>
+        <section class="view active" id="view-library">
+          <div class="view-header">
+            <h1>音乐库</h1>
+            <div class="view-actions">
+              <button class="btn" id="btn-add-favorites" hidden>
+                批量添加收藏
+              </button>
+              <button class="btn" popovertarget="library-import-panel">导入音乐 <span data-icon="chevron-down"></span></button>
+              <div id="library-import-panel" class="import-popover" popover="auto" aria-label="导入与整理"><h3>添加到音乐库</h3><button class="floating-action" id="btn-scan-folder"><span data-icon="folder-plus"></span>导入文件夹</button><button class="floating-action" id="btn-scan-files"><span data-icon="file-audio"></span>添加文件</button><hr><button class="floating-action" id="btn-decrypt"><span data-icon="file-key"></span>音乐解密</button><button class="floating-action" id="metadata-batch-history"><span data-icon="check-check"></span>补全记录</button><button class="floating-action" id="btn-library-repair"><span data-icon="folder-search"></span>失效检查与修复</button></div>
+            </div>
+          </div>
+          <div class="tabs" id="library-tabs">
+            <button class="tab active" data-tab="songs">歌曲</button>
+            <button class="tab" data-tab="albums">专辑</button>
+            <button class="tab" data-tab="artists">歌手</button>
+            <button class="tab" id="recent-videos-tab" data-tab="videos" hidden>MV</button>
+            <span class="tab-spacer"></span>
+            <span class="track-count" id="track-count"></span>
+          </div>
+          <div class="library-toolbar">
+            <button class="btn primary" id="library-play-all">
+              <span data-icon="play"></span>播放全部</button
+            ><label class="select-all-control"
+              ><input type="checkbox" id="library-select-all" />全选</label
+            >
+            <div class="library-right-tools"><div class="library-search-control"><input id="library-search" type="search" aria-label="搜索当前音乐分类" placeholder="搜索歌曲、歌手、专辑…" /><button class="icon-btn" id="library-search-toggle" title="搜索" aria-label="搜索当前分类" aria-expanded="false" data-icon="search"></button></div><button class="icon-btn" id="library-locate" title="定位当前歌曲" aria-label="定位当前歌曲" data-icon="locate-fixed"></button><label class="sort-control" title="排序"><span class="icon-btn" aria-hidden="true" data-icon="arrow-up-down"></span><select id="library-sort" aria-label="歌曲排序"><option value="default">默认排序</option><option value="title">歌曲名</option><option value="album">专辑</option><option value="duration_ms" title="时长从短到长">时长</option><option value="play_count" title="播放次数从多到少">播放次数</option><option value="rating" title="评分从高到低">评分</option></select></label><button class="icon-btn" id="library-bulk" title="批量操作" aria-label="批量操作" aria-pressed="false" data-icon="list-checks"></button><button class="icon-btn" id="library-columns" title="显示列" aria-label="显示列" aria-expanded="false" data-icon="columns-3"></button></div>
+            <div
+              id="library-column-options"
+              class="column-options glass"
+              hidden
+            ></div>
+            <span id="selection-count" class="muted"></span>
+            <button class="btn" id="selection-add" hidden>加入歌单</button>
+            <button class="btn" id="selection-queue" hidden>加入队列</button>
+            <button class="btn" id="selection-lyrics" hidden>下载歌词</button>
+            <button class="btn" id="selection-covers" hidden>补全封面</button>
+            <button class="btn task-indicator" id="metadata-batch-report" hidden>补全任务</button>
+            <button class="btn" id="selection-unfavorite" hidden>
+              取消收藏
+            </button>
+            <button class="btn danger" id="selection-delete" hidden>
+              批量移除
+            </button>
+            <button class="btn" id="selection-clear" hidden>取消选择</button>
+          </div>
+          
+          <div class="table-wrap" id="library-body">
+            <table class="track-table" id="track-table">
+              <thead>
+                <tr>
+                  <th class="col-select">
+                    <input
+                      id="track-select-all"
+                      type="checkbox"
+                      aria-label="选择当前列表全部歌曲"
+                    />
+                  </th>
+                  <th class="col-index">#</th>
+                  <th class="col-title">歌曲</th>
+                  <th class="col-album">专辑</th>
+                  <th class="col-genre">流派</th>
+                  <th class="col-year">年份</th>
+                  <th class="col-format">格式</th>
+                  <th class="col-duration">时长</th>
+                  <th class="col-rating">评分</th>
+                  <th class="col-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody id="track-tbody"></tbody>
+            </table>
+            <div class="album-grid" id="album-grid" hidden></div>
+            <div class="artist-list" id="artist-list" hidden></div>
+            <div id="recent-videos" hidden aria-label="最近播放的 MV"></div>
+            <div class="empty-state" id="library-empty">
+              <span class="empty-glyph" data-icon="music" aria-hidden="true"></span>
+              <p id="library-empty-title">音乐库还是空的</p>
+              <p class="muted" id="library-empty-hint">
+                导入音乐文件夹，或拖入音频文件开始听歌
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section class="view" id="view-playlist" aria-label="歌单详情">
+          <div class="playlist-page-top">
+            <button class="icon-btn" id="playlist-back" aria-label="返回音乐库" title="返回音乐库" data-icon="arrow-left"></button>
+            <input type="search" id="playlist-search" aria-label="搜索当前歌单" placeholder="搜索歌单内的歌曲、歌手、专辑…" />
+          </div>
+          <div class="playlist-detail" id="playlist-detail">
+            <div class="empty-state show"><p>选择或创建一个歌单</p></div>
+          </div>
+        </section>
+
+        <section class="view entity-page" id="view-artist" aria-label="歌手详情"></section>
+        <section class="view entity-page" id="view-album" aria-label="专辑详情"></section>
+        <section class="view" id="view-ranking" aria-label="收听排行榜"><div class="view-header"><h1>收听排行</h1><div class="view-actions"><select id="ranking-period" aria-label="榜单范围"><option value="total">累计榜</option><option value="week">本周榜</option></select><button class="btn" id="ranking-refresh">刷新</button></div></div><div id="ranking-list"></div></section>
+        <section class="view" id="view-mv" aria-label="MV">
+          <div class="view-header"><div><h1>MV</h1></div><div class="view-actions"><button class="btn" popovertarget="mv-import-menu"><span data-icon="folder-open"></span>整理<span data-icon="chevron-down"></span></button><div id="mv-import-menu" class="import-popover" popover="auto"><button class="floating-action" id="mv-scan"><span data-icon="folder-plus"></span>扫描视频文件夹</button><button class="floating-action" id="mv-refresh"><span data-icon="refresh-cw"></span>刷新列表</button></div><button class="btn primary" id="mv-add-files"><span data-icon="file-plus-2"></span>添加视频</button></div></div>
+          <div class="collection-toolbar"><span id="mv-count" class="muted small"></span><label class="inline-search"><span data-icon="search"></span><input id="mv-search" type="search" placeholder="搜索视频或绑定歌曲" aria-label="搜索 MV" /></label></div>
+          <p class="task-message" id="mv-status" role="status" hidden></p><div id="mv-list"></div>
+        </section>
+        <section class="view" id="view-video" aria-label="视频播放"><div class="view-header"><button class="icon-btn" id="video-back" title="返回 MV" aria-label="返回 MV" data-icon="arrow-left"></button><span class="muted small">视频播放</span></div><div id="video-host"></div></section>
+        <section class="view" id="view-repair" aria-label="批量失效修复"><div class="view-header"><h1>失效检查与修复</h1><div class="view-actions"><button class="btn" id="repair-refresh">重新检查</button><button class="btn primary" id="repair-start">选择文件夹并批量修复</button></div></div><p id="repair-summary" class="muted small page-description"></p><div id="repair-report"></div>
+          <section class="settings-card" id="tidy-panel" aria-label="库整理与清理"><h2>库整理与清理</h2><p class="muted small page-description">按“标题+歌手+专辑+时长”识别同一首歌：曲库里只保留音质最高的一版（歌单、收藏与播放统计自动并入），其余副本与已验证解密完成的加密源文件移入回收站（可恢复）。先生成报告核对，再执行。</p><div class="decrypt-toolbar"><button class="btn" id="tidy-start">开始整理（生成报告）</button><button class="btn primary" id="tidy-execute" disabled>执行：合并并移入回收站</button><button class="btn" id="tidy-cancel" disabled>取消</button></div><p id="tidy-summary" class="muted small" role="status" aria-live="polite"></p><div id="tidy-report"></div></section>
+        </section>
+        <section class="view" id="view-equalizer">
+          <div class="view-header">
+            <h1>均衡器</h1>
+            <div class="view-actions">
+              <label class="switch">
+                <input type="checkbox" id="eq-enabled" checked />
+                <span>启用</span>
+              </label>
+              <select id="eq-preset" aria-label="均衡器预设"></select>
+            </div>
+          </div>
+          <div class="eq-panel glass">
+            <canvas id="eq-curve" class="eq-curve" aria-label="均衡器增益曲线"></canvas>
+            <div class="eq-sliders" id="eq-sliders"></div>
+            <div class="eq-labels" id="eq-labels"></div>
+          </div>
+          <p id="eq-description" class="eq-description"></p>
+          <div class="playback-options glass">
+            <h2>播放选项</h2>
+            <div class="option-row">
+              <label for="crossfade">交叉淡入</label>
+              <input
+                type="range"
+                id="crossfade"
+                min="0"
+                max="12"
+                step="0.5"
+                value="0"
+              />
+              <span id="crossfade-value">关闭</span>
+            </div>
+            <div class="option-row">
+              <label for="gapless">无缝播放</label>
+              <input type="checkbox" id="gapless" checked />
+              <span class="muted">曲目间无静音间隙</span>
+            </div>
+            <div class="option-row">
+              <label for="speed">播放速度</label>
+              <input
+                type="range"
+                id="speed"
+                min="0.25"
+                max="4"
+                step="0.05"
+                value="1"
+              />
+              <span id="speed-value">1.00×</span>
+            </div>
+            <div class="option-row">
+              <label>AB 区间循环</label>
+              <button class="btn" id="btn-mark-a">标记 A</button>
+              <button class="btn" id="btn-mark-b">标记 B</button>
+              <button class="btn" id="btn-clear-ab">清除</button>
+              <span id="ab-status" class="muted">未设置</span>
+            </div>
+            <div class="option-row">
+              <label for="sleep-timer">睡眠定时</label>
+              <select id="sleep-timer">
+                <option value="">关闭</option>
+                <option value="15">15 分钟</option>
+                <option value="30">30 分钟</option>
+                <option value="45">45 分钟</option>
+                <option value="60">60 分钟</option>
+                <option value="90">90 分钟</option>
+              </select>
+              <span id="sleep-status" class="muted"></span>
+            </div>
+          </div>
+        </section>
+
+        <section class="view" id="view-cast">
+          <div class="view-header">
+            <h1>投送与共享</h1>
+            <div class="view-actions">
+              <button class="btn" id="btn-dlna-discover">发现设备</button>
+            </div>
+          </div>
+          <div class="cast-layout">
+            <div class="cast-block glass">
+              <h2>DLNA 渲染器</h2>
+              <p class="muted">
+                把当前播放的歌曲投送到局域网内的电视 /
+                音箱。需要渲染器与电脑在同一网络。
+              </p>
+              <div class="renderer-list" id="renderer-list"></div>
+              <div class="renderer-actions" id="renderer-actions" hidden>
+                <button class="btn" id="btn-cast-stop">停止</button>
+                <button class="btn" id="btn-cast-pause">暂停</button>
+                <button class="btn" id="btn-cast-resume">继续</button>
+                <input
+                  type="range"
+                  id="cast-volume"
+                  aria-label="投送音量"
+                  min="0"
+                  max="100"
+                  value="50"
+                />
+              </div>
+            </div>
+            <div class="cast-block glass">
+              <h2>网络共享挂载 (SMB)</h2>
+              <p class="muted">
+                挂载局域网共享文件夹后即可像本地目录一样扫描入库。
+              </p>
+              <div class="mount-form">
+                <input
+                  id="smb-path"
+                  type="text"
+                  aria-label="SMB 共享路径"
+                  placeholder="\\server\share 或 //server/share"
+                />
+                <button class="btn" id="btn-mount">挂载</button>
+              </div>
+              <p class="muted small">
+                凭据通过环境变量提供（默认 SONORA_SMB_USER /
+                SONORA_SMB_PASS）。
+              </p>
+              <div class="mount-list" id="mount-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="view" id="view-settings">
+          <div class="view-header"><h1>设置</h1><p id="settings-subtitle" class="muted small" hidden></p></div>
+          <div class="settings-panel glass">
+            <h2>外观</h2>
+            <div class="option-row">
+              <label for="set-theme">主题</label>
+              <select id="set-theme">
+                <option value="dark">深色</option>
+                <option value="light">浅色</option>
+                <option value="custom">随心换</option>
+              </select>
+            </div>
+            <p class="muted small">
+              选择喜欢的图片作为全局背景；图片会复制到应用目录，原图移动后仍可使用。
+            </p>
+            <div class="option-row"><label>随心换背景</label><button class="btn" id="set-background-pick">选择图片</button><button class="btn" id="set-background-clear">清除背景</button><span id="set-background-status" class="muted small"></span></div>
+            <div class="option-row"><label for="set-opacity">窗口透明强度</label><input id="set-opacity" type="range" min="0" max="100" step="1" value="0" aria-describedby="opacity-hint"><output id="set-opacity-value">0%</output></div><p class="muted small" id="opacity-hint">从不透明逐渐过渡到半透明，前半段细调。</p>
+            <div class="option-row"><label for="set-reduce-motion">减少动态效果</label><input id="set-reduce-motion" type="checkbox"></div>
+            <h2>桌面歌词</h2><div class="option-row"><button class="btn" id="set-desktop-toggle">开启桌面歌词</button><select id="set-desktop-layout" aria-label="桌面歌词方向"><option value="horizontal">横向歌词</option><option value="vertical">竖向歌词</option></select><button class="btn" id="set-desktop-lock">锁定位置</button><button class="btn" id="set-desktop-through">点击穿透</button><button class="btn" id="set-desktop-reset">恢复屏内位置</button></div>
+            <h2>音频</h2>
+            <div class="option-row">
+              <label for="set-device">输出设备</label>
+              <select id="set-device"></select>
+              <button class="btn" id="device-reconnect">重新连接</button>
+              <span class="muted" id="device-status"
+                >正在连接输出设备…</span
+              >
+            </div>
+            <div class="option-row">
+              <label for="set-device-policy">新设备自动切换</label>
+              <select id="set-device-policy">
+                <option value="smart">智能记忆</option>
+                <option value="always">总是切换</option>
+                <option value="manual">仅手动切换</option>
+              </select>
+            </div>
+            <p class="muted small" id="device-policy-hint"
+              >智能记忆：自动切到你手动选过的设备（如蓝牙耳机、USB DAC），陌生设备只提示不切换；总是切换：任何新设备接入即接管；仅手动切换：保持现状。独占失败会自动回共享并在条件满足时切回，无需手动来回切换。</p
+            >
+            <div class="option-row">
+              <label for="set-viz">播放详情频谱</label>
+              <input type="checkbox" id="set-viz" checked />
+            </div>
+            <details class="settings-advanced"><summary>声音对照（进阶）</summary><h2>声音对照</h2><p class="muted small">FLAC 立体声声场需用同一首真实音乐与 Foobar2000 对照。先保持相同设备与音量、关闭 EQ 与交叉淡入，核对 Windows 单声道和设备增强。超过双声道的音频会明确拒绝播放，不做环绕声下混。</p><div class="option-row"><button class="btn" id="sound-output">Windows 输出设备</button><button class="btn" id="sound-mono">单声道设置</button><button class="btn" id="sound-enhancements">音效增强 / 设备属性</button></div></details>
+            <h2>音乐文件夹</h2>
+            <div class="folder-list" id="folder-list"></div>
+            <div class="option-row">
+              <button class="btn" id="btn-add-folder">添加文件夹</button>
+            </div>
+            <h2>关于</h2>
+            <p class="muted about-intro">声屿（Sonora）是一款绿色便携的本地音乐播放器：导入即整理，支持无损播放、逐字歌词与全屏听歌页、歌单与智能歌单、MV 绑定和桌面歌词；KGG 加密歌曲可在导入时自动解密，配合扩展插件获得在线歌词、封面与歌手信息。所有数据都保存在本地，不联网也能完整使用。</p>
+            <p class="muted" id="about-info"></p>
+          </div>
+        </section>
+      </main>
+
+      <footer id="player-bar" class="glass">
+        <div class="player-inner">
+          <div class="np-controls">
+            <div class="seek-row">
+              <span class="time" id="time-current">0:00</span>
+              <div class="seek-bar" id="seek-bar" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+                <div class="seek-buffer" id="seek-buffer"></div><div class="seek-fill" id="seek-fill"></div><div class="seek-thumb" id="seek-thumb"></div>
+              </div>
+              <span class="time" id="time-total">0:00</span>
+            </div>
+          </div>
+          <div class="player-left">
+            <div class="np-info">
+              <button class="cover-button" id="np-open" aria-label="展开当前歌曲"><img id="np-cover" alt="" /><span class="cover-fallback" data-icon="disc-3"></span></button>
+              <div class="np-text"><div class="np-title-row"><div id="np-title">未在播放</div><button class="icon-btn" id="audio-to-video" hidden title="播放此歌曲的 MV" aria-label="播放此歌曲的 MV" data-icon="clapperboard"></button></div><span id="np-artist" class="np-artist-links muted"></span><button id="btn-relocate" class="relocate-link" hidden>文件已移动 · 重新定位</button></div>
+
+            </div>
+          </div>
+          <div class="control-buttons" aria-label="播放控制">
+            <button class="icon-btn" id="btn-prev" title="上一首" aria-label="上一首" data-icon="skip-back" ></button>
+            <button class="icon-btn big" id="btn-play" title="播放" aria-label="播放" data-icon="play" ></button>
+            <button class="icon-btn" id="btn-next" title="下一首" aria-label="下一首" data-icon="skip-forward" ></button>
+          </div>
+          <div class="np-extras">
+            <button class="icon-btn" id="btn-mode" title="顺序播放" aria-label="顺序播放" aria-live="polite" data-icon="arrow-right"></button>
+            <div class="volume-control"><button class="icon-btn volume-trigger" id="btn-mute" title="调整音量（右键静音）" aria-label="调整音量（右键静音）" aria-expanded="false" data-icon="volume-2"></button><div class="volume-popover" role="group" aria-label="音量控制"><input type="range" id="volume" aria-label="音量" min="0" max="1" step="0.01" value="0.8"><output id="volume-percent">80%</output><button class="volume-mute-toggle" id="volume-mute-toggle">静音</button></div></div>
+            <button class="btn sound-standard" id="btn-sound" hidden>标准</button>
+            <button class="icon-btn favorite-btn" id="np-favorite" title="收藏当前歌曲" aria-label="收藏当前歌曲" data-icon="heart" aria-pressed="false"></button>
+            <button class="icon-btn" id="btn-lyrics" title="桌面歌词" aria-label="桌面歌词" data-icon="captions" aria-pressed="false"></button>
+            <button class="icon-btn" id="btn-queue" title="播放队列" aria-label="播放队列" data-icon="list-music" aria-expanded="false"></button>
+            <button class="icon-btn" id="btn-player-more" title="更多操作" aria-label="更多操作" data-icon="more-horizontal" aria-expanded="false"></button>
+            <div class="np-status-badges"><span class="badge" id="badge-speed" hidden>1.00×</span><span class="badge" id="badge-ab" hidden>AB</span><span class="badge" id="badge-sleep" hidden></span></div>
+          </div>
+        </div>
+      </footer>
+    </div>
+
+    <div
+      id="np-full"
+      role="dialog"
+      aria-label="当前播放"
+      aria-modal="true"
+      hidden
+    >
+      <div class="listening-scene" aria-hidden="true">
+        <div class="scene-photo"></div><div class="scene-photo"></div>
+        <div class="scene-wash"></div><div class="scene-grain"></div>
+      </div>
+      <canvas id="npf-spectrum" aria-hidden="true"></canvas>
+      <div class="glass-veil" aria-hidden="true"></div>
+      <div class="npf-inner">
+        <header class="npf-top">
+          <button
+            class="icon-btn"
+            id="btn-npf-close"
+            title="收起 (Esc)"
+            data-icon="chevron-down"
+            aria-label="收起播放详情"
+          ></button>
+          <div class="npf-top-actions">
+            <button class="icon-btn" id="npf-background" popovertarget="npf-background-panel" title="背景模式" aria-label="背景模式" data-icon="palette"></button>
+            <div id="npf-background-panel" popover="auto" aria-label="背景模式">
+              <h3>背景模式</h3>
+              <div class="background-choices" role="group" aria-label="全屏视觉模式">
+                <button class="background-choice" data-fullscreen-choice="cover" aria-pressed="false"><span class="mode-preview preview-cover" aria-hidden="true"><i></i><b>歌词预览</b></span><span>封面</span></button>
+                <button class="background-choice" data-fullscreen-choice="large" aria-pressed="false"><span class="mode-preview preview-large" aria-hidden="true"><i></i><b>歌词预览</b><em>下一句歌词</em></span><span>大字</span></button>
+                <button class="background-choice" data-fullscreen-choice="vinyl" aria-pressed="false"><span class="mode-preview preview-vinyl" aria-hidden="true"><em></em><i></i><b>歌词预览</b></span><span>唱片</span></button>
+                <button class="background-choice" data-fullscreen-choice="disc" aria-pressed="false"><span class="mode-preview preview-disc" aria-hidden="true"><em></em><i></i><b>歌词预览</b></span><span>彩胶</span></button>
+                <button class="background-choice" data-fullscreen-choice="halo" aria-pressed="false"><span class="mode-preview preview-halo" aria-hidden="true"><i></i><b>歌词预览</b></span><span>光晕</span></button>
+                <button class="background-choice" data-fullscreen-choice="letter" aria-pressed="false"><span class="mode-preview preview-letter" aria-hidden="true"><i></i><b>歌词预览</b></span><span>信笺</span></button>
+                <button class="background-choice" data-fullscreen-choice="river" aria-pressed="false"><span class="mode-preview preview-river" aria-hidden="true"><i></i><em></em><b>歌词预览</b></span><span>落川</span></button>
+              </div>
+              <details class="background-advanced"><summary>图片背景</summary><button class="background-choice" data-fullscreen-choice="skin" aria-pressed="false"><span class="mode-preview preview-skin" aria-hidden="true"><i></i><b>歌词预览</b></span><span>图片背景</span></button></details>
+            </div>
+            <span id="lyric-timing-status" class="muted small" hidden></span><button class="icon-btn" id="npf-lyric-settings" title="歌词显示与校准" aria-label="歌词显示与校准" data-icon="sliders-horizontal"></button><button class="icon-btn" id="npf-more" title="更多操作" aria-label="更多操作" data-icon="more-horizontal" aria-expanded="false"></button>
+            <div class="npf-window-controls"><button class="icon-btn" data-window-action="minimize" aria-label="最小化窗口" title="最小化" data-icon="minus"></button><button class="icon-btn" data-window-action="maximize" aria-label="最大化或还原窗口" title="最大化 / 还原" data-icon="square"></button><button class="icon-btn" data-window-action="close" aria-label="关闭窗口" title="关闭窗口" data-icon="x"></button></div>
+          </div>
+        </header>
+
+        <div class="npf-panes">
+          <section class="npf-pane npf-pane-lyrics active" id="npf-pane-lyrics">
+            <div class="listening-cover" role="button" tabindex="0" aria-label="收起封面，展开歌词" aria-expanded="true" title="收起封面，展开歌词">
+              <div class="disc-aura" aria-hidden="true"></div>
+              <div class="record" aria-hidden="true"><span class="record-label"></span><span class="record-spindle"></span></div>
+              <div class="cover-halo" aria-hidden="true"></div>
+              <div class="listening-art">
+                <img id="npf-lyrics-cover" alt="当前歌曲封面" /><span
+                  class="cover-fallback"
+                  data-icon="disc-3"
+                ></span>
+              </div>
+            </div>
+            <div class="listening-lyrics">
+              <header class="listening-song">
+                <h2 id="npf-lyrics-title">未在播放</h2>
+                <span id="npf-lyrics-artist" class="np-artist-links muted"></span>
+                <button id="npf-album" class="muted small entity-link"></button>
+                <div id="npf-tags"></div>
+              </header>
+              <div
+                class="lyric-drum"
+                id="lyric-drum"
+                tabindex="0"
+                aria-label="歌词，可点击同步歌词跳转"
+              >
+                <div class="lyric-drum-inner" id="lyric-drum-inner"></div>
+              </div>
+              <button class="btn return-current" id="npf-return-current" hidden>
+                回到当前句
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <footer class="npf-bottom">
+          <div class="npf-seek-row">
+            <span class="time" id="npf-time-current">0:00</span>
+            <div
+              class="seek-bar"
+              id="npf-seek-bar"
+              role="slider"
+              tabindex="0"
+              aria-label="播放进度"
+              aria-valuemin="0"
+              aria-valuemax="0"
+              aria-valuenow="0"
+            >
+              <div class="seek-fill" id="npf-seek-fill"></div>
+              <div class="seek-thumb" id="npf-seek-thumb"></div>
+            </div>
+            <span class="time" id="npf-time-total">0:00</span>
+          </div>
+          <div class="npf-controls-row">
+            <div class="npf-side">
+              <button class="icon-btn" id="btn-npf-close-bottom" title="收起播放详情（底部）" aria-label="收起播放详情（底部）" data-icon="chevron-down" ></button>
+
+              <button class="icon-btn translation-toggle" id="npf-translation" title="显示翻译" aria-label="显示翻译" aria-pressed="false">译</button>
+              <button class="icon-btn" id="npf-download-lyrics" title="快速下载歌词" aria-label="快速下载歌词" data-icon="download" hidden></button>
+            </div>
+            <div class="control-buttons" aria-label="全屏播放控制">
+              <button class="icon-btn" id="npf-prev" title="上一首" aria-label="上一首" data-icon="skip-back" ></button>
+              <button class="icon-btn big" id="npf-play" title="播放" aria-label="播放" data-icon="play" ></button>
+              <button class="icon-btn" id="npf-next" title="下一首" aria-label="下一首" data-icon="skip-forward" ></button>
+            </div>
+            <div class="npf-side right">
+              <button class="icon-btn" id="npf-mode" title="顺序播放" aria-label="顺序播放" data-icon="arrow-right" ></button>
+              <div class="volume-control"><button class="icon-btn volume-trigger" id="npf-mute" title="调整音量（右键静音）" aria-label="调整音量" aria-expanded="false" data-icon="volume-2"></button><div class="volume-popover" role="group" aria-label="音量控制"><input type="range" id="npf-volume" aria-label="音量" min="0" max="1" step="0.01" value="0.8"><output id="npf-volume-percent">80%</output><button class="volume-mute-toggle" id="npf-volume-mute-toggle">静音</button></div></div>
+              <button class="btn sound-standard" id="npf-sound" hidden>标准</button>
+              <button class="icon-btn favorite-btn" id="npf-favorite" title="收藏当前歌曲" aria-label="收藏当前歌曲" data-icon="heart" aria-pressed="false"></button>
+              <button class="icon-btn" id="npf-desktop-lyrics" title="桌面歌词" aria-label="桌面歌词" data-icon="captions" aria-pressed="false"></button>
+              <button class="icon-btn" id="npf-queue" title="播放队列" aria-label="播放队列" data-icon="list-music" aria-expanded="false"></button>
+            </div>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <div id="lyrics-panel" class="glass" hidden>
+      <div class="lyrics-header">
+        <span>歌词</span>
+        <select id="panel-lyric-mode" aria-label="歌词显示方式"><option value="original">原文</option><option value="bilingual">原文 + 翻译</option></select>
+        <button class="icon-btn" id="panel-lyric-settings" title="歌词设置" aria-label="歌词设置" data-icon="sliders-horizontal"></button>
+        <button class="icon-btn" id="panel-download-lyrics" title="快速下载歌词" aria-label="快速下载歌词" data-icon="download"></button>
+        <button
+          class="icon-btn"
+          id="btn-lyrics-close"
+          data-icon="x"
+          aria-label="关闭歌词"
+        ></button>
+      </div>
+      <div
+        class="lyrics-body"
+        id="lyrics-body"
+        tabindex="0"
+        aria-label="歌词"
+      ></div>
+      <button class="btn return-current" id="lyrics-return-current" hidden>
+        回到当前句
+      </button>
+    </div>
+
+    <aside id="queue-panel" aria-label="当前播放队列" hidden>
+      <div class="lyrics-header">
+        <span id="queue-heading">播放队列</span>
+        <button class="icon-btn" id="queue-more" data-icon="more-horizontal" aria-label="队列操作" title="队列操作"></button>
+        <button
+          class="icon-btn"
+          id="btn-queue-close"
+          data-icon="x"
+          aria-label="关闭队列"
+        ></button>
+      </div>
+      <div class="queue-body" id="queue-body"></div>
+    </aside>
+
+    <div id="context-menu" class="glass" role="menu" hidden></div>
+
+    <div id="modal-mask" hidden>
+      <div
+        class="modal glass"
+        id="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="modal-title"
+      >
+        <div class="modal-header">
+          <span id="modal-title"></span>
+          <button
+            class="icon-btn"
+            id="modal-close"
+            data-icon="x"
+            aria-label="关闭对话框"
+          ></button>
+        </div>
+        <div class="modal-body" id="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="drop-overlay" hidden><div>松开导入音频文件</div></div>
+
+    <div id="toast-root" role="status" aria-live="polite"></div>
+
+    <script type="module" src="./js/main.js"></script>
+  </body>
+</html>

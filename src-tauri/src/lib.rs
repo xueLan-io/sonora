@@ -1,0 +1,590 @@
+//! Sonora 音乐播放器 — 应用入口与命令注册。
+
+pub mod audio;
+mod commands;
+pub mod db;
+pub mod decrypt;
+mod dlnacast;
+mod error;
+mod game_mode;
+pub mod library;
+pub mod local_update;
+mod lyrics;
+pub mod media_compat;
+mod metadata_jobs;
+mod models;
+pub mod plugins;
+pub mod release_profile;
+mod shutdown;
+mod smart;
+mod state;
+mod system_controls;
+mod tag_tools;
+mod util;
+mod webview_suspend;
+pub mod video;
+mod video_settings;
+
+/// CLI / installer-hook entry (`--purge-associations`): remove every Sonora file-association
+/// trace, including the current registration. Count of removed registry items.
+pub fn purge_associations() -> usize {
+    commands::integration::purge_all()
+}
+
+/// CLI / installer-hook entry (`--register-associations`): fresh audio + video registration
+/// for the running exe. False on failure.
+pub fn register_associations() -> bool {
+    commands::integration::register_all().is_ok()
+}
+
+#[cfg(test)]
+mod release_data_tests;
+
+#[cfg(test)]
+mod webview_args_tests;
+
+use std::sync::Arc;
+
+use tauri::Manager;
+
+use crate::audio::{AudioEngine, EngineCommand};
+use crate::db::Db;
+use crate::state::{AppState, Settings};
+
+pub fn run() {
+    let opened_files = commands::video_shell::OpenFiles::default();
+    opened_files.push(
+        std::env::args().skip(1),
+        &std::env::current_dir()
+            .unwrap_or_default()
+            .to_string_lossy(),
+    );
+    // A portable marker keeps both application data and every WebView beside the executable.
+    // Resolve this before Tauri starts WebView2 or creates any application threads.
+    let portable_data_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        .filter(|dir| dir.join("portable.flag").is_file())
+        .map(|dir| dir.join("data"));
+    if let Some(data_dir) = &portable_data_dir {
+        let webview_dir = data_dir.join("webview");
+        std::fs::create_dir_all(&webview_dir)
+            .expect("无法创建便携数据目录，请将程序解压到可写目录后运行");
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", webview_dir);
+    }
+
+    let mut builder = tauri::Builder::default()
+        .manage(shutdown::Shutdown::default())
+        .manage(opened_files)
+        .manage(commands::clipping::ClipSessions::default())
+        .manage(decrypt::DecryptJobs::default());
+    builder = builder.manage(local_update::Updates::default());
+    builder = builder.manage(commands::video_compat::VideoJobs::default());
+    builder = builder.manage(video::VideoService::default());
+    builder = builder.manage(metadata_jobs::MetadataJobs::default());
+    // Explicit disposable profiles must never forward test files to a real library.
+    if std::env::var_os("SONORA_DATA_DIR").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            app.state::<commands::video_shell::OpenFiles>()
+                .push(args.into_iter().skip(1), &cwd);
+            if let Some(window) = app.get_webview_window("main") {
+                // 从托盘/二次启动唤起：先恢复 WebView2（关闭到托盘时已挂起）再显示，
+                // 并补发一次全屏状态，避免挂起期间错过的游戏模式翻转。
+                webview_suspend::show_resumed(&window);
+                let _ = tauri::Emitter::emit_to(
+                    app,
+                    "main",
+                    "fullscreen-game",
+                    game_mode::fullscreen_foreground(),
+                );
+                let _ = window.unminimize();
+            }
+        }));
+    }
+    builder
+        .register_uri_scheme_protocol("video-frame", |context, request| {
+            let handle = context.app_handle();
+            let service = handle.state::<video::VideoService>();
+            let mut body = Vec::new();
+            if let Ok(slot) = service.0.lock() {
+                if let Some(engine) = slot.as_ref() {
+                    let session = request.uri().path().trim_start_matches('/');
+                    let valid = engine
+                        .snapshot
+                        .lock()
+                        .map(|s| !s.session.is_empty() && s.session == session)
+                        .unwrap_or(false);
+                    let after = request
+                        .uri()
+                        .query()
+                        .and_then(|s| s.strip_prefix("after="))
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    if valid
+                        && engine
+                            .surface
+                            .serial
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            > after
+                    {
+                        body = engine.surface.frame();
+                    }
+                }
+            }
+            tauri::http::Response::builder()
+                .status(if body.is_empty() { 204 } else { 200 })
+                .header("Content-Type", "application/octet-stream")
+                .header("Access-Control-Allow-Origin", "*")
+                .header("Cache-Control", "no-store")
+                .body(body)
+                .unwrap()
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            #[cfg(target_os = "windows")]
+            if let Some(window) = handle.get_webview_window("main") {
+                // Ask Windows 11 for native rounded corners around our own chrome.
+                // Earlier systems simply ignore unsupported DWM attributes.
+                if let Ok(hwnd) = window.hwnd() {
+                    #[link(name = "dwmapi")]
+                    extern "system" {
+                        fn DwmSetWindowAttribute(
+                            hwnd: *mut std::ffi::c_void,
+                            attr: u32,
+                            value: *const std::ffi::c_void,
+                            size: u32,
+                        ) -> i32;
+                    }
+                    let round = 2u32;
+                    unsafe {
+                        DwmSetWindowAttribute(hwnd.0 as _, 33, &round as *const _ as _, 4);
+                    }
+                }
+            }
+
+            // 数据目录
+            let data_dir = if let Some(dir) = &portable_data_dir {
+                dir.clone()
+            } else if let Some(dir) = std::env::var_os("SONORA_DATA_DIR")
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_absolute())
+            {
+                dir
+            } else {
+                handle
+                    .path()
+                    .app_data_dir()
+                    .map_err(|e| format!("无法获取数据目录: {e}"))?
+            };
+            std::fs::create_dir_all(&data_dir).map_err(|e| format!("无法创建数据目录: {e}"))?;
+            let covers_dir = data_dir.join("covers");
+            let mounts_dir = data_dir.join("mounts");
+            std::fs::create_dir_all(&covers_dir).ok();
+            std::fs::create_dir_all(&mounts_dir).ok();
+            handle
+                .asset_protocol_scope()
+                .allow_directory(&covers_dir, true)?;
+
+            // 数据库与设置
+            let db = Arc::new(
+                Db::open(&data_dir.join("library.redb"))
+                    .map_err(|e| format!("无法打开数据库: {e}"))?,
+            );
+            db.relocate_cached_covers(&covers_dir)?;
+            let settings = Settings::load(&db);
+            let backgrounds = data_dir.join("backgrounds");
+            std::fs::create_dir_all(&backgrounds)?;
+            handle
+                .asset_protocol_scope()
+                .allow_directory(&backgrounds, true)?;
+            if let Some(window) = handle.get_webview_window("main") {
+                if let Err(error) =
+                    commands::appearance::set_opacity(&window, settings.window_opacity)
+                {
+                    eprintln!("透明度恢复失败，使用不透明窗口：{error}");
+                    let _ = commands::appearance::set_opacity(&window, 1.0);
+                }
+            }
+
+            // 音频引擎
+            let engine = AudioEngine::start(
+                handle.clone(),
+                db.clone(),
+                settings.output_device.clone(),
+                settings.eq,
+                settings.volume,
+            );
+            engine.send(EngineCommand::SetMode(settings.mode.clone()));
+            engine.send(EngineCommand::SetSpeed(settings.speed));
+            engine.send(EngineCommand::SetCrossfade(settings.crossfade_ms));
+            engine.send(EngineCommand::SetGapless(settings.gapless));
+            engine.send(EngineCommand::SetMuted(settings.muted));
+            engine.send(EngineCommand::SetEq(settings.eq, settings.eq_enabled));
+            engine
+                .shared
+                .viz_enabled
+                .store(settings.viz_enabled, std::sync::atomic::Ordering::Relaxed);
+
+            engine.send(EngineCommand::RestoreSession);
+
+            app.manage(AppState {
+                db: db.clone(),
+                settings_lock: engine.settings_lock.clone(),
+                close_to_tray: std::sync::Arc::new(
+                    std::sync::atomic::AtomicBool::new(settings.close_to_tray),
+                ),
+                engine,
+                cast: std::sync::Mutex::new(dlnacast::CastServer::new()),
+                active_cast: std::sync::Mutex::new(None),
+                scan_progress: std::sync::Arc::new(std::sync::Mutex::new(
+                    crate::state::ScanProgress::default(),
+                )),
+                scan_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                native_drop: std::sync::Mutex::new(crate::state::NativeDrop::default()),
+                data_dir,
+                covers_dir,
+                mounts_dir,
+            });
+            if let Err(error) = commands::desktop_lyrics::apply(&handle, &settings.desktop_lyrics) {
+                eprintln!("桌面歌词恢复失败：{error}");
+            }
+            // 插件启用表快照：调用侧按能力过滤时实时读取，改开关无需重启。
+            crate::plugins::set_enable_map(settings.plugin_enable.clone());
+            if let Err(error) = system_controls::setup(&handle, &settings) {
+                handle
+                    .state::<AppState>()
+                    .engine
+                    .send(EngineCommand::StatisticsNotice(format!(
+                        "后台控制初始化失败：{error}"
+                    )));
+            }
+            // 游戏全屏检测：进/出全屏时广播 fullscreen-game，前端据此节流重绘。
+            game_mode::start(handle.clone());
+
+            // 启动时按设置扫描已监控文件夹
+            if settings.auto_scan_on_start && !settings.music_folders.is_empty() {
+                let db2 = db.clone();
+                let covers = app.state::<AppState>().covers_dir.clone();
+                let data_dir2 = app.state::<AppState>().data_dir.clone();
+                let progress = app.state::<AppState>().scan_progress.clone();
+                let folders = settings.music_folders.clone();
+                std::thread::spawn(move || {
+                    // 启动期索引校验不可被用户取消：使用独立标志，不接入 cancel_scan
+                    let startup_cancel = std::sync::atomic::AtomicBool::new(false);
+                    for folder in folders {
+                        let dir = std::path::PathBuf::from(&folder);
+                        if dir.is_dir() {
+                            let on_progress = |done: usize, total: usize, current: &str| {
+                                if let Ok(mut p) = progress.lock() {
+                                    p.active = true;
+                                    p.done = done;
+                                    p.total = total;
+                                    p.current = current.to_string();
+                                }
+                            };
+                            let options = library::ScanOptions {
+                                quality_merge: crate::state::Settings::load(&db2)
+                                    .auto_quality_merge,
+                                owned_dir: Some(&data_dir2),
+                            };
+                            let _ = library::scan_folder(&db2, &dir, &covers, options, &on_progress, &startup_cancel);
+                        }
+                    }
+                    if let Ok(mut p) = progress.lock() {
+                        p.active = false;
+                    }
+                });
+            }
+
+            local_update::startup_ready();
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            let Some(state) = window.try_state::<AppState>() else {
+                return;
+            };
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    // 事件循环上只读内存镜像；同步读 redb 会被长写事务堵死整个 UI。
+                    if state
+                        .close_to_tray
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        && window.app_handle().tray_by_id("playback").is_some()
+                    {
+                        // 关闭到托盘：先挂起 WebView2 再隐藏宿主窗口（顺序契约见
+                        // webview_suspend 模块注释），后台驻留时 CPU/GPU 归零，
+                        // 音频在 Rust 引擎不受影响。
+                        if let Some(webview) = window.app_handle().get_webview_window("main") {
+                            webview_suspend::hide_suspended(&webview);
+                        }
+                    } else {
+                        shutdown::request(window.app_handle());
+                    }
+                }
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    // Destruction can bypass CloseRequested; share the same background cleanup.
+                    shutdown::request(window.app_handle());
+                }
+            }
+            if window.label() == "desktop-lyrics" {
+                match event {
+                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                        commands::desktop_lyrics::save_position_deferred(window, &state)
+                    }
+                    tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                        if let Some(webview) =
+                            window.app_handle().get_webview_window("desktop-lyrics")
+                        {
+                            // DPI 变化很少见，但同样不能在事件循环上同步读 redb。
+                            let db = state.db.clone();
+                            let settings_lock = state.settings_lock.clone();
+                            std::thread::spawn(move || {
+                                let Ok(_guard) = settings_lock.try_lock() else {
+                                    return;
+                                };
+                                let settings = Settings::load(&db);
+                                let desktop = settings.desktop_lyrics.clone();
+                                let bilingual = settings.lyric_mode == "bilingual";
+                                let target = webview.clone();
+                                let _ = webview.app_handle().run_on_main_thread(move || {
+                                    if let Err(error) = commands::desktop_lyrics::recover_position(
+                                        &target, &desktop, bilingual,
+                                    ) {
+                                        eprintln!("桌面歌词位置恢复失败：{error}");
+                                    }
+                                });
+                            });
+                        }
+                    }
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        commands::desktop_lyrics::close(window.app_handle(), &state);
+                    }
+                    _ => {}
+                }
+            }
+            if let tauri::WindowEvent::DragDrop(event) = event {
+                if let Ok(mut drop) = state.native_drop.lock() {
+                    match event {
+                        tauri::DragDropEvent::Enter { .. } | tauri::DragDropEvent::Over { .. } => {
+                            drop.active = true
+                        }
+                        tauri::DragDropEvent::Leave => drop.active = false,
+                        tauri::DragDropEvent::Drop { paths, .. } => {
+                            drop.active = false;
+                            drop.paths
+                                .extend(paths.iter().map(|p| p.to_string_lossy().to_string()));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::video::open_video,
+            commands::video::control_video,
+            commands::video::video_snapshot,
+            commands::video::video_history,
+            commands::video::bind_video_subtitle,
+            commands::video::pick_subtitle,
+            commands::video::pick_video_files,
+            commands::video::index_video_files,
+            system_controls::show_main,
+            system_controls::exit_app,
+            system_controls::set_shortcut_capture,
+            game_mode::get_fullscreen_game,
+            commands::playback::playback_action,
+            commands::metadata_batch::start_metadata_batch,
+            commands::metadata_batch::metadata_batch_progress,
+            commands::metadata_batch::cancel_metadata_batch,
+            commands::decrypt::decrypt_info,
+            commands::decrypt::get_decrypt_progress,
+            commands::decrypt::cancel_decrypt,
+            commands::decrypt::start_decrypt,
+            commands::decrypt::pick_encrypted_files,
+            commands::video_shell::take_open_files,
+            commands::video_shell::video_thumbnail,
+            commands::integration::integration_status,
+            commands::integration::register_player,
+            commands::integration::unregister_player,
+            commands::integration::cleanup_legacy,
+            commands::integration::open_default_apps,
+            commands::integration::format_capabilities,
+            commands::video_compat::start_video_compat,
+            commands::video_compat::video_compat_progress,
+            commands::video_compat::cancel_video_compat,
+            commands::video_compat::clear_video_cache,
+            local_update::inspect_local_update,
+            local_update::install_local_update,
+            local_update::local_update_status,
+            commands::media::scan_videos,
+            commands::media::get_videos,
+            commands::media::bind_mv,
+            commands::media::forget_video,
+            commands::media::pick_video,
+            commands::media::prepare_video,
+            commands::media::get_ranking,
+            commands::library::get_missing_tracks,
+            commands::library::repair_library,
+            commands::library::tidy_library,
+            commands::library::path_status,
+            commands::library::copy_path,
+            commands::appearance::set_window_opacity,
+            commands::appearance::import_background,
+            commands::appearance::appearance_status,
+            commands::appearance::open_sound_settings,
+            commands::appearance::get_sound_diagnostics,
+            commands::desktop_lyrics::set_desktop_lyrics,
+            commands::desktop_lyrics::move_desktop_lyrics,
+            commands::desktop_lyrics::open_desktop_lyrics_settings,
+            commands::desktop_lyrics::desktop_lyrics_toolbar_rect,
+            commands::clipping::clip_audio,
+            commands::clipping::open_clip_session,
+            commands::clipping::close_clip_session,
+            commands::clipping::load_clip_waveform,
+            commands::clipping::clip_bounds,
+            commands::clipping::preview_clip,
+            commands::lyrics::import_lyrics,
+            commands::playlists::edit_playlist,
+            // 资料库
+            commands::library::scan_folder,
+            commands::library::scan_files,
+            commands::library::cancel_scan,
+            commands::library::get_tracks,
+            commands::library::get_track,
+            commands::library::remove_track,
+            commands::library::remove_tracks,
+            commands::library::remove_folder,
+            commands::library::get_albums,
+            commands::library::get_artists,
+            commands::library::search_tracks,
+            commands::library::track_count,
+            commands::library::pick_folder,
+            commands::library::pick_files,
+            commands::library::reveal_in_file_manager,
+            commands::library::get_scan_progress,
+            commands::library::get_native_drop,
+            commands::library::classify_paths,
+            commands::library::relocate_track,
+            // 播放
+            commands::playback::play_tracks,
+            commands::playback::enqueue,
+            commands::playback::play_next,
+            commands::playback::queue_jump,
+            commands::playback::queue_remove,
+            commands::playback::queue_clear_upcoming,
+            commands::playback::pause,
+            commands::playback::resume,
+            commands::playback::toggle,
+            commands::playback::stop,
+            commands::playback::next,
+            commands::playback::prev,
+            commands::playback::seek,
+            commands::playback::set_volume,
+            commands::playback::set_muted,
+            commands::playback::set_mode,
+            commands::playback::set_speed,
+            commands::playback::set_eq,
+            commands::playback::set_crossfade,
+            commands::playback::set_gapless,
+            commands::playback::set_ab_loop,
+            commands::playback::mark_ab_a,
+            commands::playback::mark_ab_b,
+            commands::playback::set_sleep_timer,
+            commands::playback::get_player_state,
+            commands::playback::get_spectrum,
+            commands::playback::output_sample_rate,
+            commands::playback::export_audio_diagnostics,
+            commands::playback::analyze_audio_lossless,
+            // 播放列表
+            commands::playlists::get_playlists,
+            commands::playlists::get_playlist,
+            commands::playlists::create_playlist,
+            commands::playlists::create_smart_playlist,
+            commands::playlists::refresh_smart_playlist,
+            commands::playlists::preview_smart_rule,
+            commands::playlists::describe_smart_rule,
+            commands::playlists::rename_playlist,
+            commands::playlists::delete_playlist,
+            commands::playlists::add_to_playlist,
+            commands::playlists::remove_from_playlist,
+            commands::playlists::reorder_playlist,
+            commands::playlists::clear_playlist,
+            // 歌词
+            commands::lyrics::get_lyrics,
+            commands::lyrics::save_lyrics_file,
+            commands::lyrics::parse_lrc_text,
+            commands::lyrics::to_lrc_text,
+            commands::lyrics::search_lyrics,
+            commands::lyrics::download_lyrics,
+            commands::lyrics::store_lyrics,
+            commands::lyrics::set_lyrics_delay,
+            commands::lyrics::adjust_lyrics_delay,
+            commands::lyrics::export_lyrics,
+            commands::lyrics::list_lyrics_versions,
+            commands::lyrics::set_lyrics_choice,
+            // 插件管理
+            commands::settings::plugins_toggle,
+            commands::settings::plugins_import,
+            commands::settings::plugins_open_dir,
+            // 元数据与统计
+            commands::metadata::get_tags,
+            commands::metadata::get_artist_meta,
+            commands::metadata::set_artist_meta,
+            commands::metadata::fetch_artist_info,
+            commands::covers::search_covers,
+            commands::covers::set_track_cover,
+            commands::covers::import_track_cover,
+            commands::metadata::write_tags,
+            commands::metadata::set_rating,
+            commands::metadata::set_favorite,
+            commands::metadata::set_favorites_batch,
+            commands::metadata::get_stats,
+            commands::metadata::get_all_stats,
+            // 网络与扩展
+            commands::network::dlna_discover,
+            commands::network::dlna_cast,
+            commands::network::dlna_stop,
+            commands::network::dlna_pause,
+            commands::network::dlna_resume,
+            commands::network::dlna_set_volume,
+            commands::network::lan_ip,
+            commands::network::cast_server_port,
+            commands::network::mount_smb,
+            commands::network::unmount_share,
+            commands::network::scan_mount,
+            // 设置
+            commands::settings::get_settings,
+            commands::settings::save_settings,
+            commands::settings::patch_settings,
+            commands::settings::add_music_folder,
+            commands::settings::remove_music_folder,
+            commands::settings::list_audio_devices,
+            commands::settings::current_output_device,
+            commands::settings::plugins_available,
+            commands::settings::plugins_info,
+            commands::settings::switch_output_mode,
+            commands::settings::reconnect_audio_output,
+            commands::settings::audio_output_status,
+            commands::settings::app_data_dir,
+            commands::settings::covers_dir,
+            commands::settings::is_silent_mode,
+            commands::settings::set_viz_enabled,
+            commands::settings::viz_enabled,
+            commands::settings::engine_info,
+            commands::settings::eq_presets,
+            commands::settings::eq_frequencies,
+            commands::settings::new_uuid,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building sonora")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if !shutdown::ready(app) {
+                    api.prevent_exit();
+                    shutdown::request(app);
+                }
+            }
+        });
+}

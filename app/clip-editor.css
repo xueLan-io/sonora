@@ -1,0 +1,73 @@
+.modal:has(.clip-editor){width:760px;border-radius:var(--radius-l)}
+.modal:has(.clip-editor) .modal-header{border-bottom:0;padding:19px 24px 4px;font-size:16px;font-weight:500}
+.modal:has(.clip-editor) .modal-body{padding:16px 24px 0}
+.clip-editor{--clip-accent:var(--primary);--clip-soft:var(--bg-active);--clip-inset:var(--bg-hover);font-size:13px}
+.clip-editor [hidden]{display:none!important}
+.clip-editor button{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;min-height:34px;padding:7px 10px;border:0;border-radius:var(--radius-m);background:transparent;color:var(--text);font:inherit;font-size:12px;cursor:pointer}
+.clip-editor button:hover{background:var(--bg-hover)}
+.clip-editor button:focus-visible,.clip-editor input:focus-visible{outline:2px solid var(--clip-accent);outline-offset:2px}
+.clip-editor button:disabled{opacity:.3;cursor:default}
+.clip-editor button.clip-icon{width:34px;padding:8px;color:var(--text-secondary)}
+.clip-editor button[aria-pressed="true"]{background:var(--clip-soft);color:var(--clip-accent)}
+.clip-editor .icon{width:16px;height:16px;stroke-width:1.7}
+.clip-header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:20px}
+.clip-file{display:flex;flex-direction:column;gap:4px;min-width:0}
+.clip-file strong{font-weight:500;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.clip-file>span{font-size:12px;color:var(--text-secondary)}
+.clip-edit-tools{display:flex;gap:1px}
+.clip-wavebox{position:relative;padding:10px 12px 12px;background:var(--clip-inset);border-radius:11px}
+.clip-ruler{display:flex;justify-content:space-between;gap:4px;font-size:11px;color:var(--text-secondary);padding-bottom:9px;font-variant-numeric:tabular-nums}
+.clip-wave{position:relative;height:132px;touch-action:none;cursor:crosshair}
+.clip-canvas{display:block;position:absolute;inset:0;width:100%;height:100%;pointer-events:none;color:var(--clip-accent)}
+.clip-region{position:absolute;inset-block:0;background:color-mix(in srgb,var(--clip-accent) 13%,transparent);border-inline:1px solid var(--clip-accent);pointer-events:none}
+.clip-head{position:absolute;top:0;bottom:0;width:1px;background:var(--text);pointer-events:none;z-index:2}
+.clip-head::before{content:"";position:absolute;top:0;left:-3px;width:7px;height:7px;background:var(--text);border-radius:0 0 3px 3px}
+.clip-editor button.clip-handle{position:absolute;top:calc(50% - 19px);width:14px;height:38px;min-height:38px;padding:0;border-radius:4px;background:var(--clip-accent);color:var(--on-primary);transform:translateX(-50%);z-index:3;cursor:ew-resize}
+.clip-handle .icon{width:12px;height:16px}
+.clip-editor button.clip-move{position:absolute;top:0;width:27px;height:22px;min-height:22px;padding:3px 6px;transform:translateX(-50%);border-radius:0 0 5px 5px;color:var(--clip-accent);background:var(--clip-soft);cursor:grab;z-index:3}
+.clip-move .icon{transform:rotate(90deg)}
+.clip-loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;padding:20px;text-align:center;background:var(--clip-inset);border-radius:11px;color:var(--text-secondary);font-size:12px}
+.clip-times{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:16px;align-items:center;padding:12px 1px 17px}
+.clip-time{min-width:0}
+.clip-time>div{display:flex;align-items:center;gap:7px}
+.clip-time label{color:var(--text-secondary);font-size:11px}
+.clip-time:last-child>div{justify-content:flex-end}
+.clip-editor .clip-mark{width:22px;min-height:22px;height:22px;padding:4px;color:var(--text-secondary)}
+.clip-mark .icon{width:12px;height:12px}
+.clip-time input{width:100%;max-width:140px;min-width:0;display:block;padding:1px 0 4px;border:0;border-bottom:1px solid transparent;border-radius:0;background:transparent;color:var(--text);font:16px/1.5 var(--font);font-variant-numeric:tabular-nums}
+html .modal .clip-editor .clip-time input[type="text"]{background:transparent;color:var(--text);box-shadow:none}
+.clip-time input:hover{border-bottom-color:var(--border)}
+.clip-time input[aria-invalid="true"]{border-bottom-color:var(--danger)}
+.clip-time:last-child input{margin-left:auto;text-align:right}
+.clip-duration{color:var(--clip-accent);background:var(--clip-soft);border-radius:6px;padding:4px 9px;white-space:nowrap;font-size:12px;font-variant-numeric:tabular-nums}
+.clip-footer{display:grid;grid-template-columns:1fr auto auto;gap:14px;align-items:center;padding:16px 0;border-top:1px solid var(--border)}
+.clip-transport{display:flex;align-items:center;gap:9px}
+.clip-editor button.clip-play{width:36px;min-height:36px;padding:10px;border-radius:50%;background:var(--text);color:var(--bg-elevated)}
+.clip-position{min-width:55px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--text-secondary)}
+.clip-audition{display:flex;align-items:center;gap:2px}
+.clip-editor .clip-text{color:var(--text-secondary);padding-inline:8px}
+.clip-editor button.clip-export{min-height:38px;padding:9px 16px;background:var(--clip-accent);color:var(--on-primary)}
+.clip-notice{margin:0 0 13px;font-size:12px;color:var(--danger);line-height:1.6}
+.clip-details{font-size:11px;color:var(--text-secondary);padding-bottom:12px}
+.clip-details summary{display:list-item;cursor:pointer;list-style-position:inside}
+.clip-detail-body{padding:8px 0 0;line-height:1.7}
+.clip-detail-body p+p{margin-top:6px}
+.clip-result{padding:14px 0;border-top:1px solid var(--border)}
+.clip-result-row{display:flex;align-items:center;gap:9px}
+.clip-result-row>.icon{color:var(--clip-accent);flex-shrink:0}
+.clip-result-name{min-width:0;flex:1;display:grid;gap:3px}
+.clip-result-name>span{overflow-wrap:anywhere;font-size:12px}
+.clip-result-name>small{color:var(--text-secondary);font-size:11px}
+.clip-output-details{font-size:11px;color:var(--text-secondary);margin-top:12px;line-height:1.7}
+.clip-output-details summary{cursor:pointer}
+.clip-output-details p{margin-top:9px}
+.clip-output-details textarea{font-size:11px;margin-top:9px;user-select:text}
+@media(max-width:620px){
+ .modal:has(.clip-editor) .modal-body{padding:12px 16px 0}.modal:has(.clip-editor) .modal-header{padding-inline:16px}
+ .clip-header{gap:7px}.clip-footer{grid-template-columns:1fr auto;gap:12px}.clip-export{grid-column:1/-1;width:100%}
+ .clip-times{gap:6px}.clip-time input{font-size:14px}.clip-transport{gap:5px}.clip-editor .clip-text{padding-inline:5px}
+}
+@media(pointer:coarse){
+ .clip-editor button{min-height:44px}.clip-editor button.clip-icon,.clip-editor button.clip-play{width:44px;min-height:44px}
+ .clip-editor button.clip-handle{width:24px;min-height:44px;height:44px}.clip-editor button.clip-move{min-height:32px;height:32px;width:40px}
+}

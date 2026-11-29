@@ -1,0 +1,99 @@
+/* Primary controls stay direct; secondary actions live in anchored, dismissible pages. */
+.floating-panel, .import-popover { position: fixed; inset: auto; margin: 0; width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; overscroll-behavior: contain; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-l); color: var(--text); background: var(--bg-elevated); box-shadow: var(--shadow-3); }
+.floating-panel::backdrop, .import-popover::backdrop { background: transparent; }
+.floating-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.floating-heading h3 { flex: 1; font-size: 14px; font-weight: 600; }
+.floating-heading .icon-btn { width: 28px; height: 28px; }
+.floating-heading .icon { width: 16px; height: 16px; }
+.floating-actions { display: flex; flex-direction: column; gap: 3px; }
+.floating-action { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 10px; border-radius: var(--radius-m); color: inherit; text-align: left; font-size: 13px; }
+.floating-action > .icon { flex: 0 0 18px; width: 18px; height: 18px; color: var(--text-secondary); }
+.floating-action > span { flex: 1; }
+.floating-action > small { font-size: 10px; color: var(--text-secondary); }
+.floating-action:hover:not(:disabled) { background: var(--bg-hover); }
+.floating-action:focus-visible, .floating-tabs button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.floating-action:disabled { opacity: .4; cursor: default; }
+.floating-actions hr, .import-popover hr { border: 0; border-top: 1px solid var(--border); margin: 8px 0; }
+.floating-tabs { display: grid; grid-template-columns: repeat(4, 1fr); }
+/* 选中态统一为填充胶囊（与设置侧栏同一导航语言）；容器与底色交给 design-system.css。 */
+html .floating-panel .floating-tabs button.btn[role=tab] { border: 0; font-size: 12px; padding: 7px; color: var(--text-secondary); background: transparent; }
+html .floating-panel .floating-tabs button.btn[role=tab]:hover { background: var(--bg-hover); }
+html .floating-panel .floating-tabs button.btn[role=tab][aria-selected=true] { background: var(--bg-active); color: var(--text); }
+.playback-tool-page { display: flex; flex-direction: column; gap: 12px; }
+.playback-tool-page[hidden] { display: none; }
+.playback-tool-page > h3 { display: none; }
+.playback-tool-page .playback-tool-row input { width: 72px; }
+.playback-tool-page .playback-field input { width: 68px; }
+.floating-panel .playback-tools { font-size: 12px; }
+.floating-panel .btn { font-size: 12px; padding: 7px 9px; }
+.floating-panel .playback-tools p { line-height: 1.7; }
+.import-popover { inset: 92px 26px auto auto; width: 270px; }
+.import-popover h3 { margin: 4px 10px 10px; font-size: 12px; color: var(--text-secondary); font-weight: 400; }
+.sound-standard[hidden], #npf-download-lyrics[hidden], #lyric-timing-status[hidden] { display: none !important; }
+#np-full { --corona-texture: url('./icons/disc-corona.svg'); }
+.np-extras { gap: 6px; }
+.np-status-badges { pointer-events: none; }
+.listening-open .floating-panel { --bg-elevated: color-mix(in srgb, var(--bg) 91%, #141118); }
+@media(max-width:1100px) { .np-extras { gap: 3px; } .floating-panel { width: 340px; } }
+
+/* Shared compact forms use the same rhythm as secondary action pages. */
+.compact-form { display: flex; flex-direction: column; gap: 14px; font-size: 12px; }
+.compact-form p { line-height: 1.75; }
+.compact-field { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 36px; }
+.compact-field > span { flex: 1; min-width: 0; }
+.compact-field select { width: 180px; max-width: 60%; font-size: 12px; padding: 8px; }
+.compact-field input[type=number] { width: 90px; font-size: 12px; text-align: right; }
+.compact-section { border-top: 1px solid var(--border); padding-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.compact-section-title { color: var(--text-secondary); font-size: 11px; margin-bottom: 2px; }
+.compact-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+/* 时间校准步进器：[-] 值 [+] (+ 归零)，单行紧凑排布。 */
+.compact-stepper { align-items: center; gap: 8px; }
+.compact-stepper .btn { min-width: 34px; padding: 6px 10px; font-variant-numeric: tabular-nums; user-select: none; touch-action: manipulation; }
+.compact-stepper .delay-value { min-width: 64px; text-align: center; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+html .floating-panel .btn:not(.primary) { background: transparent; border-color: var(--border); }
+html .floating-panel .btn:not(.primary):hover:not(:disabled) { background: var(--bg-hover); }
+.shortcut-recorder { flex: 0 0 178px; min-width: 0; min-height: 34px; padding: 7px 10px; font: 12px var(--mono); text-align: center; border: 1px solid var(--border); border-radius: var(--radius-s); color: var(--text-secondary); }
+.shortcut-recorder:hover { background: var(--bg-hover); color: var(--text); }
+.shortcut-recorder.is-recording { outline: 1px solid var(--primary); background: var(--bg-hover); color: var(--text); }
+
+/* Settings: one category at a time, clear labels and evenly sized controls. */
+#view-settings .view-header { margin-bottom: 22px; }
+#view-settings .settings-shell { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 24px; padding: 0; max-width: 1060px; background: transparent; border: 0; }
+.settings-tabs { display: flex; flex-direction: column; gap: 5px; align-self: start; position: sticky; top: 0; }
+.settings-tabs button { display: flex; align-items: center; gap: 10px; padding: 12px; font-size: 12px; color: var(--text-secondary); border-radius: var(--radius-m); text-align: left; }
+.settings-tabs button .icon { width: 16px; height: 16px; }
+.settings-tabs button:hover, .settings-tabs button[aria-selected=true] { background: var(--bg-hover); color: var(--text); }
+.settings-content, .settings-page { min-width: 0; }
+.settings-page { display: flex; flex-direction: column; gap: 18px; }
+.settings-card { border: 1px solid var(--border); background: var(--bg-elevated); border-radius: var(--radius-m); padding: 22px; min-width: 0; }
+.settings-panel .settings-card h2 { margin: 0 0 16px; padding: 0; border: 0; font-size: 15px; font-weight: 600; }
+.settings-card > p { line-height: 1.8; font-size: 12px; overflow-wrap: anywhere; }
+.settings-card > p + .option-row, .settings-card > p + .setting-row { margin-top: 12px; }
+.settings-card .option-row { gap: 8px; min-height: 54px; padding: 8px 0; }
+.settings-card .option-row > label:first-child { width: 114px; font-size: 12px; }
+.settings-card .option-row select { max-width: 100%; flex: 1; min-width: 120px; }
+.settings-card .option-row .muted { flex-basis: 100%; font-size: 11px; line-height: 1.7; }
+.settings-card #device-status { margin-top: 3px; }
+.settings-card .btn { font-size: 12px; }
+html .settings-card .btn:not(.primary) { background: transparent; }
+html .settings-card .btn:not(.primary):hover:not(:disabled) { background: var(--bg-hover); }
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 70px; border-bottom: 1px solid var(--border); padding: 12px 0; font-size: 12px; }
+.setting-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.setting-label { display: flex; flex: 1; flex-direction: column; gap: 5px; line-height: 1.7; }
+.setting-label small { color: var(--text-secondary); font-size: 11px; font-weight: 400; }
+.setting-row select { max-width: 52%; min-width: 118px; font-size: 12px; }
+.setting-row input[type=number] { width: 100px; text-align: right; font-size: 12px; }
+.setting-summary { margin-bottom: 20px; }
+.settings-card .folder-item { flex-wrap: wrap; gap: 6px; }
+.settings-card .folder-item .f-path { flex-basis: 100%; margin-bottom: 5px; }
+.settings-card .folder-list { margin: 12px 0; }
+.menu-item { min-height: 36px; font-size: 12px; }
+#context-menu, .context-submenu { border-radius: var(--radius-m); padding: 6px; }
+@media(max-width:1150px) {
+  body { --queue-width: 320px; }
+  #view-settings .settings-shell { grid-template-columns: minmax(0,1fr); gap: 18px; }
+  .settings-tabs { flex-direction: row; flex-wrap: wrap; position: static; gap: 4px; }
+  .settings-tabs button { padding: 9px 10px; font-size: 11px; }
+  .settings-tabs button .icon { width: 14px; height: 14px; }
+}
+@media(max-height:700px) { #np-full #queue-panel { top: 52px; } }

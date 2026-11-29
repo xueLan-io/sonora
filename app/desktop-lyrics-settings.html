@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>声屿 · 歌词样式</title><link rel="stylesheet" href="./desktop-lyrics.css"><link rel="stylesheet" href="./desktop-lyrics-settings.css"><link rel="stylesheet" href="./themed-controls.css"><link rel="stylesheet" href="./desktop-settings-design.css" /></head>
+<body>
+  <header class="style-heading"><strong>歌词样式</strong><button id="style-close" data-icon="x" title="关闭样式设置" aria-label="关闭样式设置"></button></header>
+  <main class="style-content">
+    <section class="style-preview" aria-label="歌词效果预览"><div id="style-preview-line"><span class="preview-sung">已唱歌词</span><span class="preview-unsung"> · 未唱歌词</span></div><div id="style-preview-translation">翻译预览</div></section>
+    <label class="style-row">方向<select id="style-layout"><option value="horizontal">横向长条</option><option value="vertical">竖向</option></select></label>
+    <label class="style-row">字号<input id="style-font" type="range" min="18" max="48" value="30"><output id="style-font-value">30</output></label>
+    <label class="style-row">宽度<input id="style-width" type="range" min="320" max="1600" step="10" value="760"><output id="style-width-value">760</output></label>
+    <label class="style-row">双语歌词<input id="style-bilingual" type="checkbox"></label>
+    <section class="style-section"><h2>歌词配色</h2>
+      <div id="style-palettes" aria-label="预设配色"></div>
+      <label class="style-row">已唱样式<select id="style-color-mode"><option value="gradient">三色混合渐变</option><option value="solid">纯色</option></select></label>
+      <div class="style-colors"><label>起始<input type="color" id="style-sung-0" aria-label="已唱起始色"></label><label>中间<input type="color" id="style-sung-1" aria-label="已唱中间色"></label><label>末尾<input type="color" id="style-sung-2" aria-label="已唱末尾色"></label></div>
+      <label class="style-row">渐变方向<select id="style-angle"><option value="90">从左到右</option><option value="180">从上到下</option><option value="135">斜向混合</option><option value="270">从右到左</option><option value="0">从下到上</option></select></label>
+      <div class="style-colors"><label>未唱文字<input type="color" id="style-unsung" aria-label="未唱文字颜色"></label><label>翻译<input type="color" id="style-translation" aria-label="翻译颜色"></label><label>描边<input type="color" id="style-outline" aria-label="描边颜色"></label></div>
+      <label class="style-row">描边粗细<input id="style-outline-width" type="range" min="0" max="3" step=".25" value="1"><output id="style-outline-value">1</output></label>
+      <label class="style-row">文字阴影<input id="style-shadow" type="checkbox" checked></label>
+    </section>
+    <section class="style-section"><h2>播放与操作</h2>
+      <label class="style-row">音量<input id="style-volume" type="range" min="0" max="100" value="80"><output id="style-volume-value">80%</output></label>
+      <div class="style-row">歌词偏移<div class="offset-buttons"><button id="style-earlier" title="歌词提前 0.1 秒" aria-label="歌词提前 0.1 秒">−</button><button id="style-offset" title="重置歌词偏移">0.0 秒</button><button id="style-later" title="歌词延后 0.1 秒" aria-label="歌词延后 0.1 秒">＋</button></div></div>
+      <label class="style-row">锁定位置<input id="style-locked" type="checkbox"></label>
+      <label class="style-row">点击穿透<input id="style-through" type="checkbox"></label>
+      <p id="style-recovery" class="style-hint">Ctrl+Alt+L 解除穿透和位置锁定，也可从托盘菜单恢复。</p>
+      <button id="style-reset" class="style-reset">恢复默认配色</button>
+    </section>
+    <p id="style-status" role="status">修改自动保存</p>
+  </main>
+  <script type="module" src="./js/desktop-lyrics-settings.js"></script>
+</body></html>

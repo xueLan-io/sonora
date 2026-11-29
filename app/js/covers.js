@@ -1,0 +1,61 @@
+import { api, convertFileSrc } from "./api.js";
+import { el, toast, openModal, closeModal, fmtTime, bindSingleLineSubmit } from "./ui.js";
+import { refreshLibrary } from "./main.js";
+import { pluginsUsable } from "./store.js";
+import { toolSection, toolNote, toolField } from "./tool-ui.js";
+
+export async function openCoverEditor(track) {
+  if (!track) return;
+  // 插件停用/缺席时不再整体挡掉对话框：在线搜索区禁用并说明，本地图片选择照常可用
+  const pluginsOk = pluginsUsable();
+  let alive = true, busy = false, request = 0;
+  const title = el("input", { value: track.title, "aria-label": "封面搜索歌名" });
+  const artist = el("input", { value: track.artist, "aria-label": "封面搜索歌手" });
+  const source = el("select", { "aria-label": "封面搜索来源" }, el("option", { value: "all" }, "全部来源"), el("option", { value: "apple" }, "Apple Music（日本 / 中国 / 美国）"), el("option", { value: "netease" }, "网易云音乐"));
+  const status = el("p", { class: "muted small", role: "status" });
+  const results = el("div", { class: "cover-results" });
+  const current = track.cover_path ? el("img", { class: "cover-editor-current", src: convertFileSrc(track.cover_path), alt: "当前封面" }) : null;
+  async function save(action) {
+    if (busy) return;
+    busy = true; body.setAttribute("aria-busy", "true");
+    try {
+      const saved = await action();
+      if (!saved || !alive) return;
+      await refreshLibrary();
+      closeModal({ force: true });
+      toast(saved.sidecar_saved ? "封面已保存，重新扫描或更换资料目录后可自动恢复" : "封面已保存在当前资料目录；歌曲所在位置不可写，未保存随附图片");
+    } catch (error) { if (alive) status.textContent = `保存失败：${error.message || error}`; }
+    finally { busy = false; body.removeAttribute("aria-busy"); }
+  }
+  const search = el("button", { class: "btn primary", onclick: async () => {
+    if (busy) return;
+    const serial = ++request;
+    search.disabled = true;
+    status.textContent = "正在搜索封面…";
+    try {
+      const result = await api.searchCovers(title.value, artist.value, track.album, track.duration_ms, source.value);
+      const rows = result.candidates;
+      if (!alive || serial !== request) return;
+      status.textContent = (rows.length ? `找到 ${rows.length} 个封面，请核对后选择。` : "没有找到匹配封面，可修改关键词或选择本地图片。") + (result.warnings.length ? ` 部分来源未返回：${result.warnings.join("；")}` : "");
+      results.replaceChildren(...rows.map(row => el("article", { class: "cover-result" },
+        el("img", { src: row.url, alt: `${row.album} 封面`, loading: "lazy", referrerpolicy: "no-referrer" }),
+        el("div", {}, el("strong", {}, row.title), el("p", { class: "small muted" }, row.artist),
+          el("p", { class: "small muted" }, `${row.album} · ${fmtTime(row.duration_ms)}`),
+          el("p", { class: "small muted" }, `${row.provider} · ${row.score} 分 · ${row.reason}`),
+          el("button", { class: "btn", onclick: () => save(() => api.setTrackCover(track.id, row.url)) }, "使用此封面")))));
+    } catch (error) { if (alive && serial === request) status.textContent = `搜索失败：${error.message || error}。仍可使用本地图片。`; }
+    finally { if (alive && serial === request) search.disabled = false; }
+  } }, "搜索封面");
+  const body = el("div", { class: "cover-workbench" },
+    el("div", { class: "cover-editor-heading" }, current, el("span", { class: "muted small" }, track.artist || "未知歌手")),
+    toolSection("搜索封面", el("div", { class: "tool-form-grid" }, toolField("歌曲名", title), toolField("歌手", artist)),
+      el("div", { class:"cover-search-options" }, toolField("来源", source), el("div", { class: "modal-actions" }, el("button", { class: "btn", onclick: () => save(() => api.importTrackCover(track.id)) }, "选择本地图片…"), search))),
+    pluginsOk ? null : el("p", { class: "muted small", role: "status" }, "扩展插件未启用（设置 → 插件管理）：在线搜索不可用，仍可选择本地图片。"),
+    status, results, toolNote("匹配方式与保存", el("p", {}, "同时搜索 Apple Music 与网易云音乐，按歌名、歌手、专辑、时长和版本排序。保留现场 / 混音等版本关键词。"), el("p", {}, "封面单独保存，不改动音频内容。支持 JPEG / PNG，最大 8 MiB。")));
+  if (!pluginsOk) {
+    title.disabled = artist.disabled = source.disabled = search.disabled = true;
+    results.replaceChildren(el("p", { class: "muted small" }, "在线封面由扩展插件提供；当前不可用，可先使用本地图片。"));
+  }
+  bindSingleLineSubmit(body, search);
+  openModal(`补全 / 更换封面 — ${track.title}`, body, { isBusy: () => busy, onClose: () => { alive = false; request++; } });
+}

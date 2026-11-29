@@ -1,0 +1,45 @@
+:root{font:13px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;color-scheme:dark;--dl-bg:#24232c;--dl-fg:#f6f4ff;--dl-muted:#b6b2c4;--dl-line:#45404f;--dl-soft:#41394e;--dl-accent:#dedede;background:transparent;color:var(--dl-fg)}
+:root[data-theme="light"]{color-scheme:light;--dl-bg:#faf9fd;--dl-fg:#302d3b;--dl-muted:#777181;--dl-line:#ded9e8;--dl-soft:#eee8f9;--dl-accent:#333}
+*{box-sizing:border-box;user-select:none;-webkit-user-drag:none}
+[hidden]{display:none!important}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+button,input,select{font:inherit}
+button{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:25px;height:25px;padding:5px;border:0;border-radius:5px;background:transparent;color:var(--dl-fg);cursor:pointer}
+button:hover{background:var(--dl-soft)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--dl-accent);outline-offset:1px}
+button:disabled{opacity:.35;cursor:default}
+button[aria-pressed="true"]{background:var(--dl-soft);color:var(--dl-accent)}
+.icon{display:block;width:15px;height:15px}
+#desktop-root{position:relative;width:100%;height:100%;padding:29px 12px 7px;border:1px solid transparent;border-radius:8px;background:color-mix(in srgb,var(--dl-bg) 68%,transparent);transition:background 140ms ease,border-color 140ms ease}
+#desktop-tools{position:absolute;inset:1px 8px auto;height:27px;display:flex;justify-content:center;align-items:center;gap:3px;opacity:1;transition:opacity 120ms ease}
+.tool-separator{width:1px;height:12px;margin:0 3px;background:var(--dl-line)}
+#desktop-drag{height:100%;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:4px;cursor:move;overflow:hidden}
+.locked #desktop-drag{cursor:default}
+#desktop-line,#desktop-translation{display:flex;flex-shrink:0;width:100%;overflow:hidden;scrollbar-width:none}
+#desktop-line{font-size:var(--dl-font,30px);font-weight:600;line-height:1.35}
+#desktop-text,#desktop-translation-text{position:relative;display:inline-block;flex:0 0 auto;margin-inline:auto;white-space:pre;color:var(--dl-unsung,#fff);-webkit-text-stroke:var(--dl-outline-width,1px) var(--dl-outline,#14131b);paint-order:stroke fill;text-shadow:var(--dl-shadow,0 1px 2px #0009)}
+.desktop-word{position:relative;display:inline-block;white-space:pre;--word-progress:0%}
+.desktop-word::after{content:attr(data-text) / "";position:absolute;inset:0;color:transparent;-webkit-text-stroke:0;text-shadow:none;background-image:var(--dl-sung);background-size:var(--dl-text-width,100%) var(--dl-text-height,100%);background-position:calc(0px - var(--word-left,0px)) calc(0px - var(--word-top,0px));background-clip:text;-webkit-background-clip:text;clip-path:inset(0 calc(100% - var(--word-progress)) 0 0)}
+.line-mode #desktop-text{background:var(--dl-sung);background-clip:text;-webkit-background-clip:text;color:transparent}
+#desktop-translation{font-size:clamp(12px,calc(var(--dl-font,30px)*.55),24px);font-weight:500;line-height:1.4}
+#desktop-translation-text{color:var(--dl-translation,#e5e5ee);-webkit-text-stroke:calc(var(--dl-outline-width,1px)*.7) var(--dl-outline,#14131b)}
+#desktop-translation:has(#desktop-translation-text:empty){display:none}
+#desktop-resize{position:absolute;right:0;bottom:0;width:12px;height:14px;padding:1px;cursor:ew-resize;opacity:.5}
+#desktop-resize .icon{width:10px;height:10px}
+.locked #desktop-resize{visibility:hidden}
+.lyrics-only #desktop-root{background:transparent;border-color:transparent}
+.lyrics-only #desktop-tools,.lyrics-only #desktop-resize{visibility:hidden;pointer-events:none;opacity:0}
+/* 游戏全屏：阴影是逐字重绘里相对最贵的一笔，游戏模式下用 !important 压过内联样式。
+   自绘循环保持变化感知运行（见 desktop-lyrics.js），颜色对比不受影响（阴影≠调色）。 */
+body.game-mode{--dl-shadow:none!important}
+#desktop-error{position:absolute;inset:28px 8px auto;margin:0;padding:4px 8px;border-radius:5px;background:var(--dl-bg);color:#ffb6c9;font-size:12px}
+body[data-layout="vertical"] #desktop-root{padding:54px 10px 9px}
+body[data-layout="vertical"] #desktop-tools{gap:0;flex-wrap:wrap;height:50px;inset:1px 3px auto}
+body[data-layout="vertical"] #desktop-drag{flex-direction:row-reverse;align-items:flex-start;justify-content:center;gap:10px}
+body[data-layout="vertical"] #desktop-line,body[data-layout="vertical"] #desktop-translation{width:auto;height:100%;writing-mode:vertical-rl;text-orientation:mixed;letter-spacing:.08em}
+body[data-layout="vertical"] #desktop-text,body[data-layout="vertical"] #desktop-translation-text{margin-block:auto;margin-inline:0}
+body[data-layout="vertical"] .desktop-word::after{clip-path:inset(0 0 calc(100% - var(--word-progress)) 0)}
+body[data-layout="vertical"] #desktop-resize{cursor:nwse-resize}
+@media(max-width:380px){#desktop-tools{gap:0}.tool-separator{margin:0 2px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.reduce-motion *{transition:none!important}

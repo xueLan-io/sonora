@@ -1,0 +1,18 @@
+body { --dl-accent:#dedede;--dl-bg:#181818;--dl-soft:#242424;--dl-line:#383838;--dl-fg:#ededed;--dl-muted:#aaa;background:var(--dl-bg);color:var(--dl-fg);font-family:"Segoe UI","Microsoft YaHei UI",sans-serif; }
+.style-heading { padding:18px 22px;border-bottom:1px solid var(--dl-line);background:var(--dl-soft); }
+.style-heading strong { font-size:15px;font-weight:600; }
+.style-content { padding:20px; }
+.style-preview { padding:26px 12px;border:1px solid var(--dl-line);border-radius:12px;background:#202020;margin-bottom:20px; }
+.style-row { padding:12px 0;min-height:52px;font-size:12px;border-bottom:1px solid #ffffff09;gap:15px; }
+.style-section { margin-top:20px;padding:18px;border:1px solid var(--dl-line);border-radius:12px;background:var(--dl-soft); }
+.style-section h2 { font-size:13px;margin:0 0 13px; }
+.style-row input[type=checkbox] { appearance:none;width:34px;height:20px;border:1px solid var(--dl-line);border-radius:20px;background:#444;position:relative;cursor:pointer; }
+.style-row input[type=checkbox]::after { content:"";position:absolute;left:3px;top:3px;width:12px;height:12px;border-radius:50%;background:#ccc;transition:transform 140ms; }
+.style-row input[type=checkbox]:checked { background:#ddd; }.style-row input[type=checkbox]:checked::after { transform:translateX(14px);background:#222; }
+.style-colors { gap:12px;margin:12px 0; }.style-colors label { padding:10px;border:1px solid var(--dl-line);border-radius:9px;font-size:11px; }
+.style-reset,.offset-buttons button { padding:8px 12px;border:1px solid var(--dl-line);border-radius:8px;background:transparent;color:var(--dl-fg);cursor:pointer; }
+.style-hint,#style-status { font-size:11px;color:#aaa;line-height:1.8; }
+html[data-theme=light] body { --dl-accent:#333;--dl-bg:#f5f5f5;--dl-soft:#fff;--dl-line:#d6d6d6;--dl-fg:#262626;--dl-muted:#616161; }
+html[data-theme=light] .style-row { border-bottom-color:#0000000d; }
+html[data-theme=light] :is(.style-hint,#style-status) { color:#616161; }
+@media(prefers-reduced-motion:reduce) { * { transition:none!important;animation:none!important; } }

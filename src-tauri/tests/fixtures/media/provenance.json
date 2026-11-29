@@ -1,0 +1,79 @@
+{
+  "generator": "FFmpeg 7.1 gyan essentials, imageio-ffmpeg 0.6.0",
+  "generator_sha256": "2ce797a0f88d7f067180338fb227f7b1928ea727bd9a4d7a1d022f7c52af71a3",
+  "content": "Synthetic test patterns and sine waves; no third-party media",
+  "fixtures": [
+    {
+      "file": "hevc10.mkv",
+      "sha256": "4ce3eaef2988dfe60cea1c177b1a49a1ec5bd23b5ee1aba254784fa9f06fff39",
+      "args": [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=96x64:r=12:d=0.8",
+        "-c:v",
+        "libx265",
+        "-pix_fmt",
+        "yuv420p10le",
+        "-x265-params",
+        "log-level=error:pools=1:frame-threads=1",
+        "hevc10.mkv"
+      ]
+    },
+    {
+      "file": "av1.mkv",
+      "sha256": "9162b97f9c5fc361a138dca2b345a49ea2fa26488054a9cd348c0f00f4386d4c",
+      "args": [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=96x64:r=12:d=0.8",
+        "-c:v",
+        "libaom-av1",
+        "-cpu-used",
+        "8",
+        "-threads",
+        "2",
+        "av1.mkv"
+      ]
+    },
+    {
+      "file": "vp9.webm",
+      "sha256": "6780a542d5952ac50669f610e4ef3480a6bd5fa7b8338c35b4bf1f4bc7c4e2a9",
+      "args": [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=96x64:r=12:d=0.8",
+        "-c:v",
+        "libvpx-vp9",
+        "-cpu-used",
+        "8",
+        "-threads",
+        "2",
+        "vp9.webm"
+      ]
+    },
+    {
+      "file": "opus.ogg",
+      "sha256": "c2d8b75131df8683255bf21879448f3fae81140001ca08f6c64ae9114db7c84a",
+      "args": [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "aevalsrc=0.1*sin(2*PI*440*t)|0.06*sin(2*PI*660*t):s=48000:d=1.2",
+        "-c:a",
+        "libopus",
+        "opus.ogg"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+# Relative to the project root, including when Cargo runs from src-tauri.
+[build]
+target-dir = "src-tauri/target"

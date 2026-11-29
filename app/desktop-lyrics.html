@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>声屿 · 桌面歌词</title><link rel="stylesheet" href="./desktop-lyrics.css"></head>
+<body class="lyrics-only">
+  <div id="desktop-root">
+    <header id="desktop-tools" aria-label="桌面歌词工具条" inert>
+      <button id="desktop-main" data-icon="house" aria-label="返回主窗" title="返回主窗"></button>
+      <span class="tool-separator"></span>
+      <button id="desktop-prev" data-icon="skip-back" aria-label="上一首" title="上一首"></button>
+      <button id="desktop-play" data-icon="play" aria-label="播放" title="播放"></button>
+      <button id="desktop-next" data-icon="skip-forward" aria-label="下一首" title="下一首"></button>
+      <span class="tool-separator"></span>
+      <button id="desktop-bilingual" data-icon="languages" aria-label="双语歌词" title="双语歌词" aria-pressed="false"></button>
+      <button id="desktop-style" data-icon="sliders-horizontal" aria-label="歌词样式与配色" title="歌词样式与配色"></button>
+      <button id="desktop-through" data-icon="mouse-pointer-2" aria-label="点击穿透" title="点击穿透 · Ctrl+Alt+L 或托盘菜单可恢复"></button>
+      <button id="desktop-lock" data-icon="lock-open" aria-label="锁定位置" title="锁定位置" aria-pressed="false"></button>
+      <button id="desktop-close" data-icon="x" aria-label="关闭桌面歌词" title="关闭桌面歌词"></button>
+    </header>
+    <main id="desktop-drag"><div id="desktop-line" aria-live="off"><span id="desktop-text">暂无播放</span></div><div id="desktop-translation"><span id="desktop-translation-text"></span></div></main>
+    <p id="desktop-error" role="status" hidden></p>
+    <button id="desktop-resize" data-icon="grip" aria-label="调整歌词宽度" title="拖动调整歌词宽度"></button>
+  </div>
+  <script type="module" src="./js/desktop-lyrics.js"></script>
+</body></html>

@@ -1,0 +1,51 @@
+"""Create a full runtime-only offline update ZIP, with no personal data."""
+from pathlib import Path
+import hashlib
+import json
+import zipfile
+import argparse
+import importlib.util
+
+RUNTIME = {"Sonora.exe", "portable.flag", "qkkdecrypt", "qkkdecrypt-source.zip", "docs", "使用说明.txt", "licenses", "media", "THIRD-PARTY-NOTICES.md"}
+ROOT = Path(__file__).resolve().parents[1]
+
+def package(directory: Path, output: Path, version=None):
+    directory = directory.resolve(strict=True)
+    spec = importlib.util.spec_from_file_location("verify_media", ROOT / "scripts/verify-media.py")
+    checker = importlib.util.module_from_spec(spec); spec.loader.exec_module(checker)
+    checker.verify(directory / "media")
+    video_spec = importlib.util.spec_from_file_location("verify_video", ROOT / "scripts/verify-video.py")
+    video_checker = importlib.util.module_from_spec(video_spec); video_spec.loader.exec_module(video_checker)
+    video_checker.verify(directory / "media")
+    if output.exists(): raise RuntimeError("Refusing to overwrite an existing update package")
+    version = version or json.loads((ROOT / "package.json").read_text("utf-8"))["version"]
+    files = []
+    runtime_paths = []
+    for name in sorted(RUNTIME):
+        entry = directory / name
+        if entry.is_symlink() or (entry.exists() and getattr(entry.lstat(), "st_file_attributes", 0) & 0x400): raise RuntimeError("Runtime link not allowed")
+        if entry.is_file(): runtime_paths.append(entry)
+        elif entry.is_dir(): runtime_paths.extend(entry.rglob("*"))
+    for path in sorted(runtime_paths):
+        relative = path.relative_to(directory)
+        if relative.parts[0] not in RUNTIME: continue
+        if path.is_symlink() or (getattr(path.lstat(), "st_file_attributes", 0) & 0x400): raise RuntimeError("Runtime symlink not allowed")
+        if path.is_file(): files.append({"path": relative.as_posix(), "size": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    assert any(f["path"] == "Sonora.exe" for f in files)
+    assert any(f["path"] == "portable.flag" for f in files)
+    manifest = {"schema": 1, "product": "Sonora", "platform": "windows-x86_64", "version": version, "min_version": "0.5.0",
+                "notes": "重写视频播放器：主题控制条、进度与音量、快捷键、SRT/ASS 字幕、多音轨、比例旋转、音视频双向进度切换和应用内小窗。区分临时续播与入库 MV 历史，视频偏好全局保存，使用随包独立视频内核。保留 0.5.5 的歌曲列表、歌词、独占输出、榜单队列和解密改进。", "files": files}
+    with zipfile.ZipFile(output, "x", zipfile.ZIP_DEFLATED, compresslevel=6, strict_timestamps=False) as z:
+        z.writestr("sonora-update.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        for f in files: z.write(directory / f["path"], "payload/" + f["path"])
+    with zipfile.ZipFile(output) as z:
+        assert z.testzip() is None
+        assert all(name=="sonora-update.json" or name.split('/')[1] in RUNTIME for name in z.namelist())
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    Path(str(output)+".sha256").write_text(f"{digest}  {output.name}\n", encoding="utf-8")
+    return {"path":str(output),"sha256":digest,"files":len(files),"bytes":output.stat().st_size}
+
+if __name__ == "__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path);parser.add_argument("output", type=Path)
+    args=parser.parse_args();print(json.dumps(package(args.directory,args.output),ensure_ascii=False))

@@ -1,0 +1,23 @@
+# 统一按文本处理，入库归一化为 LF，避免 Windows 下整文件换行符 diff 污染
+* text=auto
+
+# Windows 脚本保持 CRLF（PowerShell 5.1 对 LF 脚本中的中文与行尾处理不稳定）
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# 二进制资源不做换行转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.wav binary
+*.mp3 binary
+*.flac binary
+*.dsf binary
+*.dff binary
+*.dll binary
+*.exe binary
+*.zip binary
+*.redb binary

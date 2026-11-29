@@ -1,0 +1,103 @@
+/* 动效层：退出动画、hover 过渡补全、弹层双向过渡。
+   进入类动效沿用 design-system.css 的 surface-arrive / panel-arrive；
+   本文件最后加载，仅在必要处覆盖之前的规则。 */
+
+#main { position: relative; }
+
+/* ---------- 通用关键帧 ---------- */
+@keyframes arrive-soft { from { opacity: 0; transform: translateY(6px) scale(.97); } }
+@keyframes toast-arrive { from { opacity: 0; transform: translateY(10px); } }
+@keyframes menu-pop { from { opacity: 0; transform: scale(.95); } }
+@keyframes veil-exit { to { background: rgba(0, 0, 0, 0); backdrop-filter: blur(0); } }
+@keyframes panel-exit { to { opacity: 0; transform: translateY(10px) scale(.985); } }
+
+/* hidden → 显示的控件统一入场：徽章、回当前句、重定位、批量操作按钮等 */
+.np-status-badges .badge:not([hidden]),
+.return-current:not([hidden]),
+#btn-relocate:not([hidden]),
+#audio-to-video:not([hidden]),
+.library-toolbar .btn[id^="selection-"]:not([hidden]),
+#video-osd:not([hidden]),
+.scan-progress,
+.playback-notice:not([hidden]) {
+  animation: arrive-soft 180ms var(--ease-out);
+}
+.playback-notice:not([hidden]) { animation-name: notice-arrive; }
+@keyframes notice-arrive { from { opacity: 0; transform: translate(-50%, 8px); } }
+/* 回当前句按钮用 translateX(-50%) 居中：入场动画必须保留该位移，
+   否则动画期间整体右移半个身位，与相邻控件挤在一起造成误触。 */
+.return-current:not([hidden]) { animation-name: return-current-arrive; }
+@keyframes return-current-arrive { from { opacity: 0; transform: translateX(-50%) translateY(6px) scale(.97); } }
+.toast { animation: toast-arrive 220ms var(--ease-out); }
+
+/* ---------- hover 过渡补全：之前全部瞬时跳变的交互面 ---------- */
+.nav-item, .sidebar-playlist, .tab, .menu-item, .entity-link, .relocate-link,
+.artist-album-chip, .renderer-item, .setting-row, .themed-select,
+.floating-action, .background-choice, .import-options .btn,
+.queue-item .queue-track-button, .recent-video-entry {
+  transition: background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out);
+}
+.track-table tbody tr, .shared-song-row {
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+/* 进度条拇指：出现/放大有过渡 */
+.seek-thumb { transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out); }
+.seek-bar:hover .seek-thumb, .seek-bar:focus-visible .seek-thumb,
+.seek-bar:active .seek-thumb { transform: translate(-50%, -50%) scale(1.25); }
+
+/* ---------- 封面交叉淡入的幽灵层 ---------- */
+.cover-ghost {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 5;
+  pointer-events: none;
+}
+
+/* ---------- 主视图切换：硬切（navigate 内同步换 active），不做整页过渡 ---------- */
+
+/* ---------- 全屏听歌页：标题栏淡出 ---------- */
+.app-titlebar { transition: opacity 260ms var(--ease-out), visibility 0s; }
+body.listening-open .app-titlebar { opacity: 0; visibility: hidden; transition: opacity 260ms var(--ease-out), visibility 0s 260ms; }
+
+/* ---------- 模态框退出 ---------- */
+#modal-mask.modal-closing { animation: veil-exit var(--motion-exit) var(--ease-in) forwards; pointer-events: none; }
+#modal-mask.modal-closing #modal { animation: panel-exit var(--motion-exit) var(--ease-in) forwards; }
+
+/* ---------- 右键菜单 / 子菜单 ---------- */
+#context-menu:not([hidden]) { animation: menu-pop var(--motion-fast) var(--ease-out); }
+.context-submenu { animation: menu-pop var(--motion-fast) var(--ease-out); }
+
+/* ---------- 原生 popover 弹层双向过渡（静态 DOM、不随关闭移除的） ----------
+   进入用 @starting-style，关闭用回退态；display/overlay 离散过渡让退场可见。 */
+.import-popover, #npf-background-panel {
+  transition: opacity var(--motion-panel) var(--ease-out), transform var(--motion-panel) var(--ease-out),
+    display var(--motion-panel) allow-discrete, overlay var(--motion-panel) allow-discrete;
+}
+.import-popover:popover-open, #npf-background-panel:popover-open {
+  animation: none;
+  opacity: 1;
+  transform: none;
+  @starting-style { opacity: 0; transform: translateY(8px) scale(.99); }
+}
+.import-popover:not(:popover-open), #npf-background-panel:not(:popover-open) {
+  opacity: 0;
+  transform: translateY(6px) scale(.985);
+  pointer-events: none;
+}
+
+/* ---------- 音乐库批量操作工具栏 ---------- */
+#view-library.bulk-active .library-toolbar > * { animation: arrive-soft 200ms var(--ease-out) backwards; }
+
+/* ---------- 定位当前歌曲：目标行背景脉冲两次，把视线带到跳动落点 ---------- */
+@keyframes locate-flash {
+  0%, 100% { background-color: transparent; }
+  15%, 45% { background-color: var(--bg-active); }
+  30%, 60% { background-color: transparent; }
+}
+.locate-flash { animation: locate-flash 1200ms var(--ease-out) 1; }
