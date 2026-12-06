@@ -135,7 +135,8 @@ pub fn diagnostics() -> Value {
         .as_ref()
         .map(|s| s.snapshot())
         .unwrap_or_else(
-            || json!({"state":"unavailable","mode":null,"callbacks":0,"callback_recent":false}),
+            // 引擎开始打开设备前还没有任何会话发布：这是“正在连接”，不是“不可用”。
+            || json!({"state":"opening","mode":null,"callbacks":0,"callback_recent":false}),
         )
 }
 pub fn suspend() {

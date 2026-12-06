@@ -69,10 +69,8 @@ const FADE_MS: u32 = 10;
 /// 蓝牙设备独占失败回退共享时的统一提示。
 const BLUETOOTH_SHARED_FALLBACK: &str =
     "蓝牙设备通常仅支持固定采样率，独占模式可能失败。已自动切换至共享模式，音频播放不受影响。";
-/// 检测到其他应用正在播放时让出独占的统一提示。
-const OTHER_STREAMS_FALLBACK: &str = "检测到其他应用正在播放，已暂时让出为共享模式，避免其被独占静音；恢复播放时会自动尝试独占。";
-/// 暂停后让出独占设备的宽限期：吸收快速暂停/恢复（切歌、试听），避免会话反复重开。
-const PAUSE_YIELD_GRACE: Duration = Duration::from_millis(500);
+/// 检测到其他应用正在播放时落共享的统一提示。
+const OTHER_STREAMS_FALLBACK: &str = "检测到其他应用正在播放，已使用共享模式，避免其被独占静音。";
 
 pub enum EngineCommand {
     RestoreSession,
@@ -151,41 +149,13 @@ pub struct OutputSwitch {
     pub rollback: OutputConfig,
 }
 
-/// 独占自动恢复计划：从共享切回独占的退避探测。设备事件与切歌会重新武装。
-struct ExclusiveRetry {
-    attempts: u32,
-    next_at: Instant,
-}
-impl ExclusiveRetry {
-    /// 首次重试的等待：给端点/其他应用状态一点稳定时间。
-    const BASE_DELAY: Duration = Duration::from_secs(3);
-    /// 退避上限：避免与其他应用反复拉锯。
-    const MAX_DELAY: Duration = Duration::from_secs(60);
-    /// 连续失败上限：超过后暂停自动重试，等设备事件/切歌重新武装。
-    const MAX_ATTEMPTS: u32 = 5;
-
-    fn armed() -> Self {
-        Self {
-            attempts: 0,
-            next_at: Instant::now() + Self::BASE_DELAY,
-        }
-    }
-    /// 记录一次失败并推进退避；返回是否仍在恢复期。
-    fn record_failure(&mut self) -> bool {
-        self.attempts += 1;
-        if self.attempts >= Self::MAX_ATTEMPTS {
-            return false;
-        }
-        self.next_at = Instant::now() + Self::BASE_DELAY.mul_f64(2f64.powi(self.attempts as i32 - 1));
-        self.next_at = self.next_at.min(Instant::now() + Self::MAX_DELAY);
-        true
-    }
-}
-
-/// 运行态独占失败记录：只用于状态展示与恢复判断，绝不写回用户设置。
+/// 运行态独占失败记录：只用于状态展示，绝不写回用户设置。
+/// 失败后落共享并保持，直到下一个边界（用户切换/设备重连/重启）才重试。
 #[derive(Clone, Debug)]
 struct ExclusiveFailure {
+    #[allow(dead_code)]
     transport: &'static str,
+    #[allow(dead_code)]
     reason: String,
 }
 
@@ -620,12 +590,8 @@ struct Engine {
     /// 暂停让出）不改此值，恢复播放时自动重试独占；蓝牙等硬性失败或用户
     /// 显式切换才更新。
     exclusive_preferred: bool,
-    /// 主循环上一帧观测到的 playing：检测“开始播放”边沿，安排一次独占重试。
+    /// 主循环观测到的播放状态（供状态一致性判断，不再用于触发模式切换）。
     observed_playing: bool,
-    /// 待执行的一次独占重取（播放开始边沿置位，执行或条件消失后清除）。
-    reacquire_pending: bool,
-    /// 独占暂停让出的宽限计时：暂停稳定超过宽限期才释放设备。
-    exclusive_pause_since: Option<Instant>,
     /// 当前输出会话的采样率（独占时可能等于源采样率）。
     out_rate: u32,
     /// 当前曲目的源采样率；切换曲目/输出模式时作为独占协商目标。
@@ -635,10 +601,7 @@ struct Engine {
     hotplug_fallback: Option<OutputConfig>,
     output_error_tx: Sender<output::OutputError>,
     pending_output: Option<(Arc<std::sync::atomic::AtomicBool>, OutputConfig)>,
-    /// 独占自动恢复计划：落在共享且意图为独占时，按退避节拍探测重试。
-    /// None 表示无需恢复（已独占、意图关闭，或连续失败等待设备事件重新武装）。
-    exclusive_retry: Option<ExclusiveRetry>,
-    /// 最近一次独占失败的运行态记录（不写设置）：供状态展示与恢复判断。
+    /// 最近一次独占失败的运行态记录（不写设置）：只供状态展示。
     exclusive_failure: Option<ExclusiveFailure>,
     /// 引擎可见的渲染端点集合（端点 ID）。首轮建立基线，之后每轮 diff 出新增设备。
     known_endpoints: Option<std::collections::HashSet<String>>,
@@ -648,6 +611,11 @@ struct Engine {
     device_memory: device_memory::DeviceMemory,
     /// 自动接管成功后把设备写回设置并广播；测试注入 None 跳过持久化。
     persist_output_device: Option<Arc<dyn Fn(Option<String>) -> Result<(), String> + Send + Sync>>,
+    /// 输出设备变化后自动套用/恢复设备曲线：落盘并广播；测试注入 None 跳过持久化。
+    persist_eq: Option<Arc<dyn Fn(&str, [f64; 10], Option<String>) -> Result<(), String> + Send + Sync>>,
+    /// 最近一次做过 EQ 自动匹配判断的输出设备；临时丢流（device_name 变 None）不更新，
+    /// 重连回同一设备不重复套用，只有真正换设备才重新判断。
+    eq_device: Option<String>,
     /// 设备切换期间丢流时正在播放：重连成功后自动续播；期间的用户操作会取消。
     resume_after_reconnect: bool,
     /// 系统端点事件信号；置位时立即巡检设备（毫秒级响应热插拔）。
@@ -714,6 +682,10 @@ fn engine_thread(
         shared::DeviceSwitchPolicy::parse(&initial.device_switch_policy).as_u8(),
         Ordering::Relaxed,
     );
+    shared.exclusive_auto_switch_disabled.store(
+        initial.disable_exclusive_auto_switch,
+        Ordering::Relaxed,
+    );
     let device_memory = device_memory::DeviceMemory::load(&db);
     desktop_rate.set_interval_ms(desktop_interval_ms(&initial.desktop_lyrics));
     shared
@@ -732,7 +704,8 @@ fn engine_thread(
     // 独占启动失败的回退只影响运行态：意图（exclusive_preferred）与设置都不动，
     // 恢复播放/设备事件/退避探测会自动重试独占，不再把共享写回设置。
     let mut startup_exclusive_failure = None;
-    if exclusive && session.name.is_none() {
+    let auto_switch_disabled = initial.disable_exclusive_auto_switch;
+    if exclusive && session.name.is_none() && !auto_switch_disabled {
         let failed_session = session.stats.snapshot();
         let bluetooth = session.bluetooth;
         let yielded = session.other_streams;
@@ -771,6 +744,12 @@ fn engine_thread(
         } else {
             exclusive = true;
         }
+    } else if exclusive && session.name.is_none() {
+        // 强制独占：独占打不开时保持独占配置，绝不静默落到系统共享通道。
+        output_notice = Some(
+            "独占输出不可用；已开启“禁止自动切换到共享模式”，不会走系统通道。请关闭占用音频的其他程序，或在设置中关闭该开关。"
+                .into(),
+        );
     }
     let device_name = session.name.clone();
     let initial_rate = session.rate;
@@ -794,6 +773,37 @@ fn engine_thread(
             let _ = app.emit(
                 "settings-updated",
                 serde_json::json!({"patch":{"output_device":device},"settings":latest}),
+            );
+            Ok(())
+        })
+    };
+    // 输出设备变化后自动套用/恢复 EQ：写回设置并广播，前端据此同步滑杆、下拉与设备页。
+    let persist_eq: Arc<dyn Fn(&str, [f64; 10], Option<String>) -> Result<(), String> + Send + Sync> = {
+        let db = db.clone();
+        let settings_lock = settings_lock.clone();
+        let app = app.clone();
+        Arc::new(move |device, gains, active_eq| {
+            let _guard = settings_lock.lock().map_err(|e| e.to_string())?;
+            let mut latest = crate::state::Settings::load(&db);
+            latest.select_eq(gains, active_eq);
+            let profile = latest
+                .active_eq
+                .as_deref()
+                .and_then(|id| crate::eq_profiles::resolve(id, &latest.eq_profiles))
+                .map(|profile| profile.name.clone());
+            let restored = !latest.on_device_curve();
+            db.set_setting(
+                "app_settings",
+                &serde_json::to_string(&latest).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let _ = app.emit(
+                "settings-updated",
+                serde_json::json!({
+                    "patch": {"eq": latest.eq, "active_eq": latest.active_eq, "eq_restore": latest.eq_restore},
+                    "settings": latest,
+                    "eq_auto_match": {"device": device, "profile": profile, "restored": restored},
+                }),
             );
             Ok(())
         })
@@ -852,22 +862,20 @@ fn engine_thread(
         exclusive,
         exclusive_preferred,
         observed_playing: false,
-        reacquire_pending: false,
-        exclusive_pause_since: None,
         out_rate: initial_rate,
         source_rate: OUT_RATE,
         hotplug_fallback: None,
         output_error_tx,
         pending_output: None,
-        exclusive_retry: startup_exclusive_failure
-            .is_some()
-            .then(|| ExclusiveRetry::armed()),
         exclusive_failure: startup_exclusive_failure
             .map(|(transport, reason)| ExclusiveFailure { transport, reason }),
         known_endpoints: None,
         pending_new_device: None,
         device_memory,
         persist_output_device: Some(persist_output_device),
+        persist_eq: Some(persist_eq),
+        // 启动时也判断一次：上次用的设备这次不在（落到别的输出）时按当前设备套用。
+        eq_device: None,
         resume_after_reconnect: false,
         device_signal,
         reconnect_exclude: None,
@@ -959,12 +967,15 @@ impl Engine {
         }
         if self.output_session.as_ref().is_some_and(|s| s.other_streams || s.bluetooth)
             && self.device_name.is_none()
+            && !self.auto_switch_disabled()
         {
             #[cfg(test)]
             let reopen = self.output_opener.unwrap_or(DeviceSession::open);
             #[cfg(not(test))]
             let reopen = DeviceSession::open;
             let _ = self.fallback_exclusive_to_shared(reopen);
+        } else if self.device_name.is_none() && self.auto_switch_disabled() {
+            self.notice = Some("独占输出不可用；已禁止自动切换到共享模式，请手动处理设备占用".into());
         }
         // 旧管线仍按旧采样率构造，必须重建后再按原位置继续。
         self.rebuild_pipeline_for_rate(position);
@@ -1034,6 +1045,14 @@ impl Engine {
             },
             None => self.open_failure = None,
         }
+    }
+
+    /// 用户主动点「重新连接 / 切换设备」时解除自动规避：规避只服务于无人值守的
+    /// 周期重试，不能把显式操作也锁在 30 秒封锁期里。
+    fn clear_output_failure_guard(&mut self) {
+        self.shunned_endpoint = None;
+        self.open_failure = None;
+        self.reconnect_exclude = None;
     }
 
     fn reconnect_output(&mut self) {
@@ -1128,10 +1147,23 @@ impl Engine {
         self.state_dirty = true;
     }
 
-    /// 独占失败或需要避让时自动落地共享模式并持久化设置。
-    /// 返回 false 表示共享也不可用（恢复原会话：蓝牙路径停下等设备，
-    /// 避让路径保留仍可用的独占）。
+    /// 用户开启“禁止自动切换”后，所有独占↔共享的自动动作都必须跳过。
+    /// 显式切换命令（ConfigureOutput / SwitchOutputMode）不受此限制。
+    fn auto_switch_disabled(&self) -> bool {
+        self.shared
+            .exclusive_auto_switch_disabled
+            .load(Ordering::Relaxed)
+    }
+
+    /// 独占失败时自动落地共享模式并持久化设置。
+    /// 返回 false 表示共享也不可用（保留原会话）。
     fn fallback_exclusive_to_shared(&mut self, open: SessionOpener) -> bool {
+        // 强制独占：禁止一切自动降级到系统共享通道；保留当前会话不动。
+        if self.auto_switch_disabled() {
+            self.notice = Some("独占输出异常；已禁止自动切换到共享模式，保持独占配置".into());
+            self.state_dirty = true;
+            return false;
+        }
         let Some(previous) = self.output_session.take() else {
             return false;
         };
@@ -1194,126 +1226,21 @@ impl Engine {
                 "exclusive_failure_reason":reason,
             }));
         }
-        // 独占失败只降级运行态，不动用户意图（exclusive_preferred）也不写设置：
-        // 记录失败原因并武装自动恢复（退避探测 + 设备事件重试），条件满足后
-        // 自动切回独占，用户不再需要手动来回切换。连续失败由退避节流，
-        // 超限后等设备事件/切歌重新武装，不会与其他应用拉锯。
+        // 独占失败只降级运行态，不动用户意图（exclusive_preferred）也不写设置。
+        // 不再用计时器在播放中途反复重试——那会拆掉正常出声的共享流，蓝牙驱动
+        // 里刚拆的流未放干净时重开又失败，形成来回抖动。重试只在下一个边界
+        // （用户拨开关 / 设备重连 / 重启）发生。
         self.exclusive_failure = Some(ExclusiveFailure {
             transport: cause,
-            reason,
+            reason: reason.clone(),
         });
-        // 只在恢复计划不存在时武装：恢复尝试周期内的失败要保留已累积的退避计数，
-        // 否则每次回退都从 0 重新计数，永远达不到解除武装的上限。
-        if self.exclusive_retry.is_none() {
-            self.exclusive_retry = Some(ExclusiveRetry::armed());
-        }
         if let Some(session) = &self.output_session {
-            let reason = self
-                .exclusive_failure
-                .as_ref()
-                .map(|failure| failure.reason.clone())
-                .unwrap_or_default();
             session.stats.update(serde_json::json!(
-                {"exclusive_recovery":{"armed":true,"attempts":0,"transport":cause},
-                 "exclusive_recovery_state":{"transport":cause,"reason":reason,"attempts":0,"armed":true}}
+                {"exclusive_recovery":{"armed":false,"reason":reason},
+                 "exclusive_recovery_state":{"transport":cause,"reason":reason,"armed":false}}
             ));
         }
         true
-    }
-
-    /// 共享→独占恢复的一次尝试：播放开始边沿与周期退避共用。
-    /// 返回 None 表示前提不满足（非恢复期/MV 投送中）；Some(true) 已恢复独占；
-    /// Some(false) 保持共享（探测到其他应用在播，或本次打开仍落地共享）。
-    fn attempt_exclusive_recovery(&mut self, probe: &dyn Fn(&str) -> Vec<u32>) -> Option<bool> {
-        if !self.exclusive_preferred
-            || self.exclusive
-            || self.device_name.is_none()
-            || !self.experience.owners.is_empty()
-        {
-            return None;
-        }
-        let Some(endpoint) = self
-            .output_session
-            .as_ref()
-            .and_then(|session| session.endpoint_id.clone())
-        else {
-            return None;
-        };
-        if !probe(&endpoint).is_empty() {
-            self.notice = Some(OTHER_STREAMS_FALLBACK.into());
-            self.state_dirty = true;
-            // 保持恢复计划：其他应用停止后按退避节拍自动切回，无需手动干预。
-            if self.exclusive_retry.is_none() {
-                self.exclusive_retry = Some(ExclusiveRetry::armed());
-            }
-            return Some(false);
-        }
-        match self.auto_switch_mode(true) {
-            Ok(landed) if landed.exclusive => {
-                self.exclusive_failure = None;
-                self.exclusive_retry = None;
-                if let Some(session) = &self.output_session {
-                    session.stats.update(serde_json::json!({"exclusive_recovery":{"armed":false,"restored":true}}));
-                }
-                self.notice = Some("已自动恢复独占输出".into());
-                self.state_dirty = true;
-                Some(true)
-            }
-            Ok(_) => {
-                // 打开成功但仍落地共享（打开瞬间其他会话又出现）：继续退避。
-                self.note_recovery_failure();
-                Some(false)
-            }
-            Err(error) => {
-                self.notice = Some(format!("暂无法恢复独占输出，已用共享模式继续播放：{error}"));
-                self.state_dirty = true;
-                self.note_recovery_failure();
-                Some(false)
-            }
-        }
-    }
-
-    /// 记一次恢复失败并推进退避；超过上限解除武装，等设备事件/切歌重新激活。
-    fn note_recovery_failure(&mut self) {
-        match self.exclusive_retry.as_mut() {
-            Some(retry) => {
-                if !retry.record_failure() {
-                    self.exclusive_retry = None;
-                    if let Some(session) = &self.output_session {
-                        session.stats.update(
-                            serde_json::json!({"exclusive_recovery":{"armed":false,"exhausted":true}}),
-                        );
-                    }
-                }
-            }
-            None => self.exclusive_retry = Some(ExclusiveRetry::armed()),
-        }
-        if let Some(failure) = &self.exclusive_failure {
-            let transport = failure.transport;
-            let reason = failure.reason.clone();
-            if let Some(session) = &self.output_session {
-                session.stats.update(serde_json::json!({
-                    "exclusive_recovery_state":{"transport":transport,"reason":reason,"attempts":self.exclusive_retry.as_ref().map(|r| r.attempts).unwrap_or(ExclusiveRetry::MAX_ATTEMPTS),"armed":self.exclusive_retry.is_some()},
-                }));
-            }
-        }
-    }
-
-    /// 设备事件重新武装恢复计划：端点重连/插拔后立即给一次机会，
-    /// 退避超限解除武装的计划也由此重新激活。
-    fn rearm_exclusive_recovery_on_device_event(&mut self) {
-        match self.exclusive_retry.as_mut() {
-            Some(retry) => {
-                retry.attempts = 0;
-                retry.next_at = Instant::now() + ExclusiveRetry::BASE_DELAY;
-            }
-            None => {
-                if self.exclusive_preferred && !self.exclusive && self.exclusive_failure.is_some()
-                {
-                    self.exclusive_retry = Some(ExclusiveRetry::armed());
-                }
-            }
-        }
     }
 
     /// 用户显式切换输出设备成功：记入设备记忆（chosen），供智能策略下次自动接管。
@@ -1437,76 +1364,50 @@ impl Engine {
         }
     }
 
-    /// 周期巡检：独占连接且未播放时，设备上出现其他进程的活跃会话就主动让出共享。
-    /// 正在播放时不探测——独占持有期间其他应用的共享激活本来就会失败，无从检测。
-    fn yield_exclusive_for_other_streams(
-        &mut self,
-        open: SessionOpener,
-        probe: &dyn Fn(&str) -> Vec<u32>,
-    ) -> bool {
-        if !self.exclusive || self.device_name.is_none() || self.playing {
-            return false;
+    /// 写入 DSP 实际使用的十段增益与总开关。
+    fn apply_eq(&mut self, gains: [f64; 10], enabled: bool) {
+        self.eq = gains;
+        self.eq_enabled = enabled;
+        for (slot, g) in self.shared.eq_gains.iter().zip(gains.iter()) {
+            slot.store((*g as f32).to_bits(), Ordering::Relaxed);
         }
-        let Some(endpoint) = self
-            .output_session
-            .as_ref()
-            .and_then(|session| session.endpoint_id.clone())
-        else {
-            return false;
+        self.shared.eq_enabled.store(enabled, Ordering::Relaxed);
+        self.state_dirty = true;
+    }
+
+    /// 输出设备真正变化后，按设置自动套用匹配的设备曲线；没有匹配时恢复被它顶掉的通用选择。
+    /// 先落盘再进 DSP：写盘失败时两端都保持原状，不会出现界面与声音不一致。
+    fn sync_device_eq(&mut self) {
+        let Some(device) = self.device_name.clone() else {
+            return;
         };
-        let blocked = probe(&endpoint);
-        if blocked.is_empty() {
-            return false;
+        if self.eq_device.as_deref() == Some(device.as_str()) {
+            return;
         }
-        let position = self.build_state().position_ms;
-        if let Some(session) = &self.output_session {
-            session
-                .stats
-                .update(serde_json::json!({"other_active_sessions":blocked,"exclusive_yielded":true}));
-        }
-        self.notice = Some(format!(
-            "检测到其他应用（PID {blocked:?}）正在播放，独占模式会使其静音"
-        ));
-        if !self.fallback_exclusive_to_shared(open) {
-            return false;
-        }
-        if self.pipeline.is_some() {
-            let _ = self.do_seek(position);
-        }
-        true
-    }
-
-    /// 自动会话切换（暂停让出 / 恢复重取独占）：沿用当前设备，失败回滚；
-    /// 与用户显式切换不同，不退出热插拔兜底模式。
-    fn auto_switch_mode(&mut self, exclusive: bool) -> Result<OutputConfig, String> {
-        let cancelled = std::sync::atomic::AtomicBool::new(false);
-        self.auto_switch_device(self.preferred_device.clone(), exclusive, &cancelled)
-    }
-
-    /// 暂停稳定后让出独占设备：自动动作，把设备还给其他应用（酷狗等首次取设备
-    /// 即可成功，不必等它们重试）。偏好保留在 exclusive_preferred，不写回设置；
-    /// 共享打开失败时回滚回独占会话，绝不把输出置于不可用态。返回是否已让出。
-    fn release_exclusive_while_paused(&mut self) -> bool {
-        if !self.exclusive || self.device_name.is_none() {
-            return false;
-        }
-        match self.auto_switch_mode(false) {
-            Ok(_) => {
-                self.state_dirty = true;
-                true
+        self.eq_device = Some(device.clone());
+        let settings = crate::state::Settings::load(&self.db);
+        let (gains, active_eq) = match crate::eq_profiles::decide_device_eq(
+            settings.eq_auto_match,
+            settings.eq,
+            settings.active_eq.as_deref(),
+            settings.eq_restore.as_ref(),
+            &settings.eq_profiles,
+            &device,
+        ) {
+            crate::eq_profiles::DeviceEqDecision::Keep => return,
+            crate::eq_profiles::DeviceEqDecision::Apply(profile) => (profile.gains, Some(profile.id)),
+            crate::eq_profiles::DeviceEqDecision::Restore(selection) => {
+                (selection.gains, selection.active_eq)
             }
-            Err(error) => {
-                self.notice = Some(format!("暂停期间让出独占失败，已保持独占输出：{error}"));
-                self.state_dirty = true;
-                false
-            }
+        };
+        if self
+            .persist_eq
+            .as_ref()
+            .is_some_and(|persist| persist(&device, gains, active_eq).is_err())
+        {
+            return;
         }
-    }
-
-    /// 恢复播放边沿的独占重取：交给统一的恢复尝试（探测空闲才切换，失败按
-    /// 退避节拍自动重试，不再依赖下一次暂停-播放循环）。
-    fn try_reacquire_exclusive(&mut self, probe: &dyn Fn(&str) -> Vec<u32>) {
-        self.attempt_exclusive_recovery(probe);
+        self.apply_eq(gains, self.eq_enabled);
     }
 
     /// 用户选定的设备被拔掉时记住原配置（含独占），切回系统默认设备继续播放。
@@ -1569,8 +1470,9 @@ impl Engine {
         if cancelled.load(Ordering::Acquire) {
             return Err("输出切换已取消".into());
         }
-        // 用户显式切换输出即退出热插拔兜底模式，以新配置为准
+        // 用户显式切换/重新连接输出即退出热插拔兜底与自动规避，以新配置为准
         self.hotplug_fallback = None;
+        self.clear_output_failure_guard();
         if self.experience.owners.iter().any(|s| s.starts_with("MV:")) {
             return Err("请结束 MV 播放后再切换音频输出".into());
         }
@@ -1665,9 +1567,8 @@ impl Engine {
             self.cancel_expired_output();
             // 系统端点事件（插拔/默认切换）即时唤醒巡检，无需等满轮询间隔。
             if self.device_signal.take() {
+                // 设备事件立即唤醒巡检：重连的设备会在这里重新协商输出模式。
                 next_device_check = Instant::now();
-                // 设备事件重新武装独占恢复：蓝牙重连/DAC 重插后立即给一次机会。
-                self.rearm_exclusive_recovery_on_device_event();
             }
             while let Ok(error) = output_errors.try_recv() {
                 if !self
@@ -1688,29 +1589,16 @@ impl Engine {
             if Instant::now() >= next_device_check
                 && !self.experience.owners.iter().any(|s| s.starts_with("MV:"))
             {
-                #[cfg(test)]
-                let open = self.output_opener.unwrap_or(DeviceSession::open);
-                #[cfg(not(test))]
-                let open = DeviceSession::open;
-                // 独占避让巡检：暂停挂着独占时若有应用开始出声，主动让出共享
-                // （只是挂着静音会话的应用不再触发让出）。
-                if self.exclusive && self.device_name.is_some() && !self.playing {
-                    self.yield_exclusive_for_other_streams(
-                        open,
-                        &|endpoint| output::other_active_sessions(endpoint).0,
-                    );
-                }
+                // 不再在暂停期间探测其他应用并让出独占：反复让出/重开是蓝牙抖动的
+                // 主因。模式只在用户拨开关、播放前、设备事件或启动时决定。
                 // 热插拔恢复：用户原设备重新可用时切回原设备与独占设置。
                 // 规避期内的端点不算“可用”——端点仍在枚举里但流打不开时，
                 // 反复恢复只会造成周期性输出中断。
-                let shunned = self
-                    .shunned_endpoint
-                    .as_ref()
-                    .map(|(endpoint, _)| endpoint.clone());
                 self.try_hotplug_restore(&|name| {
-                    resolve_device(Some(name)).is_some_and(|(device, _)| {
-                        shunned.as_deref() != output::device_id(&device).as_deref()
-                    })
+                    // 必须解析到同名设备才算“原设备回来了”；规避期落到别的端点
+                    // 只是临时可用，不能借此提前恢复原配置。
+                    resolve_device(Some(name))
+                        .is_some_and(|(_, resolved_name)| resolved_name == name)
                 });
                 // 端点 diff：识别新接入的设备，按策略（smart 记忆/always）武装接管。
                 self.handle_endpoint_changes();
@@ -1739,9 +1627,13 @@ impl Engine {
                                 .as_ref()
                                 .is_none_or(|name| output::list_devices().contains(name))
                         });
+                    // 设备真的不在枚举里时就要武装兜底，不能因为旧会话对象仍在
+                    // （device_name 为 None 时 old_exists 恒为 true）而永远不触发。
+                    if !old_exists || preferred_missing {
+                        self.arm_hotplug_fallback_if_needed(preferred_missing);
+                    }
                     if !old_exists {
                         // 用户选定的设备被拔掉：记住原配置并切回系统默认设备兜底
-                        self.arm_hotplug_fallback_if_needed(preferred_missing);
                         let was_playing = self.playing;
                         self.output_lost("输出设备已断开，已暂停并保留位置".into());
                         self.resume_after_reconnect |= was_playing;
@@ -1753,7 +1645,7 @@ impl Engine {
                     }
                     self.reconnect_output();
                     // 兜底落地后的提示（覆盖 reconnect 的通用文案）
-                    if !old_exists && self.hotplug_fallback.is_some() && self.device_name.is_some()
+                    if (!old_exists || preferred_missing) && self.hotplug_fallback.is_some() && self.device_name.is_some()
                     {
                         self.notice = Some(format!(
                             "输出设备已断开，已切换到系统默认输出（{}）；重新连接后将自动恢复原设置",
@@ -1764,19 +1656,9 @@ impl Engine {
                 }
                 // 新设备接管：宽限期内每拍重试（蓝牙端点刚上电常打不开），超时放弃。
                 self.attempt_new_device_takeover();
-                // 独占自动恢复：共享中且意图为独占时按退避节拍探测切回。仅播放中
-                // 尝试——暂停中切回独占会被暂停让出逻辑立即释放，切了也白切。
-                if self.playing {
-                    let retry_due = self
-                        .exclusive_retry
-                        .as_ref()
-                        .is_some_and(|retry| Instant::now() >= retry.next_at);
-                    if retry_due {
-                        self.attempt_exclusive_recovery(&|endpoint| {
-                            output::other_active_sessions(endpoint).0
-                        });
-                    }
-                }
+                // 独占切换只在边界发生（用户拨开关 / 播放开始前 / 设备重连 / 启动），
+                // 不再用计时器在播放中途把共享流拆掉换独占——那会造成可闻中断，
+                // 且蓝牙驱动里刚拆掉的共享流未放干净时重开会失败并来回抖动。
                 next_device_check = Instant::now() + Duration::from_secs(2);
             }
             while let Ok(cmd) = cmd_rx.try_recv() {
@@ -1794,35 +1676,11 @@ impl Engine {
                 }
                 self.handle_command(cmd);
             }
-            // 独占暂停让出：暂停稳定（淡出完成 + 宽限期）后自动落地共享，把设备
-            // 还给其他应用；偏好保留，恢复播放时在下方自动重试独占。
-            if self.exclusive
-                && !self.playing
-                && self.experience.owners.is_empty()
-                && !self.shared.pause_fade.load(Ordering::Acquire)
-            {
-                let since = *self.exclusive_pause_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= PAUSE_YIELD_GRACE {
-                    if !self.release_exclusive_while_paused() {
-                        // 让出失败（共享暂不可用）：退避后重试，避免每次循环都重开会话
-                        self.exclusive_pause_since = Some(Instant::now());
-                    }
-                }
-            } else {
-                self.exclusive_pause_since = None;
-            }
-            // 播放开始边沿安排一次独占重取：探测到其他应用在播就保持共享并进入
-            // 退避恢复计划，其他应用停止后自动切回，无需手动干预。
-            if self.playing && !self.observed_playing {
-                self.reacquire_pending = true;
-            }
+            // 设备切换（上面的巡检或刚处理的命令）落定后，再判断要不要换 EQ 曲线。
+            self.sync_device_eq();
+            // 暂停不再让出独占、恢复不再补切：模式在会话打开时一次定好，
+            // 一首歌内不再来回切，蓝牙驱动不会遇到“刚拆的共享流还没放干净”的重开。
             self.observed_playing = self.playing;
-            if self.reacquire_pending {
-                self.reacquire_pending = false;
-                self.try_reacquire_exclusive(&|endpoint| {
-                    output::other_active_sessions(endpoint).0
-                });
-            }
             // AB 循环 seek
             let ab_seek = self.shared.ab_seek.swap(0, Ordering::Relaxed);
             if ab_seek > 0 {
@@ -1926,9 +1784,8 @@ impl Engine {
                         // 运行态，自动恢复仍按用户意图推进，不再被 landed 覆盖。
                         self.exclusive_preferred = exclusive;
                         if landed.exclusive {
-                            // 用户显式拿到独占：陈旧的恢复计划与失败记录一并清除。
+                            // 用户显式拿到独占：清除陈旧的失败记录。
                             self.exclusive_failure = None;
-                            self.exclusive_retry = None;
                         }
                         self.record_device_choice(&device, &old.device);
                         OutputSwitch {
@@ -1965,7 +1822,6 @@ impl Engine {
                         self.exclusive_preferred = exclusive;
                         if landed.exclusive {
                             self.exclusive_failure = None;
-                            self.exclusive_retry = None;
                         }
                         OutputSwitch {
                             rollback: old.clone(),
@@ -1999,11 +1855,7 @@ impl Engine {
                 self.experience.stop = "off".into();
                 self.experience.book.reset(&self.queue);
                 self.queue_index = index.min(self.queue.len().saturating_sub(1));
-                if self.mode == "shuffle" {
-                    self.experience
-                        .book
-                        .shuffle(&mut self.queue, self.queue_index + 1);
-                }
+                // 随机播放不重排队列：原列表顺序保留，每步再随机抽下一首。
                 self.load_track(*track, start_ms);
                 self.playing = self.pipeline.is_some()
                     && self.device_name.is_some()
@@ -2138,10 +1990,8 @@ impl Engine {
                 self.state_dirty = true;
             }
             EngineCommand::SetMode(m) => {
-                if m == "shuffle" && self.mode != m {
-                    self.experience
-                        .book
-                        .shuffle(&mut self.queue, self.queue_index + 1);
+                if m != self.mode {
+                    // 模式改变“下一首”的取法：作废已按旧模式预取的交叉淡入缓冲。
                     self.invalidate_incoming();
                 }
                 self.mode = m;
@@ -2163,15 +2013,7 @@ impl Engine {
                 }
                 self.state_dirty = true;
             }
-            EngineCommand::SetEq(gains, enabled) => {
-                self.eq = gains;
-                self.eq_enabled = enabled;
-                for (slot, g) in self.shared.eq_gains.iter().zip(gains.iter()) {
-                    slot.store((*g as f32).to_bits(), Ordering::Relaxed);
-                }
-                self.shared.eq_enabled.store(enabled, Ordering::Relaxed);
-                self.state_dirty = true;
-            }
+            EngineCommand::SetEq(gains, enabled) => self.apply_eq(gains, enabled),
             EngineCommand::SetCrossfade(ms) => {
                 self.crossfade_ms = ms.min(12000);
                 self.state_dirty = true;
@@ -2351,7 +2193,9 @@ impl Engine {
         }
         match self.mode.as_str() {
             "repeat-one" if self.experience.stop != "queue" => Some(self.queue_index),
-            "shuffle" => (self.queue_index + 1 < self.queue.len()).then_some(self.queue_index + 1),
+            "shuffle" => self
+                .shuffle_pick()
+                .or_else(|| Some(self.shuffle_start())),
             "repeat-list" => Some((self.queue_index + 1) % self.queue.len()),
             _ => {
                 let next = self.queue_index + 1;
@@ -2364,12 +2208,61 @@ impl Engine {
         }
     }
 
+    /// 随机播放的下一首：从当前曲之后的待播条目里抽一个索引。
+    /// 这里只“抽签”，不改列表；advance 真正切歌时才把抽到的条目换到下一首位置。
+    fn shuffle_pick(&self) -> Option<usize> {
+        let from = self.queue_index + 1;
+        if from >= self.queue.len() {
+            return None;
+        }
+        let mut seed = self
+            .experience
+            .book
+            .keys
+            .get(self.queue_index)
+            .map(|key| {
+                key.bytes().fold(0x9E37_79B9_7F4A_7C15u64, |a, b| {
+                    (a ^ b as u64).wrapping_mul(0x0100_0000_01B3)
+                })
+            })
+            .unwrap_or(1);
+        seed ^= self.queue.len() as u64;
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        Some(from + seed as usize % (self.queue.len() - from))
+    }
+
+    /// 随机播放一轮播完后的下一首：随机再起一头，避免每轮都回到第一首。
+    fn shuffle_start(&self) -> usize {
+        if self.queue.len() <= 1 {
+            return 0;
+        }
+        let mut seed = self
+            .experience
+            .book
+            .keys
+            .get(self.queue_index)
+            .map(|key| {
+                key.bytes().fold(0x9E37_79B9_7F4A_7C15u64, |a, b| {
+                    (a ^ b as u64).wrapping_mul(0x0100_0000_01B3)
+                })
+            })
+            .unwrap_or(1)
+            ^ (self.queue.len() as u64).rotate_left(29);
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let pick = seed as usize % self.queue.len();
+        if pick == self.queue_index {
+            (pick + 1) % self.queue.len()
+        } else {
+            pick
+        }
+    }
+
     fn advance(&mut self, auto: bool) {
         self.experience.book.sync(&self.queue);
-        // 切歌是一次新的采样率协商机会：重置独占恢复的退避计数，尽快拿回独占。
-        if self.exclusive_retry.is_some() {
-            self.exclusive_retry = Some(ExclusiveRetry::armed());
-        }
         if self.queue.is_empty() {
             return;
         }
@@ -2388,17 +2281,19 @@ impl Engine {
             {
                 Some(self.queue_index)
             } else if self.queue_index + 1 < self.queue.len() {
+                // 随机播放不预先打乱整张列表：每步只把抽到的待播曲换到“下一首”，
+                // 队列可见顺序保持原样，播放顺序依然不可预测。
+                if self.mode == "shuffle" {
+                    if let Some(pick) = self.shuffle_pick() {
+                        if pick != self.queue_index + 1 {
+                            self.queue.swap(self.queue_index + 1, pick);
+                            self.experience.book.keys.swap(self.queue_index + 1, pick);
+                        }
+                    }
+                }
                 Some(self.queue_index + 1)
             } else if self.mode == "shuffle" {
-                self.queue.swap(0, self.queue_index);
-                self.experience.book.keys.swap(0, self.queue_index);
-                self.queue_index = 0;
-                self.experience.book.shuffle(&mut self.queue, 1);
-                if self.queue.len() > 1 {
-                    Some(1)
-                } else {
-                    Some(0)
-                }
+                Some(self.shuffle_start())
             } else if self.mode == "repeat-list" || (!auto && self.mode == "repeat-one") {
                 Some(0)
             } else {
@@ -2991,7 +2886,7 @@ mod engine_tests {
         let mut engine = engine();
         engine.output_opener = Some(simulated_output);
         // 用户设置里开着独占：蓝牙失败回退共享后，设置与意图都必须原样保留，
-        // 由自动恢复（退避/设备事件）负责切回，而不是销毁偏好。
+        // 但不再武装计时重试——只有下一个边界（用户切换/设备重连/重启）才重试。
         seed_exclusive_flag(&engine.db, true);
         // apply_output_config 直连 change_output（绕过 handler）：handler 会把
         // 用户请求写入意图，这里手动对齐该前置状态。
@@ -3008,7 +2903,6 @@ mod engine_tests {
         assert!(landed.is_ok(), "蓝牙独占失败应自动落地共享而不是报错");
         assert!(!engine.exclusive);
         assert!(engine.exclusive_preferred, "蓝牙硬失败不得清除用户意图");
-        assert!(engine.exclusive_retry.is_some(), "失败后应武装自动恢复");
         assert_eq!(
             engine.exclusive_failure.as_ref().map(|f| f.transport),
             Some("bluetooth")
@@ -3028,7 +2922,7 @@ mod engine_tests {
             BLUETOOTH_SHARED_FALLBACK
         );
         assert!(snapshot["exclusive_fallback"]["reason"].is_string());
-        assert_eq!(snapshot["exclusive_recovery"]["armed"], true);
+        assert_eq!(snapshot["exclusive_recovery"]["armed"], false, "不做计时自动重试");
         // 回退后位置不丢，恢复播放从原位继续。
         assert_eq!(engine.build_state().position_ms, before);
         engine.playing = false;
@@ -3079,8 +2973,7 @@ mod engine_tests {
         );
         assert!(landed.is_ok(), "避让失败应自动落地共享而不是报错");
         assert!(!engine.exclusive);
-        assert!(engine.exclusive_preferred, "避让是暂时性让出，意图必须保留");
-        assert!(engine.exclusive_retry.is_some(), "避让后应武装自动恢复");
+        assert!(engine.exclusive_preferred, "避让是运行态降级，意图必须保留");
         assert_eq!(engine.device_name.as_deref(), Some("speakers"));
         let notice = engine.notice.as_deref().unwrap();
         assert!(notice.contains("其他应用正在播放"), "{notice}");
@@ -3091,157 +2984,6 @@ mod engine_tests {
         assert_eq!(snapshot["exclusive_fallback"]["transport"], "other-streams");
         assert_eq!(snapshot["exclusive_fallback"]["transient"], true);
         assert!(snapshot["exclusive_fallback"]["reason"].as_str().unwrap().contains("其他应用"));
-    }
-
-    #[test]
-    fn paused_exclusive_probing_yields_to_active_foreign_session() {
-        let mut engine = engine();
-        engine.output_opener = Some(simulated_output);
-        engine.exclusive_preferred = true;
-        // 健康的独占会话（模拟不区分独占/共享打开，仅提供端点与名称）
-        let (_, session, _) = DeviceSession::simulated(Some("speakers"), false, false, OUT_RATE);
-        engine.output_session = Some(session);
-        engine.device_name = Some("speakers".into());
-        engine.exclusive = true;
-        // 无外部会话：保持独占
-        assert!(!engine.yield_exclusive_for_other_streams(
-            engine.output_opener.unwrap(),
-            &|_| Vec::new()
-        ));
-        assert!(engine.exclusive);
-        // 出现外部活跃会话：暂时让出共享；偏好保留，不写回设置，
-        // 恢复计划武装后按退避节拍自动重试独占。
-        assert!(engine.yield_exclusive_for_other_streams(
-            engine.output_opener.unwrap(),
-            &|_| vec![4242]
-        ));
-        assert!(!engine.exclusive);
-        assert!(engine.exclusive_preferred);
-        assert!(engine.exclusive_retry.is_some());
-        assert_eq!(engine.device_name.as_deref(), Some("shared test"));
-        let notice = engine.notice.as_deref().unwrap();
-        assert!(notice.contains("其他应用正在播放"), "{notice}");
-        let snapshot = engine.output_session.as_ref().unwrap().stats.snapshot();
-        assert_eq!(snapshot["exclusive_fallback"]["transport"], "other-streams");
-        assert_eq!(snapshot["exclusive_fallback"]["transient"], true);
-    }
-
-    #[test]
-    fn releasing_exclusive_while_paused_keeps_preference_and_lands_shared() {
-        let mut engine = engine();
-        engine.output_opener = Some(simulated_output);
-        let (_, session, _) = DeviceSession::simulated(Some("speakers"), false, false, OUT_RATE);
-        engine.output_session = Some(session);
-        engine.device_name = Some("speakers".into());
-        engine.exclusive = true;
-        engine.exclusive_preferred = true;
-        assert!(engine.release_exclusive_while_paused());
-        assert!(!engine.exclusive, "暂停让出后当前模式应为共享");
-        assert!(engine.exclusive_preferred, "用户偏好不得被自动让出清除");
-        assert!(engine.exclusive_failure.is_none(), "主动让出不是失败，不得记录失败原因");
-        assert_eq!(engine.device_name.as_deref(), Some("shared test"));
-    }
-
-    #[test]
-    fn resume_reacquires_exclusive_only_when_device_is_free() {
-        let mut engine = engine();
-        engine.output_opener = Some(simulated_open_ok);
-        let (_, session, _) = DeviceSession::simulated(Some("speakers"), false, false, OUT_RATE);
-        engine.output_session = Some(session);
-        engine.device_name = Some("speakers".into());
-        engine.exclusive = false;
-        engine.exclusive_preferred = true;
-        engine.playing = true;
-        // 其他应用在播：保持共享，不触发会话重开
-        engine.try_reacquire_exclusive(&|_| vec![4242]);
-        assert!(!engine.exclusive);
-        assert!(engine.exclusive_preferred);
-        let notice = engine.notice.as_deref().unwrap();
-        assert!(notice.contains("其他应用正在播放"), "{notice}");
-        // 设备空闲：恢复独占，播放继续
-        engine.notice = None;
-        engine.try_reacquire_exclusive(&|_| Vec::new());
-        assert!(engine.exclusive);
-        assert!(engine.playing);
-        assert_eq!(engine.device_name.as_deref(), Some("dac"));
-    }
-
-    #[test]
-    fn exclusive_recovery_waits_for_device_to_free_then_switches_back() {
-        let mut engine = engine();
-        engine.output_opener = Some(simulated_open_ok);
-        let (_, session, _) = DeviceSession::simulated(Some("speakers"), false, false, OUT_RATE);
-        engine.output_session = Some(session);
-        engine.device_name = Some("speakers".into());
-        engine.exclusive = false;
-        engine.exclusive_preferred = true;
-        engine.playing = true;
-        engine.exclusive_retry = Some(ExclusiveRetry {
-            attempts: 2,
-            next_at: Instant::now(),
-        });
-        // 其他应用仍在播：保持共享，恢复计划不被消耗
-        engine.attempt_exclusive_recovery(&|_| vec![4242]);
-        assert!(!engine.exclusive);
-        assert!(engine.exclusive_retry.is_some(), "探测到占用时不得消耗退避计数");
-        assert!(
-            engine.exclusive_retry.as_ref().is_some_and(|r| r.attempts == 2),
-            "被占用属于“条件未满足”，不算打开失败"
-        );
-        // 其他应用停止：退避节拍一到立即切回独占，无需用户手动干预
-        let restored = engine.attempt_exclusive_recovery(&|_| Vec::new());
-        assert_eq!(restored, Some(true));
-        assert!(engine.exclusive);
-        assert!(engine.exclusive_retry.is_none());
-        assert!(engine.exclusive_failure.is_none());
-        assert!(engine.playing);
-        let notice = engine.notice.as_deref().unwrap();
-        assert!(notice.contains("已自动恢复独占输出"), "{notice}");
-    }
-
-    #[test]
-    fn exclusive_recovery_backs_off_then_disarms_until_device_event() {
-        let mut engine = engine();
-        // 独占打开总被其他会话避让（落地共享），共享可开：每次恢复尝试都失败
-        engine.output_opener = Some(|shared, device, exclusive, errors, rate, _exclude| {
-            let _ = (shared, errors, rate);
-            let resolved = match device {
-                Some("missing") => None,
-                other => other.or(Some("speakers")),
-            };
-            DeviceSession::simulated(resolved, exclusive, exclusive, rate)
-        });
-        let (_, session, _) = DeviceSession::simulated(Some("speakers"), false, false, OUT_RATE);
-        engine.output_session = Some(session);
-        engine.device_name = Some("speakers".into());
-        engine.exclusive = false;
-        engine.exclusive_preferred = true;
-        engine.playing = true;
-        engine.exclusive_retry = Some(ExclusiveRetry {
-            attempts: 0,
-            next_at: Instant::now(),
-        });
-        // 连续失败：退避计数推进，达到上限后解除武装（不再拉锯）
-        for expected_attempt in 1..=ExclusiveRetry::MAX_ATTEMPTS {
-            engine.attempt_exclusive_recovery(&|_| Vec::new());
-            assert!(!engine.exclusive);
-            let armed = engine.exclusive_retry.as_ref().map(|retry| retry.attempts);
-            if expected_attempt < ExclusiveRetry::MAX_ATTEMPTS {
-                assert_eq!(armed, Some(expected_attempt), "第 {expected_attempt} 次失败应推进退避");
-            } else {
-                assert_eq!(armed, None, "达到失败上限后解除武装");
-            }
-        }
-        // 设备事件（端点重连/插拔）重新激活恢复计划；此后独占可打开（如其他
-        // 应用已退出、端点重连完成），一次尝试即切回。
-        engine.playing = false;
-        engine.rearm_exclusive_recovery_on_device_event();
-        assert!(engine.exclusive_retry.is_some(), "设备事件必须重新武装恢复计划");
-        engine.output_opener = Some(simulated_open_ok);
-        engine.playing = true;
-        let restored = engine.attempt_exclusive_recovery(&|_| Vec::new());
-        assert_eq!(restored, Some(true));
-        assert!(engine.exclusive);
     }
 
     #[test]
@@ -3488,6 +3230,119 @@ mod engine_tests {
         std::fs::remove_file(track.path).unwrap();
     }
 
+    /// 往测试库里写入一条匹配 AirPods 的玩家设备曲线；当前生效一条自定义曲线。
+    fn seed_device_eq(engine: &Engine, auto_match: bool) {
+        let mut settings = crate::state::Settings::default();
+        settings.eq = [3.0; 10];
+        settings.eq_auto_match = auto_match;
+        settings.eq_profiles = vec![crate::eq_profiles::EqProfile {
+            id: "user:d:airpods".into(),
+            name: "AirPods 曲线".into(),
+            scope: crate::eq_profiles::EqScope::Device,
+            source: crate::eq_profiles::EqSource::User,
+            gains: [1.0; 10],
+            device_kind: Some(crate::eq_profiles::DeviceKind::Earbuds),
+            match_names: vec!["airpods".into()],
+            note: String::new(),
+        }];
+        engine
+            .db
+            .set_setting("app_settings", &serde_json::to_string(&settings).unwrap())
+            .unwrap();
+    }
+
+    /// 记录引擎请求落盘的 EQ 选择：(设备, 增益, 曲线 id)。
+    type EqWrites = Arc<Mutex<Vec<(String, [f64; 10], Option<String>)>>>;
+
+    /// 与生产闭包同语义的落盘（写回设置，含 eq_restore 迁移），并记下每次请求。
+    fn record_eq_writes(engine: &mut Engine) -> EqWrites {
+        let writes = EqWrites::default();
+        let sink = writes.clone();
+        let db = engine.db.clone();
+        engine.persist_eq = Some(Arc::new(move |device, gains, active_eq| {
+            sink.lock()
+                .unwrap()
+                .push((device.to_string(), gains, active_eq.clone()));
+            let mut latest = crate::state::Settings::load(&db);
+            latest.select_eq(gains, active_eq);
+            let json = serde_json::to_string(&latest).map_err(|e| e.to_string())?;
+            db.set_setting("app_settings", &json).map_err(|e| e.to_string())
+        }));
+        writes
+    }
+
+    /// 模拟前端拖滑杆：只改 eq，不解除 active_eq。
+    fn tweak_eq(engine: &Engine, gains: [f64; 10]) {
+        let mut settings = crate::state::Settings::load(&engine.db);
+        settings.eq = gains;
+        let json = serde_json::to_string(&settings).unwrap();
+        engine.db.set_setting("app_settings", &json).unwrap();
+    }
+
+    #[test]
+    fn device_change_auto_applies_and_restores_device_curves() {
+        let mut engine = engine();
+        seed_device_eq(&engine, true);
+        let writes = record_eq_writes(&mut engine);
+        engine.eq = [3.0; 10];
+        // 切到匹配的设备：设备曲线落盘并写进 DSP，被顶掉的自定义曲线记为可恢复。
+        engine.device_name = Some("AirPods Pro".into());
+        engine.sync_device_eq();
+        assert_eq!(engine.eq, [1.0; 10]);
+        let saved = crate::state::Settings::load(&engine.db);
+        assert_eq!(saved.active_eq.as_deref(), Some("user:d:airpods"));
+        assert_eq!(saved.eq_restore.as_ref().map(|s| s.gains), Some([3.0; 10]));
+        // 拖过滑杆后临时丢流、再连回同一设备：不算换设备，不重复判断，手动调整得以保留。
+        let mut tweaked = [1.0; 10];
+        tweaked[0] = 1.5;
+        tweak_eq(&engine, tweaked);
+        engine.eq = tweaked;
+        engine.device_name = None;
+        engine.sync_device_eq();
+        engine.device_name = Some("AirPods Pro".into());
+        engine.sync_device_eq();
+        assert_eq!(engine.eq, tweaked);
+        // 切到没有匹配曲线的设备：恢复被顶掉的自定义曲线。
+        engine.device_name = Some("显示器".into());
+        engine.sync_device_eq();
+        assert_eq!(engine.eq, [3.0; 10]);
+        let saved = crate::state::Settings::load(&engine.db);
+        assert_eq!(saved.active_eq, None);
+        assert!(saved.eq_restore.is_none());
+        // 全程只落盘两次（套用、恢复）；丢流与重连回同一设备不产生写入。
+        assert_eq!(
+            *writes.lock().unwrap(),
+            vec![
+                ("AirPods Pro".to_string(), [1.0; 10], Some("user:d:airpods".to_string())),
+                ("显示器".to_string(), [3.0; 10], None),
+            ]
+        );
+    }
+
+    #[test]
+    fn device_change_eq_follows_the_auto_match_switch_and_survives_failed_writes() {
+        let mut engine = engine();
+        seed_device_eq(&engine, false);
+        let writes = record_eq_writes(&mut engine);
+        engine.eq = [3.0; 10];
+        engine.device_name = Some("AirPods Pro".into());
+        engine.sync_device_eq();
+        assert_eq!(engine.eq, [3.0; 10], "关闭自动匹配时不改动");
+        assert!(writes.lock().unwrap().is_empty(), "关闭自动匹配时不落盘");
+
+        // 打开自动匹配但写盘失败：DSP 保持原状，两端不会不一致。
+        seed_device_eq(&engine, true);
+        engine.persist_eq = Some(Arc::new(|_, _, _| Err("disk full".into())));
+        engine.eq_device = None;
+        engine.sync_device_eq();
+        assert_eq!(engine.eq, [3.0; 10], "落盘失败时不进 DSP");
+        assert_eq!(
+            crate::state::Settings::load(&engine.db).active_eq,
+            None,
+            "落盘失败时设置保持原状"
+        );
+    }
+
     #[test]
     fn hotplug_unplug_arms_fallback_and_replug_restores_original_config() {
         let mut engine = engine();
@@ -3660,19 +3515,18 @@ mod engine_tests {
             exclusive: false,
             exclusive_preferred: false,
             observed_playing: false,
-            reacquire_pending: false,
-            exclusive_pause_since: None,
             out_rate: OUT_RATE,
             source_rate: OUT_RATE,
             hotplug_fallback: None,
             output_error_tx: channel().0,
             pending_output: None,
-            exclusive_retry: None,
             exclusive_failure: None,
             known_endpoints: None,
             pending_new_device: None,
             device_memory: Default::default(),
             persist_output_device: None,
+            persist_eq: None,
+            eq_device: Some("test output".into()),
             resume_after_reconnect: false,
             device_signal: Default::default(),
             reconnect_exclude: None,
@@ -4010,18 +3864,23 @@ mod engine_tests {
         for name in ["a", "b", "c", "d"] {
             e.db.upsert_track(&playable_wav(name)).unwrap();
         }
-        e.queue = ids(&["a", "b", "a", "c", "d"]);
+        let original = ids(&["a", "b", "a", "c", "d"]);
+        e.queue = original.clone();
         e.load_track(e.track_by_id("a").unwrap(), 0);
         e.handle_command(EngineCommand::SetMode("shuffle".into()));
-        let keys = e.experience.book.keys.clone();
-        let mut played = vec![keys[0].clone()];
-        for i in 1..5 {
-            assert_eq!(e.peek_next_index(), Some(i));
-            assert_eq!(e.peek_next_index(), Some(i));
+        // 进入随机模式不重排原列表。
+        assert_eq!(e.queue, original);
+        let first = e.experience.book.keys[0].clone();
+        let mut played = vec![first];
+        for _ in 1..5 {
+            let pick = e.peek_next_index().expect("随机模式还有待播曲");
+            assert_eq!(e.peek_next_index(), Some(pick));
+            let picked = e.experience.book.keys[pick].clone();
             e.advance(true);
-            played.push(e.experience.book.keys[e.queue_index].clone());
+            assert_eq!(e.experience.book.keys[e.queue_index], picked);
+            played.push(picked);
         }
-        assert_eq!(played, keys);
+        // 一轮内每首都只播一次，且没有丢失条目。
         assert_eq!(
             played
                 .iter()
@@ -4029,8 +3888,14 @@ mod engine_tests {
                 .len(),
             5
         );
+        let mut before = original;
+        let mut after = e.queue.clone();
+        before.sort();
+        after.sort();
+        assert_eq!(after, before);
         e.manual_prev();
-        assert_eq!(e.experience.book.keys[e.queue_index], keys[3]);
+        assert_eq!(e.experience.book.keys[e.queue_index], played[3]);
+        // 退出随机不重排队列。
         let arranged = e.queue.clone();
         e.handle_command(EngineCommand::SetMode("sequential".into()));
         assert_eq!(e.queue, arranged);

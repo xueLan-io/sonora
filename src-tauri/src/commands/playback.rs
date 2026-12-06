@@ -236,8 +236,14 @@ pub fn set_speed(state: State<'_, AppState>, speed: f64) -> AppResult<()> {
 /// 设置十段 EQ（dB）与总开关
 #[tauri::command]
 pub fn set_eq(state: State<'_, AppState>, gains: [f64; 10], enabled: bool) -> AppResult<()> {
-    if gains.iter().any(|g| !(-24.0..=24.0).contains(g)) {
-        return Err(AppError::Invalid("EQ 增益范围 ±24 dB".into()));
+    if gains
+        .iter()
+        .any(|g| !g.is_finite() || !(-crate::eq_profiles::EQ_GAIN_LIMIT..=crate::eq_profiles::EQ_GAIN_LIMIT).contains(g))
+    {
+        return Err(AppError::Invalid(format!(
+            "EQ 增益范围 ±{} dB",
+            crate::eq_profiles::EQ_GAIN_LIMIT as i32
+        )));
     }
     state.engine.send(EngineCommand::SetEq(gains, enabled));
     Ok(())

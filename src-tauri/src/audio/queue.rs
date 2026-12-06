@@ -107,19 +107,6 @@ impl Book {
         queue.splice(at..at, ids);
         self.keys.splice(at..at, keys);
     }
-    pub fn shuffle(&mut self, queue: &mut [String], from: usize) {
-        let mut seed = crate::util::new_id()
-            .bytes()
-            .fold(1u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64));
-        for i in ((from + 1)..queue.len()).rev() {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            let j = from + seed as usize % (i - from + 1);
-            queue.swap(i, j);
-            self.keys.swap(i, j);
-        }
-    }
     pub fn remove(
         &mut self,
         queue: &mut Vec<String>,

@@ -354,11 +354,24 @@ fn select_endpoint<T>(
     exclude: Option<&str>,
 ) -> Option<usize> {
     if let Some(name) = preferred.filter(|name| !name.is_empty()) {
-        // 语义与既有 resolve_device 一致：按名解析不到就失败（None），
-        // 不回退默认设备——否则引擎的热插拔兜底永远等不到 preferred_missing。
-        return entries.iter().position(|(id, entry_name, display, _)| {
+        let matches = |id: Option<&str>, entry_name: &str, display: &str| {
+            (entry_name == name || display == name) && id == exclude
+        };
+        if let Some(index) = entries.iter().position(|(id, entry_name, display, _)| {
             (entry_name == name || display == name) && id.as_deref() != exclude
-        });
+        }) {
+            return Some(index);
+        }
+        // 首选名字只命中了正在规避的端点：这是打开失败后的临时封锁，不是设备被拔掉。
+        // 此时落到其它可用端点（保持用户的独占设置），否则重连会被规避期锁死 30 秒。
+        let only_excluded = exclude.is_some()
+            && entries
+                .iter()
+                .any(|(id, entry_name, display, _)| matches(id.as_deref(), entry_name, display));
+        if !only_excluded {
+            // 真正的“设备不在枚举里”仍然返回 None，由热插拔兜底接管。
+            return None;
+        }
     }
     if let Some(dead) = exclude {
         if default_id == Some(dead) {
@@ -417,10 +430,14 @@ mod select_endpoint_tests {
             select_endpoint(&entries(), Some("ep-default"), Some("蓝牙耳机"), None),
             Some(2)
         );
-        // 命名端点被排除时解析失败（None）：引擎据此判定设备缺失并走
-        // 热插拔兜底路径，由它负责落到系统默认设备
+        // 命名端点只是被临时规避：落到系统默认，而不是把自己锁死到规避期结束
         assert_eq!(
             select_endpoint(&entries(), Some("ep-default"), Some("蓝牙耳机"), Some("ep-bt")),
+            Some(0)
+        );
+        // 没有任何同名端点时仍返回 None，留给热插拔兜底识别“设备真的不在”
+        assert_eq!(
+            select_endpoint(&entries(), Some("ep-default"), Some("不存在"), Some("ep-bt")),
             None
         );
         // 历史存档的显示文本设备名同样匹配

@@ -95,6 +95,12 @@ impl Engine {
             || (self.experience.stop == "queue" && self.queue_index + 1 >= self.queue.len())
     }
     pub(super) fn output_lost(&mut self, message: String) {
+        // 2 秒巡检每次失败都会走到这里；同一条提示重复设置只会被前端反复弹窗。
+        if self.experience.status == "output-unavailable"
+            && self.notice.as_deref() == Some(message.as_str())
+        {
+            return;
+        }
         let position = self.build_state().position_ms;
         self.playing = false;
         self.shared.playing.store(false, Ordering::Release);

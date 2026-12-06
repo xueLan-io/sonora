@@ -270,8 +270,11 @@ pub(super) fn rate_supported(endpoint: &str, rate: u32) -> bool {
         let Ok(client): Result<IAudioClient, _> = device.Activate(CLSCTX_ALL, None) else {
             return false;
         };
+        // 只探前两种格式：设备当前混音格式 + 一种通用格式。蓝牙驱动每次
+        // IsFormatSupported 都可能很慢，全组合串行探测会叠加到 8 秒超时。
         candidate_formats(device_format(&device))
             .iter()
+            .take(2)
             .any(|format| {
                 client.IsFormatSupported(
                     AUDCLNT_SHAREMODE_EXCLUSIVE,
@@ -619,9 +622,9 @@ where
             super::EXCLUSIVE_YIELD_MARKER
         ));
     }
-    let endpoint: Vec<u16> = endpoint.encode_utf16().chain(Some(0)).collect();
+    let endpoint_wide: Vec<u16> = endpoint.encode_utf16().chain(Some(0)).collect();
     let device = enumerator
-        .GetDevice(PCWSTR(endpoint.as_ptr()))
+        .GetDevice(PCWSTR(endpoint_wide.as_ptr()))
         .map_err(|e| e.to_string())?;
     let (client, format, rate) = negotiate(&device, stats, stop, options)?;
     let event = Event(CreateEventW(None, false, false, None).map_err(|e| e.to_string())?);
@@ -673,11 +676,25 @@ where
     started.store(true, Ordering::Release);
     let _ = ready.send(Ok(rate));
     let mut last_event = Instant::now();
+    // 蓝牙链路抖动/省电时 1 秒无事件很常见，不能立刻判死。
+    // 1 秒后查一次端点是否还在：在就最多宽限到 10 秒，设备真被拔掉才立即失败。
+    let mut watchdog_grace: Option<Instant> = None;
     while !stop.load(Ordering::Acquire) {
         let waited = WaitForSingleObject(event.0, 50);
         if waited == WAIT_TIMEOUT {
-            if last_event.elapsed() > Duration::from_secs(1) {
-                return Err("设备音频事件超过 1 秒未到达".into());
+            let silent_for = last_event.elapsed();
+            if silent_for > Duration::from_secs(1) && watchdog_grace.is_none() {
+                let present = enumerator
+                    .GetDevice(PCWSTR(endpoint_wide.as_ptr()))
+                    .is_ok();
+                if !present {
+                    return Err("输出设备已断开".into());
+                }
+                watchdog_grace = Some(Instant::now() + Duration::from_secs(10));
+                stats.update(serde_json::json!({"watchdog_grace":true}));
+            }
+            if watchdog_grace.is_some_and(|deadline| Instant::now() > deadline) {
+                return Err("设备音频事件超过 10 秒未到达".into());
             }
             continue;
         }
@@ -695,6 +712,7 @@ where
             stats.late_events.fetch_add(1, Ordering::Relaxed);
         }
         last_event = Instant::now();
+        watchdog_grace = None;
         // Preallocated DSP/packing before acquiring the driver buffer.
         match &mut adapter {
             Some(adapter) => {

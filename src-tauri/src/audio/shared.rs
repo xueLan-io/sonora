@@ -72,6 +72,8 @@ pub struct Shared {
     pub viz_enabled: AtomicBool,
     /// 设备接入策略（命令层在设置变更时更新，引擎巡检时读取）
     pub device_switch_policy: AtomicU8,
+    /// 禁止独占自动降级/让出到共享模式（命令层实时写入，引擎所有自动切换路径读取）
+    pub exclusive_auto_switch_disabled: AtomicBool,
     /// 最新频谱（可视化线程写入，前端轮询读取）
     pub spectrum: Mutex<Vec<f32>>,
 }
@@ -100,6 +102,7 @@ impl Shared {
             sleep_fade_start: AtomicU64::new(0),
             viz_enabled: AtomicBool::new(true),
             device_switch_policy: AtomicU8::new(DeviceSwitchPolicy::Smart.as_u8()),
+            exclusive_auto_switch_disabled: AtomicBool::new(false),
             spectrum: Mutex::new(vec![0.0; SPECTRUM_LEN]),
         }
     }
