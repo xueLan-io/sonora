@@ -2,7 +2,7 @@ import { api, convertFileSrc } from "../api.js";
 import { $, el, fmtTime, openModal, closeModal, toast } from "../ui.js";
 import { artistCredits } from "../artist-credits.js";
 import { icon } from "../icons.js";
-import { store, tracksByIds, pluginsUsable } from "../store.js";
+import { store, tracksByIds, artistInfoUsable } from "../store.js";
 import { navigate } from "../main.js";
 import { songList } from "./song-list.js";
 import { playFrom } from "./library-browser.js";
@@ -17,7 +17,7 @@ function buildBioCard(artistName) {
   const paint = bio => {
     currentBio = bio || "";
     text.classList.toggle("artist-bio-empty", !currentBio);
-    text.textContent = currentBio || "还没有歌手简介：手动撰写，或点“在线获取”试试（需要提供歌手信息能力的插件）。";
+    text.textContent = currentBio || "这位歌手还没留下自我介绍。写两句，或让右边的按钮去网上捞一把。";
   };
   const load = async () => {
     try {
@@ -54,14 +54,23 @@ function buildBioCard(artistName) {
     } catch (error) { toast(error?.message || String(error), "error"); }
     finally { button.disabled = false; }
   };
-  const pluginsOk = pluginsUsable();
+  const onlineButton = el("button", { class: "btn", onclick: fetchOnline }, icon("sparkles"), "在线获取");
+  const syncOnlineButton = () => {
+    const ok = artistInfoUsable();
+    onlineButton.disabled = !ok;
+    onlineButton.title = ok
+      ? "去网上找这位歌手的简介"
+      : "装一个歌手信息插件就能用";
+  };
+  syncOnlineButton();
+  document.addEventListener("artist-info-availability-changed", syncOnlineButton);
   load();
   return el("section", { class: "artist-bio" },
     el("div", { class: "artist-bio-head" },
       el("h2", {}, "简介"), source,
       el("div", { class: "artist-bio-actions" },
         el("button", { class: "btn", onclick: edit }, icon("square-pen"), "编辑"),
-        el("button", { class: "btn", disabled: !pluginsOk, title: pluginsOk ? "需要提供歌手信息能力的扩展插件" : "扩展插件未启用（设置 → 插件管理）", onclick: fetchOnline }, icon("sparkles"), "在线获取"))),
+        onlineButton)),
     text);
 }
 function enter(type, group, remember = true, saved = null) {

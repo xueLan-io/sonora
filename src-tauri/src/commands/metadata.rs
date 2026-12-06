@@ -130,9 +130,15 @@ pub async fn fetch_artist_info(
         return Err(AppError::Invalid("歌手名无效".into()));
     }
     let db = state.db.clone();
-    let fetched = crate::plugins::artist_info(&name)
-        .map_err(AppError::Other)?
-        .ok_or_else(|| AppError::NotFound("当前没有插件支持歌手信息查询".into()))?;
+    // 插件内部是带超时的阻塞网络调用；放到工作线程，避免占用 tokio worker 卡住界面。
+    let plugin_name = name.clone();
+    let fetched = tauri::async_runtime::spawn_blocking(move || {
+        crate::plugins::artist_info(&plugin_name)
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?
+    .map_err(AppError::Other)?
+    .ok_or_else(|| AppError::NotFound("当前没有插件支持歌手信息查询".into()))?;
     let meta = ArtistMeta {
         bio: fetched.bio.trim().to_string(),
         source: fetched.source.or_else(|| Some("在线获取".into())),

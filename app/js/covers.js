@@ -4,7 +4,8 @@ import { refreshLibrary } from "./main.js";
 import { pluginsUsable } from "./store.js";
 import { toolSection, toolNote, toolField } from "./tool-ui.js";
 
-export async function openCoverEditor(track) {
+/** 歌单内换封面时传 playlistId：写库前会按图片字节去重，避免歌单里出现两张一模一样的图。 */
+export async function openCoverEditor(track, { playlistId = "" } = {}) {
   if (!track) return;
   // 插件停用/缺席时不再整体挡掉对话框：在线搜索区禁用并说明，本地图片选择照常可用
   const pluginsOk = pluginsUsable();
@@ -12,21 +13,42 @@ export async function openCoverEditor(track) {
   const title = el("input", { value: track.title, "aria-label": "封面搜索歌名" });
   const artist = el("input", { value: track.artist, "aria-label": "封面搜索歌手" });
   const source = el("select", { "aria-label": "封面搜索来源" }, el("option", { value: "all" }, "全部来源"), el("option", { value: "apple" }, "Apple Music（日本 / 中国 / 美国）"), el("option", { value: "netease" }, "网易云音乐"));
-  const status = el("p", { class: "muted small", role: "status" });
+  const status = el("div", { class: "muted small", role: "status" });
   const results = el("div", { class: "cover-results" });
   const current = track.cover_path ? el("img", { class: "cover-editor-current", src: convertFileSrc(track.cover_path), alt: "当前封面" }) : null;
-  async function save(action) {
+
+  const fromUrl = url => force => playlistId
+    ? api.setPlaylistTrackCover(playlistId, track.id, { url }, force)
+    : api.setTrackCover(track.id, url);
+  const fromFile = force => async () => {
+    if (!playlistId) return api.importTrackCover(track.id);
+    const image = await api.pickCoverImage();
+    if (!image) return null;
+    return api.setPlaylistTrackCover(playlistId, track.id, { image }, force);
+  };
+
+  async function save(apply, force = false) {
     if (busy) return;
     busy = true; body.setAttribute("aria-busy", "true");
     try {
-      const saved = await action();
+      const saved = await apply(force);
+      if (saved?.status === "duplicate") {
+        status.replaceChildren(el("div", { class: "cover-duplicate", role: "alert" },
+          el("p", {}, `《${saved.duplicate_title || "另一首歌曲"}》已经使用了这张封面。`),
+          el("div", { class: "modal-actions" },
+            el("button", { class: "btn", onclick: () => { status.textContent = "已取消，封面未改动"; } }, "换一张"),
+            el("button", { class: "btn primary", onclick: () => { status.textContent = ""; save(apply, true); } }, "仍要使用"))));
+        return;
+      }
       if (!saved || !alive) return;
       await refreshLibrary();
+      document.dispatchEvent(new CustomEvent("playlist-cover-changed", { detail: playlistId }));
       closeModal({ force: true });
       toast(saved.sidecar_saved ? "封面已保存，重新扫描或更换资料目录后可自动恢复" : "封面已保存在当前资料目录；歌曲所在位置不可写，未保存随附图片");
     } catch (error) { if (alive) status.textContent = `保存失败：${error.message || error}`; }
     finally { busy = false; body.removeAttribute("aria-busy"); }
   }
+
   const search = el("button", { class: "btn primary", onclick: async () => {
     if (busy) return;
     const serial = ++request;
@@ -42,16 +64,16 @@ export async function openCoverEditor(track) {
         el("div", {}, el("strong", {}, row.title), el("p", { class: "small muted" }, row.artist),
           el("p", { class: "small muted" }, `${row.album} · ${fmtTime(row.duration_ms)}`),
           el("p", { class: "small muted" }, `${row.provider} · ${row.score} 分 · ${row.reason}`),
-          el("button", { class: "btn", onclick: () => save(() => api.setTrackCover(track.id, row.url)) }, "使用此封面")))));
+          el("button", { class: "btn", onclick: () => save(fromUrl(row.url)) }, "使用此封面")))));
     } catch (error) { if (alive && serial === request) status.textContent = `搜索失败：${error.message || error}。仍可使用本地图片。`; }
     finally { if (alive && serial === request) search.disabled = false; }
   } }, "搜索封面");
   const body = el("div", { class: "cover-workbench" },
     el("div", { class: "cover-editor-heading" }, current, el("span", { class: "muted small" }, track.artist || "未知歌手")),
     toolSection("搜索封面", el("div", { class: "tool-form-grid" }, toolField("歌曲名", title), toolField("歌手", artist)),
-      el("div", { class:"cover-search-options" }, toolField("来源", source), el("div", { class: "modal-actions" }, el("button", { class: "btn", onclick: () => save(() => api.importTrackCover(track.id)) }, "选择本地图片…"), search))),
+      el("div", { class: "cover-search-options" }, toolField("来源", source), el("div", { class: "modal-actions" }, el("button", { class: "btn", onclick: () => save(fromFile) }, "选择本地图片…"), search))),
     pluginsOk ? null : el("p", { class: "muted small", role: "status" }, "扩展插件未启用（设置 → 插件管理）：在线搜索不可用，仍可选择本地图片。"),
-    status, results, toolNote("匹配方式与保存", el("p", {}, "同时搜索 Apple Music 与网易云音乐，按歌名、歌手、专辑、时长和版本排序。保留现场 / 混音等版本关键词。"), el("p", {}, "封面单独保存，不改动音频内容。支持 JPEG / PNG，最大 8 MiB。")));
+    status, results, toolNote("匹配方式与保存", el("p", {}, "同时搜索 Apple Music 与网易云音乐，按歌名、歌手、专辑、时长和版本排序。保留现场 / 混音等版本关键词。"), el("p", {}, "封面单独保存，不改动音频内容。支持 JPEG / PNG，最大 8 MiB。"), playlistId ? el("p", {}, "歌单内会按图片内容去重：与同一歌单其它歌曲完全相同的封面需要确认后才会使用。") : null));
   if (!pluginsOk) {
     title.disabled = artist.disabled = source.disabled = search.disabled = true;
     results.replaceChildren(el("p", { class: "muted small" }, "在线封面由扩展插件提供；当前不可用，可先使用本地图片。"));

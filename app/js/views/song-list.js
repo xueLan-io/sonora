@@ -3,6 +3,7 @@ import { reconcileRows } from "../virtual-rows.js";
 import { api, call, convertFileSrc } from "../api.js";
 import { artistCreditNodes } from "../artist-credits.js";
 import { icon } from "../icons.js";
+import { qualityBadge } from "../quality-badge.js";
 import { el, fmtTime, showContextMenu } from "../ui.js";
 import { store } from "../store.js";
 import { playFrom, toggleFavorite } from "./library-browser.js";
@@ -32,7 +33,7 @@ export function songList(tracks, { counts = null, label = "歌曲" } = {}) {
         ...queueActions([t.id]),
         playlistSubmenu([t.id]),
         { label: store.stats.get(t.id)?.favorite ? "取消收藏" : "收藏", action: () => toggleFavorite(t.id) },
-        { label: "评分…", pin: true, action: () => openRatingDialog(t) },
+        { label: "评分…", action: () => openRatingDialog(t) },
         "-", ...fileActions(t),
       ])); };
       rows.push(el("div", { class: `shared-song-row ${active ? "playing" : ""}`, dataset: { id: t.id, index: i }, role: "listitem", tabindex: 0,
@@ -41,7 +42,7 @@ export function songList(tracks, { counts = null, label = "歌曲" } = {}) {
         oncontextmenu: e => { e.preventDefault(); menu(e); } },
         el("button", { class: "icon-btn shared-index", dataset: { focus: "play" }, disabled: !t.supported, "aria-label": `${active && store.player?.playing ? "暂停" : "播放"} ${t.title}`, onclick: () => active ? call(api.toggle) : playFrom(tracks, i) }, active ? icon(store.player?.playing ? "pause" : "play") : String(i + 1).padStart(2, "0")),
         el("span", { class: "track-art" }, el("span", { class: "cover-fallback" }, icon("disc-3")), t.cover_path && !failedCovers.has(t.cover_path) ? el("img", { src: convertFileSrc(t.cover_path), alt: "", loading: "lazy", onerror: e => { failedCovers.add(t.cover_path); e.currentTarget.remove(); } }) : null),
-        el("div", { class: "shared-song-name" }, el("span", { class: "song-title", title: t.title }, t.title), el("div", { class: "song-artist" }, ...artistCreditNodes(t.artist || "未知歌手", { className: "song-artist entity-link", extra: { focus: "artist" } }))),
+        el("div", { class: "shared-song-name" }, el("span", { class: "song-title", title: t.title }, qualityBadge(t, 20), t.title), el("div", { class: "song-artist", title: t.artist }, ...artistCreditNodes(t.artist || "未知歌手", { className: "entity-link", extra: { focus: "artist" } }))),
         el("button", { class: "shared-song-album entity-link", dataset: { album: t.album, albumArtist: t.album_artist, focus: "album" }, title: t.album }, t.album || "未知专辑"),
         counts ? el("span", { class: "ranking-count" }, `${counts.get(t.id) || 0} 次`) : null,
         el("span", { class: "muted small" }, fmtTime(t.duration_ms)),

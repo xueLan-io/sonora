@@ -493,9 +493,31 @@ fn legacy_match(a: &Track, b: &Track) -> bool {
         && a.channels == b.channels
 }
 
+/// 模糊匹配用的标签归一：去掉版本/格式等括号附注，统一大小写与空白/标点，
+/// 让「群青 (Remastered 2021) [FLAC]」与「群青」能落入同一首歌的候选池。
+fn normalize_tag_text(value: &str) -> String {
+    let mut plain = String::new();
+    let mut depth = 0usize;
+    for ch in value.chars() {
+        if "（([【〔".contains(ch) {
+            depth += 1;
+        } else if "）)]】〕".contains(ch) {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 {
+            plain.push(ch);
+        }
+    }
+    plain
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// 同曲索引键：标题/歌手/专辑全部非空时才参与匹配（空字段之间不允许互相认作同一首）。
 fn song_key(t: &Track) -> Option<(String, String, String)> {
-    let title = t.title.trim().to_lowercase();
+    let title = normalize_tag_text(&t.title);
     if title.is_empty() {
         return None;
     }
@@ -504,11 +526,11 @@ fn song_key(t: &Track) -> Option<(String, String, String)> {
     } else {
         &t.artist
     };
-    let artist = artist_field.trim().to_lowercase();
+    let artist = normalize_tag_text(artist_field);
     if artist.is_empty() {
         return None;
     }
-    let album = t.album.trim().to_lowercase();
+    let album = normalize_tag_text(&t.album);
     if album.is_empty() {
         return None;
     }
@@ -983,6 +1005,19 @@ mod tests {
             supported: true,
             ..Track::default()
         }
+    }
+
+    #[test]
+    fn fuzzy_tag_normalization_merges_version_suffixes() {
+        assert_eq!(normalize_tag_text("群青 (Remastered 2021) [FLAC]"), "群青");
+        let mut a = tagged_track("a", "群青（Remastered）", "YOASOBI", "THE BOOK");
+        let mut b = tagged_track("b", "群青", "yoasobi", "the book");
+        a.duration_ms = 190_000;
+        b.duration_ms = 190_800;
+        // 括号内附注被剔除，归一后仍是同一首，可进入音质竞选。
+        assert!(same_song(&a, &b));
+        b.album = "THE BOOK (Deluxe)".into();
+        assert!(same_song(&a, &b));
     }
 
     #[test]

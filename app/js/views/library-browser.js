@@ -2,6 +2,7 @@ import { reconcileRows } from "../virtual-rows.js";
 import { artistCreditNodes } from "../artist-credits.js";
 import { icon, setIcon } from "../icons.js";
 import { eqBadge, syncEqBadges } from "../eq-badge.js";
+import { qualityBadge } from "../quality-badge.js";
 import { pickTracks } from "./track-picker.js";
 import { api, call, convertFileSrc } from "../api.js";
 import {
@@ -38,6 +39,8 @@ import { renderRecentVideos } from "../video-history-ui.js";
 import { arrive, stagger } from "../motion.js";
 
 let shownLibraryTab = "";
+// 上次写进列表行的播放标记（曲目 + 播放态），用于跳过无变化的刷新。
+let playerMarks = "";
 
 let query = "",
   listed = [],
@@ -50,7 +53,7 @@ const ROW_HEIGHT = 64;
 const collectionSorts = { all: "default", favorites: "default", recent: "default" };
 // F01 浏览状态：各收藏分类独立记忆搜索词、页签与滚动位置，往返恢复；主动改搜索/排序仍回顶。
 const collectionStates = { };
-const sortKeys = new Set(["default", "title", "album", "duration_ms", "play_count", "rating"]);
+const sortKeys = new Set(["default", "title", "album", "duration_ms", "play_count", "rating", "quality"]);
 // localStorage 键改名 resonance.* → sonora.*：旧值一次性搬移，保留用户排序/列偏好。
 ["library-sorts", "columns"].forEach((k) => {
   const next = `sonora.${k}`;
@@ -133,6 +136,7 @@ export const browsing = {
       const menu = $("#library-column-options");
       menu.hidden = !menu.hidden;
       $("#library-columns").setAttribute("aria-expanded", String(!menu.hidden));
+      positionColumnOptions();
     });
     const names = {
       genre: "流派",
@@ -146,6 +150,7 @@ export const browsing = {
         input.checked ? columns.add(c) : columns.delete(c);
         localStorage.setItem("sonora.columns", JSON.stringify([...columns]));
         applyColumns();
+        positionColumnOptions();
       });
       $("#library-column-options").append(el("label", {}, input, names[c]));
     });
@@ -190,6 +195,7 @@ export const browsing = {
     $("#selection-queue").addEventListener("click", async () => {
       await call(api.enqueue, [selected.ids()]);
       toast(`已加入队列：${selected.size} 首`);
+      document.dispatchEvent(new CustomEvent("queue-changed"));
     });
     $("#btn-scan-folder").addEventListener("click", async () => {
       const path = await call(api.pickFolder);
@@ -210,9 +216,11 @@ export const browsing = {
             frame = 0;
             renderRows(true);
           });
+        positionColumnOptions();
       },
       { passive: true },
     );
+    window.addEventListener("resize", positionColumnOptions);
     document.addEventListener("favorite-changed", render);
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && !$("#library-column-options").hidden) {
@@ -247,6 +255,11 @@ export const browsing = {
     $("#library-body").scrollTop = saved?.scroll ?? 0;
   },
   onPlayer(state) {
+    // 播放时每秒有多次状态推送：曲目与播放态都没变就不必逐行重写标记
+    // （行在构建时已带好当前状态，重渲染后同样成立）。
+    const mark = JSON.stringify([state.track?.id, state.playing]);
+    if (mark === playerMarks) return;
+    playerMarks = mark;
     $$("#track-tbody tr[data-id]").forEach((row) => {
       const active = row.dataset.id === state.track?.id;
       row.classList.toggle("playing", active);
@@ -266,10 +279,21 @@ function closeColumns() {
   $("#library-column-options").hidden = true;
   $("#library-columns").setAttribute("aria-expanded", "false");
 }
+function positionColumnOptions() {
+  const menu = $("#library-column-options"), button = $("#library-columns");
+  const toolbar = $(".library-toolbar");
+  if (menu.hidden || !button?.isConnected || !toolbar?.isConnected) return;
+  const box = button.getBoundingClientRect(), host = toolbar.getBoundingClientRect();
+  // The collapsed toolbar floats its buttons above the zero-height toolbar;
+  // anchoring to the button keeps the options next to it instead of 48px below.
+  menu.style.left = "auto";
+  menu.style.right = `${Math.max(0, host.right - box.right)}px`;
+  menu.style.top = `${box.bottom - host.top + 6}px`;
+}
 function updateSortLabel() {
   const select = $("#library-sort");
   select.querySelector('[value="default"]').title = store.libraryFilter === "recent" ? "最近播放的在前" : "最新添加的在前";
-  const hints = { default: select.querySelector('[value="default"]').title, title: "按歌曲名排列", album: "按专辑名、碟号和曲序排列", duration_ms: "时长从短到长", play_count: "播放次数从多到少", rating: "评分从高到低，同分按播放次数" };
+  const hints = { default: select.querySelector('[value="default"]').title, title: "按歌曲名排列", album: "按专辑名、碟号和曲序排列", duration_ms: "时长从短到长", play_count: "播放次数从多到少", rating: "评分从高到低，同分按播放次数", quality: "音质从高到低，依次比较无损、采样率、位深、码率" };
   const text = `排序：${select.selectedOptions[0].textContent}（${hints[sort]}）`;
   select.title = text;
   select.setAttribute("aria-label", `歌曲${text}`);
@@ -718,11 +742,11 @@ function trackRow(t, i) {
         el(
           "div",
           { class: "song-text" },
-          el("div", { class: "song-title", title: t.title }, t.title),
+          el("div", { class: "song-title", title: t.title }, qualityBadge(t, 20), t.title),
           el(
             "div",
-            { class: "song-artist" },
-            ...artistCreditNodes(t.artist || "未知歌手", { className: "song-artist entity-link", extra: { focus: "artist" } }),
+            { class: "song-artist", title: t.artist },
+            ...artistCreditNodes(t.artist || "未知歌手", { className: "entity-link", extra: { focus: "artist" } }),
           ),
         ),
         !t.supported ? el("span", { class: "muted small" }, "不支持") : null,
@@ -823,7 +847,6 @@ function trackContextMenu(e, track, list, index) {
     ...fileActions(track),
     {
       label: "评分…",
-      pin: true,
       action: () => openRatingDialog(track, () => render()),
     },
     { label: "导出音频诊断…", action: async () => {
