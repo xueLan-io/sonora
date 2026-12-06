@@ -51,6 +51,9 @@ html[data-theme="light"] #np-full { --scene-blend:radial-gradient(ellipse 92% 72
 #np-full[data-fullscreen-mode=river]:not(.listening-compact) .listening-lyrics { padding:12px max(6vw,calc((100vw - 1240px)/2)) 0; }
 /* 绢本罩染：上下两段极淡渐变无边界融入纸底，替代固定双椭圆光斑。 */
 #np-full[data-fullscreen-mode=river] .scene-wash { background:linear-gradient(180deg,color-mix(in srgb,var(--scene-soft) 30%,transparent),transparent 34%,transparent 70%,color-mix(in srgb,var(--scene-soft) 22%,transparent)),linear-gradient(168deg,var(--scene-base),color-mix(in srgb,var(--scene-base) 94%,var(--scene-soft))); }
+/* 绢本上的墨晕极缓流动，几乎察觉不到但让画面“活”起来；频谱能量只做轻微提亮。 */
+#np-full[data-fullscreen-mode=river] .scene-wash::before { content:'';position:absolute;inset:-15%;pointer-events:none;background:radial-gradient(ellipse 70% 45% at 32% 12%,color-mix(in srgb,var(--scene-soft) 40%,transparent),transparent 72%),radial-gradient(ellipse 62% 40% at 74% 88%,color-mix(in srgb,var(--scene-accent) 14%,transparent),transparent 74%);opacity:calc(.5 + var(--spectrum-energy,0) * .28);animation:river-flow 34s ease-in-out infinite alternate; }
+@keyframes river-flow { from{transform:translate3d(-1.5%,0,0) scale(1.02)} to{transform:translate3d(2%,-1.5%,0) scale(1.07)} }
 #np-full[data-fullscreen-mode=skin]:not(.listening-compact) .listening-cover { display:none; }
 #np-full[data-fullscreen-mode=skin] .npf-pane-lyrics { grid-template-columns:minmax(0,1fr); }
 #np-full[data-fullscreen-mode=skin]:not(.listening-compact) .listening-lyrics { width:54%;margin-left:auto;padding:12px 6vw 0 4vw; }
@@ -58,9 +61,18 @@ html[data-theme="light"] #np-full { --scene-blend:radial-gradient(ellipse 92% 72
 #np-full[data-fullscreen-mode=skin] .scene-wash { background:linear-gradient(90deg,color-mix(in srgb,var(--scene-base) 15%,transparent),color-mix(in srgb,var(--scene-base) 82%,transparent) 54%,var(--scene-base)); }
 html.has-custom-background #np-full:not([data-fullscreen-mode=skin]) .scene-wash { background:color-mix(in srgb,var(--scene-base) 78%,transparent); }
 html.has-custom-background #np-full[data-fullscreen-mode=skin] .scene-wash { background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--scene-base) 82%,transparent) 54%,var(--scene-base)); }
+/* 雾屿：雾从上下两端漫入，中段留白给歌词。加一层缓慢呼吸的雾气，随频谱能量轻微起伏。 */
+#np-full[data-fullscreen-mode=mist] .scene-wash { background:linear-gradient(180deg,color-mix(in srgb,var(--scene-soft) 46%,transparent),transparent 38%,transparent 64%,color-mix(in srgb,var(--scene-soft) 32%,transparent)),radial-gradient(ellipse 72% 58% at 50% 48%,color-mix(in srgb,var(--scene-base) 74%,transparent),var(--scene-base)),var(--scene-base); }
+#np-full[data-fullscreen-mode=mist] .scene-wash::before { content:'';position:absolute;inset:-20%;pointer-events:none;background:radial-gradient(ellipse 60% 40% at 24% 18%,color-mix(in srgb,var(--scene-accent) 22%,transparent),transparent 70%),radial-gradient(ellipse 54% 38% at 78% 82%,color-mix(in srgb,var(--scene-soft) 45%,transparent),transparent 72%);opacity:calc(.35 + var(--spectrum-energy,0) * .35);animation:mist-drift 26s ease-in-out infinite alternate; }
+@keyframes mist-drift { from{transform:translate3d(-2%,1%,0) scale(1)} to{transform:translate3d(3%,-2%,0) scale(1.08)} }
+/* 星轨：深空底 + 疏密星点，中心微亮。 */
+/* 星轨底色也跟着封面走：深空不再是死黑，换成封面暗调 + 一层柔和的封面色晕。 */
+#np-full[data-fullscreen-mode=star] .scene-wash { background:radial-gradient(1px 1px at 14% 20%,#ffffffaa,transparent),radial-gradient(1px 1px at 76% 14%,#ffffff88,transparent),radial-gradient(1px 1px at 88% 62%,#ffffff70,transparent),radial-gradient(1px 1px at 34% 80%,#ffffff8c,transparent),radial-gradient(1px 1px at 58% 38%,#ffffff55,transparent),radial-gradient(ellipse 68% 58% at 72% 32%,color-mix(in srgb,var(--scene-soft) 55%,transparent),transparent 74%),linear-gradient(160deg,color-mix(in srgb,var(--scene-base) 78%,#05060b),color-mix(in srgb,var(--scene-soft) 28%,#07080f)); }
 #np-full .background-choice { transition:color 140ms,transform 140ms; }
 #np-full .background-choice:hover { transform:translateY(-2px); }
 .npf-paused .cover-halo,.app-in-background .cover-halo { animation-play-state:paused!important; }
-.reduce-motion #np-full .cover-halo { animation:none!important; }
-@media(prefers-reduced-motion:reduce) { #np-full .cover-halo { animation:none!important; } }
+.reduce-motion #np-full .cover-halo,.reduce-motion #np-full .scene-wash::before { animation:none!important; }
+@media(prefers-reduced-motion:reduce) { #np-full .cover-halo,#np-full .scene-wash::before { animation:none!important; } }
+/* 后台/暂停时一并停止场景漂移，避免不可见时继续合成。 */
+.npf-paused #np-full .scene-wash::before,.app-in-background #np-full .scene-wash::before { animation-play-state:paused!important; }
 @media(max-height:700px) { #np-full { --reading-size:21px;--song-size:18px; }#np-full .listening-song { min-height:68px;padding-bottom:14px; }#np-full .lyric-main-line { padding:7px 0; }#np-full[data-fullscreen-mode=letter] .lyric-main-line { padding:0; } }
