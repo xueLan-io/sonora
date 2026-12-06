@@ -17,9 +17,12 @@ Sonora 原创代码与界面采用 MIT 许可（Copyright © 2026 雪岚 / xueLa
 * redb：MIT / Apache-2.0，本地资料库。
 * rusqlite / SQLite：MIT / 公有领域，播放统计。
 * Lucide 图标：ISC，部分图标继承原 Feather MIT 许可。
+* 音质标识图标（`app/icons/quality/`）：Sonora 原创绘制，MIT 许可，见该目录 `LICENSE.txt`；24×24 网格与圆角徽章规范参考 MIT 许可的 Tabler Icons，未复制其图形。
 * FFmpeg 8.1.3（独立可执行程序）：Sonora 受控构建，组合二进制按 GPL-3.0-or-later 分发；外部媒体库为 x264（GPL-2.0-or-later）和 dav1d 1.5.4（BSD-2-Clause）。完整对应源码原包、固定版本、无补丁声明、重建脚本、工具链及构建记录随 media/FFmpeg-corresponding-source.zip 提供，许可文本和二进制哈希也在 media 目录。当前运行组件不再来自 imageio/Gyan 预编译包。
 * libmpv 视频内核（独立、可替换 DLL）：Sonora 受控 LGPL-2.1-or-later 构建，关闭 mpv GPL 代码以及 FFmpeg GPL、nonfree、version3 代码。静态依赖为 FFmpeg 8.1.3、dav1d 1.5.4、libplacebo 7.360.1（LGPL-2.1-or-later）、libass 0.17.4（ISC）、FreeType 2.14.1（FreeType License）、HarfBuzz 12.0.0（MIT 类许可）、FriBidi 1.0.16（LGPL-2.1-or-later）和 libiconv 1.18（库部分 LGPL-2.1-or-later）；GCC 运行时适用运行时例外。完整源码原包、原许可、固定哈希、构建脚本与实际配置随 media/Video-corresponding-source.zip 提供。可更换 ABI 兼容的 media/libmpv-2.dll，允许为调试该库修改而进行必要的逆向工程；详见 media/VIDEO-SOURCE-AVAILABILITY.md。
 * QQKWK 本地解密后台（可选外置组件）：GPLv3，及其 Python/第三方依赖各自许可证。该组件不在核心仓库内，仅随含解密功能的发行版提供；代码和构建脚本随 qkkdecrypt-source.zip 提供，许可证见 qkkdecrypt/LICENSE-GPLv3.txt、qkkdecrypt/licenses 和 NOTICE.md。发行版未包含 qkkdecrypt 目录时，上述文件不存在，解密入口会自动降级提示。
+
+Wallpaper Engine 壁纸导入功能只读取用户本地壁纸目录中的 `project.json` 与入口文件，未复制或链接任何第三方项目源码。设计边界参考了 MIT 许可的 WallForge、paperforge、rpaper 与 MIT/Apache-2.0 双许可的 Diorama；GPL-3.0 的 linux-wallpaperengine、open-wallpaper-engine、pkg_parser 等实现被主动规避，未引入分发。详见 `docs/硬件加速与动态壁纸决策记录.md`。
 
 本清单仅列主要组件。精确版本、许可证表达式、仓库和已收集的许可文本见 licenses/DEPENDENCIES.json 及各组件目录；texts 为空的组件保留上游 Cargo.toml / README 声明，仍需补齐许可文本。清单包含构建和其他平台依赖，并不表示它们全部链接在 Windows 程序中。MPL、GPL 等组件的修改和再分发必须遵守各自条款。FFmpeg 通过独立进程进行本地文件兼容处理，没有与主程序链接。
 
