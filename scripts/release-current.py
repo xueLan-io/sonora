@@ -122,7 +122,9 @@ def stop(current):
     for item in current:
         if not windows(item["ProcessId"], close=True):
             raise RuntimeError("The current player has no visible window; use its normal exit before retrying")
-    deadline = time.monotonic() + 20
+    # 应用自身的退出上限更长：引擎关停最多等 15 秒，之后还有 10 秒的强制退出保底（shutdown.rs）。
+    # 这里必须等得比它久，否则正常退出还没走完就会被判成“退不出”。
+    deadline = time.monotonic() + 45
     ids = {p["ProcessId"] for p in current}
     while any(p["ProcessId"] in ids for p in processes()):
         if time.monotonic() > deadline:

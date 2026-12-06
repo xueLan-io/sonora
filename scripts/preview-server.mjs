@@ -19,9 +19,16 @@ const fixture = String.raw`
   if(query.has('unsupported'))tracks[0].supported=false;
   const stats={}, playlists=[{id:'p1',name:'夜间听歌',track_ids:['t0','t1','t2'],is_smart:false,created:1},{id:'p2',name:'工作时听',track_ids:['t3','t4'],is_smart:false,created:2}];
   playlists[0].track_ids=tracks.slice(0,playlistSize).map(t=>t.id);
-  let settings={background_image:null,window_opacity:1,fullscreen_mode:'large',reduce_motion:false,lyric_mode:'original',word_mode:'auto',desktop_lyrics:{enabled:false,locked:false,click_through:false,x:null,y:null},theme:'dark',accent:'#6d5df6',dynamic_color:true,music_folders:[],volume:.5,muted:false,mode:'sequential',eq:Array(10).fill(0),eq_enabled:true,crossfade_ms:0,gapless:true,speed:1,viz_enabled:true,output_device:null};
+  // EQ 曲线夹具：玩家曲线（含一条设备曲线）+ 内置目录；规则同后端 eq_profiles.rs
+  const fixtureEqProfiles=[
+    {id:'user:u:fixture-vocal',name:'夜间人声',scope:'universal',source:'user',gains:[-1,0,1,2,3,3,2,1,0,-1],match_names:[],note:''},
+    {id:'user:d:fixture-speaker',name:'书架音箱',scope:'device',source:'user',gains:[2,1,0,0,-1,0,1,2,2,1],device_kind:'speaker',match_names:['speaker','音箱'],note:''},
+    {id:'user:d:fixture-airpods',name:'AirPods Pro',scope:'device',source:'user',gains:[3,4,2,-1,0,1,2,3,2,1],device_kind:'earbuds',match_names:['airpods'],note:''}
+  ];
+  let settings={background_image:null,window_opacity:1,fullscreen_mode:'large',reduce_motion:false,lyric_mode:'original',word_mode:'auto',desktop_lyrics:{enabled:false,locked:false,click_through:false,x:null,y:null},theme:'dark',accent:'#6d5df6',dynamic_color:true,music_folders:[],volume:.5,muted:false,mode:'sequential',eq:[2,1,0,0,-1,0,1,2,2,1],eq_enabled:true,eq_profiles:fixtureEqProfiles,active_eq:'user:d:fixture-speaker',eq_auto_match:true,crossfade_ms:0,gapless:true,speed:1,viz_enabled:true,output_device:null};
   if(visual)Object.assign(settings,{onboarding_done:true,fullscreen_mode:query.get('scene')||'letter',theme:query.get('theme')||'dark',lyric_mode:query.has('bilingual')?'bilingual':'original',reduce_motion:query.has('reduce'),viz_enabled:!query.has('noViz'),background_image:query.get('theme')==='custom'?'amber-cover':null});
-  let state={track:null,playing:false,position_ms:0,duration_ms:0,queue:[],queue_keys:[],queue_index:0,output_device:'Fixture speaker',volume:.5,muted:false,mode:'sequential',speed:1},calls={}, queueSerial=0;
+  // ?eqDevice=<名字>：模拟指定的输出设备，用来预览“切到这台设备会自动套用哪条曲线”
+  let state={track:null,playing:false,position_ms:0,duration_ms:0,queue:[],queue_keys:[],queue_index:0,output_device:query.get('eqDevice')||'Fixture speaker',volume:.5,muted:false,mode:'sequential',speed:1},calls={}, queueSerial=0;
   const syncKeys=()=>{if(state.queue_keys.length!==state.queue.length)state.queue_keys=state.queue.map(()=>String(++queueSerial));};
   const clone=x=>x===undefined?null:structuredClone(x);
   const lyricCache={};
@@ -69,6 +76,17 @@ const fixture = String.raw`
       case 'set_lyrics_choice':return null;
       case 'take_open_files':return [];
       case 'video_thumbnail':return 'fixture-cover';
+      case 'set_video_thumbnail':return 'fixture-cover';
+      case 'reset_video_thumbnail':return null;
+      case 'video_history':return [
+        {id:'v1',position_ms:42000,duration_ms:210000,completed:false,last_played:Math.floor(Date.now()/1000)-120,audio_track:0,subtitle_track:0,external_subtitle:null},
+        {id:'v2',position_ms:180000,duration_ms:180000,completed:true,last_played:Math.floor(Date.now()/1000)-90000,audio_track:0,subtitle_track:0,external_subtitle:null},
+        {id:'v3',position_ms:9000,duration_ms:90000,completed:false,last_played:Math.floor(Date.now()/1000)-180000,audio_track:0,subtitle_track:0,external_subtitle:null},
+        {id:'v4',position_ms:0,duration_ms:120000,completed:false,last_played:Math.floor(Date.now()/1000)-400000,audio_track:0,subtitle_track:0,external_subtitle:null}
+      ];
+      case 'cover_data_url':return 'data:image/svg+xml;base64,'+btoa('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="#6a4b8a"/></svg>');
+      case 'save_export_file':case 'pick_cover_image':return null;
+      case 'set_playlist_track_cover':return {status:'saved',track:{id:args.trackId,title:tracks.find(t=>t.id===args.trackId)?.title||''},sidecar_saved:true,duplicate_track_id:null,duplicate_title:null};
       case 'prepare_video':return args.path;
       case 'bind_mv':videos.forEach(v=>v.track_ids=v.track_ids.filter(id=>id!==args.trackId));if(args.videoId)videos.find(v=>v.id===args.videoId).track_ids.push(args.trackId);return null;
       case 'forget_video':videos.splice(videos.findIndex(v=>v.id===args.id),1);return null;
@@ -218,7 +236,23 @@ const fixture = String.raw`
       case 'current_output_device':return 'Fixture speaker';
       case 'engine_info':return {version:'UI fixture',out_sample_rate:48000,supported_formats:['FLAC','MP3']};
       case 'eq_frequencies':return [31.25,62.5,125,250,500,1000,2000,4000,8000,16000];
-      case 'eq_presets':return [['平直',Array(10).fill(0)],['低音增强',[2,5.5,5,-2.5,-1,0,0,0,0,0]],['高音增强',[0,0,0,-.5,-.5,0,1,2,4.5,5]],['摇滚',[4,5,2,-3,-2,2.5,4,5,3,2]]];
+      case 'eq_catalog':return {universal:[{id:'builtin:u:flat',name:'平直',scope:'universal',source:'builtin',gains:Array(10).fill(0),match_names:[],note:''},{id:'builtin:u:pop',name:'流行',scope:'universal',source:'builtin',gains:[2,3,1,-2,-1,3,2,4,2,1],match_names:[],note:''},{id:'builtin:u:rock',name:'摇滚',scope:'universal',source:'builtin',gains:[4,5,2,-3,-2,2.5,4,5,3,2],match_names:[],note:''},{id:'builtin:u:jazz',name:'爵士',scope:'universal',source:'builtin',gains:[2,3,1,-1,0,2,1,-1,3,2],match_names:[],note:''},{id:'builtin:u:classical',name:'古典',scope:'universal',source:'builtin',gains:[3,2,0,-2,-1,0,1,2,4,3],match_names:[],note:''},{id:'builtin:u:vocal',name:'人声',scope:'universal',source:'builtin',gains:[-2,-1,0,2,4,4,3,1,0,-1],match_names:[],note:''},{id:'builtin:u:bass-boost',name:'低音增强',scope:'universal',source:'builtin',gains:[2,5.5,5,-2.5,-1,0,0,0,0,0],match_names:[],note:''},{id:'builtin:u:treble-boost',name:'高音增强',scope:'universal',source:'builtin',gains:[0,0,0,-.5,-.5,0,1,2,4.5,5],match_names:[],note:''},{id:'builtin:u:headphones',name:'耳机',scope:'universal',source:'builtin',gains:[3,2,0,-2,-1,1,2,3,2,1],match_names:[],note:''}],device:[
+        {id:'builtin:d:realme-buds-t310',name:'realme Buds T310',scope:'device',source:'builtin',gains:[-1,-3,-4,-2,.5,1.5,2,1.5,0,1.5],device_kind:'earbuds',match_names:['T310'],note:'按公开评价的低频偏多走向校正：收敛 60–250 Hz 的浑厚，补回人声与清晰度。没有实验室实测，请按听感微调。'},
+        {id:'builtin:d:sennheiser-hd-400u',name:'森海塞尔 HD 400U',scope:'device',source:'builtin',gains:[-.5,-2,-2.5,-1.5,0,.5,1,1.5,1.5,2.5],device_kind:'headphones',match_names:['HD 400U','HD400U','HD-400U'],note:'按公开评价的偏暖、中低频偏厚、高频偏保守走向校正：减轻厚度与拥挤，补足高频。没有实验室实测，请按听感微调。'},
+        {id:'builtin:d:earbuds',name:'入耳式耳机 · 起点',scope:'device',source:'builtin',gains:[-1,-2,-2.5,-1,.5,1,1.5,1.5,1,1.5],device_kind:'earbuds',match_names:[],note:'通用起点，仅供参考：按听感微调后另存为我的曲线。'},
+        {id:'builtin:d:headphones',name:'头戴式耳机 · 起点',scope:'device',source:'builtin',gains:[-.5,-1.5,-1.5,-.5,.5,1,1,1,1.5,2],device_kind:'headphones',match_names:[],note:'通用起点，仅供参考：按听感微调后另存为我的曲线。'},
+        {id:'builtin:d:speaker',name:'音箱 · 起点',scope:'device',source:'builtin',gains:[-1,-1.5,-2,-1,0,.5,1,1,.5,0],device_kind:'speaker',match_names:[],note:'通用起点，仅供参考：按听感微调后另存为我的曲线。'},
+        {id:'builtin:d:dac',name:'解码 / 耳放 · 起点',scope:'device',source:'builtin',gains:[0,0,0,0,.5,.5,1,1,.5,0],device_kind:'dac',match_names:[],note:'通用起点，仅供参考：按听感微调后另存为我的曲线。'}
+      ]};
+      case 'new_uuid':return crypto.randomUUID();
+      case 'export_eq_presets':return 'C:/Users/示例/sonora-eq-profiles.json';
+      // 一条新曲线 + 一条与本机同 ID 但内容不同的曲线，用来演练导入冲突对话框
+      case 'import_eq_presets':return {profiles:[
+        {id:'user:u:import-rock',name:'通勤摇滚',scope:'universal',source:'user',gains:[4,5,2,-3,-2,2.5,4,5,3,2],match_names:[],note:''},
+        {...fixtureEqProfiles[0],name:'夜间人声（朋友的版本）',gains:[0,1,2,3,4,3,2,1,0,0]}
+      ]};
+      // 模拟引擎在设备切换后自动套用：改设置并带 eq_auto_match 广播
+      case 'fixture_eq_auto_match':{const p=settings.eq_profiles.find(p=>p.id===args.id);settings={...settings,eq:p.gains,active_eq:p.id};emit('settings-updated',{patch:{eq:settings.eq,active_eq:settings.active_eq},settings,eq_auto_match:{device:args.device,profile:p.name,restored:false}});return null;}
       case 'set_eq':state.eq=args.gains;state.eq_enabled=args.enabled;return null;
       case 'is_silent_mode':return false;
       case 'preview_smart_rule':return ['t1','t2'];
