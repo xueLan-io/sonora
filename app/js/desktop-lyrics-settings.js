@@ -45,10 +45,18 @@ function paint() {
   setValue("style-width", c.layout === "vertical" ? c.vertical_width : c.width);
   $("style-width-value").textContent = Math.round(Number($("style-width").value));
   $("style-bilingual").checked = settings.lyric_mode === "bilingual";
+  // 没有译文时禁用“显示翻译”，避免点了没反应。
+  $("style-bilingual").disabled = !lyrics?.translations?.length;
+  $("style-bilingual").title = lyrics?.translations?.length ? "" : "当前歌词没有译文，可在主窗歌词设置中下载其他版本";
   setValue("style-color-mode", c.color_mode);
   setValue("style-angle", c.gradient_angle);
   c.sung_colors.forEach((color, i) => { setValue(`style-sung-${i}`, color); $("style-sung-" + i).disabled = c.color_mode === "solid" && i > 0; });
   setValue("style-unsung", c.unsung_color); setValue("style-translation", c.translation_color); setValue("style-outline", c.outline_color);
+  // 翻译跟随已唱渐变（默认开）：预览与歌词窗同步切换覆盖层，自定义纯色在此模式下置灰。
+  const translationFollow = c.translation_follow !== false;
+  document.body.classList.toggle("translation-follow", translationFollow);
+  $("style-translation-follow").checked = translationFollow;
+  $("style-translation").disabled = translationFollow;
   setValue("style-outline-width", c.outline_width); $("style-outline-value").textContent = c.outline_width;
   $("style-shadow").checked = c.shadow;
   $("style-locked").checked = c.locked;
@@ -75,6 +83,7 @@ $("style-font").onchange = () => patch({ [settings.desktop_lyrics.layout === "ve
 $("style-width").oninput = () => { $("style-width-value").textContent = $("style-width").value; };
 $("style-width").onchange = () => patch({ [settings.desktop_lyrics.layout === "vertical" ? "vertical_width" : "width"]: Number($("style-width").value) });
 for (const [id, key] of [["style-color-mode", "color_mode"], ["style-unsung", "unsung_color"], ["style-translation", "translation_color"], ["style-outline", "outline_color"]]) $(id).onchange = () => patch({ [key]: $(id).value });
+$("style-translation-follow").onchange = () => patch({ translation_follow: $("style-translation-follow").checked });
 for (let i = 0; i < 3; i++) $("style-sung-" + i).onchange = () => { const colors = [...settings.desktop_lyrics.sung_colors]; colors[i] = $("style-sung-" + i).value; patch({ sung_colors: colors }); };
 for (const id of ["style-unsung", "style-translation", "style-outline", "style-sung-0", "style-sung-1", "style-sung-2"]) $(id).addEventListener("input", () => {
   const preview = { ...settings.desktop_lyrics, sung_colors: [0, 1, 2].map(i => $("style-sung-" + i).value), unsung_color: $("style-unsung").value, translation_color: $("style-translation").value, outline_color: $("style-outline").value };

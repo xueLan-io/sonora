@@ -7,5 +7,7 @@ export const listeningModes = Object.freeze([
   ["halo", "光晕"],
   ["letter", "信笺"],
   ["river", "落川"],
+  ["mist", "雾屿"],
+  ["star", "星轨"],
   ["skin", "图片背景"],
 ]);

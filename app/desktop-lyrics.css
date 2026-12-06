@@ -20,9 +20,18 @@ button[aria-pressed="true"]{background:var(--dl-soft);color:var(--dl-accent)}
 #desktop-text,#desktop-translation-text{position:relative;display:inline-block;flex:0 0 auto;margin-inline:auto;white-space:pre;color:var(--dl-unsung,#fff);-webkit-text-stroke:var(--dl-outline-width,1px) var(--dl-outline,#14131b);paint-order:stroke fill;text-shadow:var(--dl-shadow,0 1px 2px #0009)}
 .desktop-word{position:relative;display:inline-block;white-space:pre;--word-progress:0%}
 .desktop-word::after{content:attr(data-text) / "";position:absolute;inset:0;color:transparent;-webkit-text-stroke:0;text-shadow:none;background-image:var(--dl-sung);background-size:var(--dl-text-width,100%) var(--dl-text-height,100%);background-position:calc(0px - var(--word-left,0px)) calc(0px - var(--word-top,0px));background-clip:text;-webkit-background-clip:text;clip-path:inset(0 calc(100% - var(--word-progress)) 0 0)}
-.line-mode #desktop-text{background:var(--dl-sung);background-clip:text;-webkit-background-clip:text;color:transparent}
+/* 渐变填充必须叠在描边之上：同一元素上的 background-clip:text 属于背景层，
+   按绘制顺序永远画在文字描边下面，1px 深色描边会把渐变盖成灰紫色（逐字模式
+   把渐变放在 ::after 覆盖层才没有此问题）。整行模式同样把渐变放进覆盖层，
+   底层只留描边和阴影。 */
+.line-mode #desktop-text{color:transparent}
+.line-mode #desktop-text::after{content:attr(data-text) / "";position:absolute;inset:0;color:transparent;-webkit-text-stroke:0;text-shadow:none;background:var(--dl-sung);-webkit-background-clip:text;background-clip:text}
 #desktop-translation{font-size:clamp(12px,calc(var(--dl-font,30px)*.55),24px);font-weight:500;line-height:1.4}
 #desktop-translation-text{color:var(--dl-translation,#e5e5ee);-webkit-text-stroke:calc(var(--dl-outline-width,1px)*.7) var(--dl-outline,#14131b)}
+/* 翻译行跟随已唱渐变：与主行同构——底层只留描边，覆盖层画同一渐变并整体淡化一档，
+   和主行同一色系但弱一档。关闭“跟随”后回落到 translation_color 纯色。 */
+body.translation-follow #desktop-translation-text{color:transparent}
+body.translation-follow #desktop-translation-text::after{content:attr(data-text) / "";position:absolute;inset:0;color:transparent;-webkit-text-stroke:0;text-shadow:none;background:var(--dl-sung);-webkit-background-clip:text;background-clip:text;opacity:var(--dl-translation-opacity,.82)}
 #desktop-translation:has(#desktop-translation-text:empty){display:none}
 #desktop-resize{position:absolute;right:0;bottom:0;width:12px;height:14px;padding:1px;cursor:ew-resize;opacity:.5}
 #desktop-resize .icon{width:10px;height:10px}

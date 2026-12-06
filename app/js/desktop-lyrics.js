@@ -61,6 +61,8 @@ function paintSettings() {
   document.body.dataset.layout = vertical ? "vertical" : "horizontal";
   document.body.classList.toggle("locked", !!config.locked);
   document.body.classList.toggle("reduce-motion", !!settings?.reduce_motion);
+  // 翻译行默认跟随已唱渐变（Same palette, faded）；关闭后使用自定义纯色。
+  document.body.classList.toggle("translation-follow", config.translation_follow !== false);
   const light = settings?.theme === "light" || (settings?.theme === "system" && matchMedia("(prefers-color-scheme: light)").matches);
   document.documentElement.dataset.theme = light ? "light" : "dark";
   const size = vertical ? config.vertical_font_size || 22 : config.font_size || 30;
@@ -72,7 +74,16 @@ function paintSettings() {
   $("desktop-lock").setAttribute("aria-pressed", String(!!config.locked));
   $("desktop-lock").setAttribute("aria-label", config.locked ? "解锁位置" : "锁定位置");
   $("desktop-lock").title = config.locked ? "解锁位置" : "锁定位置";
+  // 当前歌词没有译文时禁用双语开关，避免点了没反应。
+  const hasTranslation = !!lyrics?.translations?.length;
   $("desktop-bilingual").setAttribute("aria-pressed", String(settings?.lyric_mode === "bilingual"));
+  $("desktop-bilingual").disabled = !hasTranslation;
+  $("desktop-bilingual").title = hasTranslation
+    ? (settings?.lyric_mode === "bilingual" ? "隐藏译文" : "显示译文")
+    : "当前歌词没有译文，可在主窗歌词设置中下载其他版本";
+  $("desktop-bilingual").setAttribute("aria-label", hasTranslation
+    ? (settings?.lyric_mode === "bilingual" ? "隐藏译文" : "显示译文")
+    : "当前歌词没有译文");
   const recovery = settings?.global_shortcuts?.lyrics || "Ctrl+Alt+L";
   const through = !!config.click_through;
   $("desktop-through").setAttribute("aria-pressed", String(through));
@@ -150,14 +161,18 @@ function render() {
       if (timing.words.length) for (const word of timing.words) { const span = document.createElement("span"); span.className = "desktop-word"; span.textContent = word.text; span.dataset.text = word.text; words.push(span); original.append(span); }
       else original.append(line.text);
       $("desktop-text").replaceChildren(original);
+      // 整行模式的渐变由 ::after 覆盖层绘制，文字内容经 data-text 供 attr() 读取。
+      $("desktop-text").dataset.text = words.length ? "" : line.text;
       document.body.classList.toggle("line-mode", !words.length);
       $("desktop-translation-text").textContent = translation;
+      // 跟随渐变的覆盖层用 attr(data-text) 取内容，纯色回退仍读 textContent。
+      $("desktop-translation-text").dataset.text = translation;
       $("desktop-line").scrollLeft = $("desktop-line").scrollTop = 0;
       $("desktop-translation").scrollLeft = $("desktop-translation").scrollTop = 0;
       measureWords();
       arrive($("desktop-text"), { duration: 220, dy: 8 });
       }
-    } else { paintedLine = ""; document.body.classList.remove("line-mode"); $("desktop-translation-text").textContent = ""; $("desktop-text").textContent = index === -3 ? "纯文本歌词 · 返回主窗阅读整首" : state?.track ? (lyrics ? "♪" : state.track.title) : "暂无播放"; }
+    } else { paintedLine = ""; document.body.classList.remove("line-mode"); $("desktop-text").dataset.text = ""; $("desktop-translation-text").textContent = ""; $("desktop-translation-text").dataset.text = ""; $("desktop-text").textContent = index === -3 ? "纯文本歌词 · 返回主窗阅读整首" : state?.track ? (lyrics ? "♪" : state.track.title) : "暂无播放"; }
   }
   // 逐字进度 diff 写入：终态（0%/100%）只写一次，画面未变的帧零样式失效、零 present。
   lastChanging = false;
@@ -186,8 +201,10 @@ function render() {
 function animation() {
   cancelAnimationFrame(frame); frame = 0;
   clearTimeout(slowFrame); slowFrame = undefined;
-  // game-mode 契约：停自绘循环，仅保留 250ms 状态推送驱动的 render。
-  if (gameFullscreen || document.hidden || !state?.playing || settings?.word_mode === "line" || !wordGradient() || settings?.reduce_motion || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  // game-mode 契约：只关掉最贵的阴影与装饰动效，自绘仍走变化感知调度——
+  // 早前“进游戏就停循环、只靠 250ms 状态推送重绘”会让歌词掉到约 4fps，
+  // 与设置页“游戏全屏已默认流畅自绘”的说明相悖。
+  if (document.hidden || !state?.playing || settings?.word_mode === "line" || !wordGradient() || settings?.reduce_motion || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const tick = () => { render(); schedule(); };
   const schedule = () => {
     // 降低刷新率：约 8fps 定时重绘，明确的极限省电选项。

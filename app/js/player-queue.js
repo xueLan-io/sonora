@@ -21,6 +21,9 @@ const button = (text, onclick) => el("button", { class: "btn", onclick }, text);
 export function initQueue(isFull) {
   syncQueueHost();
   ["#btn-queue", "#npf-queue"].forEach(id => $(id).addEventListener("click", toggleQueue));
+  // 队列增删（右键“下一首播放/加入队列末尾”、菜单操作）后主动拉一次快照：
+  // 播放状态事件在暂停/静默期不一定立刻到达，靠它刷新会“有时等切歌才冒出”。
+  document.addEventListener("queue-changed", () => { refreshQueue(); });
   $("#btn-queue-close").onclick = () => { closeQueue(); $(isFull() ? "#npf-queue" : "#btn-queue").focus(); };
   $("#queue-more").onclick = event => openQueueMenu(event.currentTarget);
   info = el("p", { class: "queue-info" });
@@ -75,18 +78,23 @@ function move(direction) {
   const before = direction === "next" ? keys.slice(state.queue_index + 1).find(key => !selected.has(key)) : direction === "up" ? keys[Math.max(state.queue_index + 1, first - 1)] : keys[last + 2];
   return act("move", [...selected], before || null);
 }
-function locate() {
+function locate(instant = false) {
   if (!state?.queue.length) return;
   const wrap = $("#queue-body");
+  // 打开面板/回到当前歌曲一律瞬时落位：不再从队列第一首平滑滑到当前曲（长列表很晕）。
+  const smooth = !instant && motionAllowed();
   wrap.scrollTo({
     top: Math.max(0, state.queue_index * ROW_HEIGHT - wrap.clientHeight / 2 + ROW_HEIGHT / 2),
-    behavior: motionAllowed() ? "smooth" : "auto",
+    behavior: smooth ? "smooth" : "auto",
   });
-  // 不能在这里补一次 renderQueueRows()：它会用发起滚动前的 scrollTop 把 wrap.scrollTop 赋回旧值，
+  // 平滑滚动时不能补 renderQueueRows()：它会用发起滚动前的 scrollTop 把 wrap.scrollTop 赋回旧值，
   // 中止刚发起的平滑滚动（长队列里定位点在几千像素外，表现就是"打开不定位"）。
   // 滚动监听器会随平滑滚动逐帧重渲染虚拟窗口。
+  // 瞬时定位相反：scrollTop 已同步落位，必须立刻按新位置渲染，
+  // 否则目标行还没进 DOM，flashOnArrive 的两帧兜底也可能落空（"点一次没反应"）。
   const id = state.queue[state.queue_index]?.id;
-  if (id) flashOnArrive(wrap, `.queue-item[data-id="${CSS.escape(id)}"]`, { smooth: true });
+  if (!smooth) renderQueueRows();
+  if (id) flashOnArrive(wrap, `.queue-item[data-id="${CSS.escape(id)}"]`, { smooth });
 }
 let queueAnimation = null;
 function setOpen(open) {
@@ -131,7 +139,12 @@ export function toggleQueue() {
   const panel = $("#queue-panel");
   const open = panel.hidden || !!panel.dataset.closing;
   setOpen(open); queueKey = ""; locateOnOpen = open;
-  if (open && (store.audioPlayer || store.player)) updateQueue(store.audioPlayer || store.player);
+  if (open) refreshQueue();
+}
+// 以引擎快照为准刷新队列面板；缓存 store 里的状态可能落后于刚发生的队列变更。
+export function refreshQueue() {
+  if ($("#queue-panel").hidden) return Promise.resolve();
+  return call(api.getPlayerState).then(next => { if (next) updateQueue(next); }).catch(() => {});
 }
 export function closeQueue() { closeFloating(false); setOpen(false); }
 export function updateQueue(next) {
@@ -150,7 +163,7 @@ export function updateQueue(next) {
     lastPlaying = !!state.playing;
     syncEqBadges($("#queue-body"), lastPlaying);
   }
-  if (locateOnOpen) { locateOnOpen = false; locate(); }
+  if (locateOnOpen) { locateOnOpen = false; locate(true); }
 }
 function startDrag(event, key) {
   if (event.button !== 0) return; event.preventDefault();
@@ -227,7 +240,7 @@ function createRow(id, index, key) {
     el("button", { class: "queue-track-button", dataset: { control: "jump" }, onclick: event => { if (event.target.closest("[data-artist]")) return; act("jump", [key]); }, disabled: !key, "aria-label": `播放 ${track?.title || "失效条目"}` },
       el("span", { class: "qi-index" }, current ? eqBadge({ playing: state.playing }) : String(index + 1)), cover,
       el("span", { class: "qi-details" }, el("span", { class: "qi-title", title: track?.title }, track?.title || "曲目已从音乐库移除"),
-        el("span", { class: "qi-artist" }, ...artistCreditNodes(track?.artist || "未知歌手", { tag: "span", className: "qi-artist-link entity-link" })))), controls);
+        el("span", { class: "qi-artist", title: track?.artist }, ...artistCreditNodes(track?.artist || "未知歌手", { tag: "span", className: "qi-artist-link entity-link" })))), controls);
   paintFavorite(row, id); return row;
 }
 function renderQueueRows() {

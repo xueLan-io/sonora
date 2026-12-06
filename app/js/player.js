@@ -6,6 +6,7 @@ import { importTrackLyrics, fileActions, openRatingDialog } from "./song-actions
 import { artistCreditNodes } from "./artist-credits.js";
 import { openArtist, openAlbum } from "./views/collections.js";
 import { icon, setIcon } from "./icons.js";
+import { audioQualityTier, qualityBadge } from "./quality-badge.js";
 import { LyricFollow } from "./lyric-follow.js";
 import { api, call, convertFileSrc } from "./api.js";
 import { $, $$, el, toast, fmtTime, hideContextMenu, showContextMenu, openModal, closeModal } from "./ui.js";
@@ -17,7 +18,7 @@ import { lyricDisplay } from "./lyric-data.js";
 import { openLyricsDownload } from "./lyrics-download.js";
 import { openCoverEditor } from "./covers.js";
 import { openRelocation } from "./relocation.js";
-import { windowAction } from "./window-chrome.js";
+import { windowAction, nativeWindow } from "./window-chrome.js";
 import { navigate } from "./main.js";
 import { lyricPosition, lyricSeek, lineTiming, wordProgress } from "./lyric-timing.js";
 import { videoPlayerState, videoAction } from "./video-playback.js";
@@ -26,11 +27,56 @@ import { riverSlot, riverStride, riverFit, riverGroupsWeighted, riverSegments, R
 import { showFloating, closeFloating, actionList } from "./floating-panel.js";
 import { openTools, openSound, openBackground } from "./playback-experience.js";
 import { createPlaybackClock } from "./playback-clock.js";
+import { createLyricScroller } from "./lyric-scroll.js";
 
 let lyricMode = "original";
 let timingMode = "auto";
 try { if (localStorage.getItem("sonora.wordMode") === "line") timingMode = "line"; } catch {}
 try { const saved = localStorage.getItem("sonora.lyricMode"); if (["original","bilingual"].includes(saved)) lyricMode = saved; else if (saved === "translation") lyricMode = "bilingual"; } catch {}
+
+// ---- 覆盖全屏（真·系统全屏，非窗口最大化）：纯净播放，仅保留 退出全屏/上一首/播放暂停/下一首 ----
+let coverIdleTimer = 0;
+const coverOn = () => document.body.classList.contains("cover-fullscreen");
+function paintCoverButton() {
+  const button = $("#npf-cover-fullscreen");
+  if (!button) return;
+  const label = coverOn() ? "退出全屏" : "覆盖全屏";
+  setIcon(button, coverOn() ? "minimize" : "maximize");
+  button.title = label;
+  button.setAttribute("aria-label", label);
+}
+// 鼠标/按键静止 3 秒后淡出控件并隐藏光标，移动鼠标或按键立即恢复
+function coverWake() {
+  if (!coverOn()) return;
+  $("#np-full").classList.remove("npf-idle");
+  clearTimeout(coverIdleTimer);
+  coverIdleTimer = setTimeout(() => $("#np-full").classList.add("npf-idle"), 3000);
+}
+function coverCleanup() {
+  clearTimeout(coverIdleTimer);
+  document.body.classList.remove("cover-fullscreen");
+  $("#np-full").classList.remove("npf-idle");
+}
+async function setCoverFullscreen(on) {
+  try {
+    if (on) await document.documentElement.requestFullscreen();
+    else if (document.fullscreenElement) await document.exitFullscreen();
+  } catch {
+    // 元素全屏被拒（WebView/预览环境权限）时退回原生窗口全屏
+    const win = nativeWindow();
+    if (!win) return;
+    await win.setFullscreen(on).catch(() => {});
+  }
+  if (on) { closeQueue(); coverWake(); } else coverCleanup();
+  paintCoverButton();
+}
+// Esc 等途径退出元素全屏后统一在这里收尾（图标/类名回退）
+document.addEventListener("fullscreenchange", () => {
+  const on = !!document.fullscreenElement;
+  document.body.classList.toggle("cover-fullscreen", on);
+  if (on) coverWake(); else coverCleanup();
+  paintCoverButton();
+});
 
 const MODES = [
   ["sequential", "arrow-right", "顺序播放"],
@@ -54,15 +100,6 @@ const seekHoverHiders = new Set();
 const wordRows = new Map();
 let lyricTimings = [], wordFrame = 0, clockPosition = 0;
 let followBlockedUntil = 0;
-// 程序化滚动期间抑制 scroll 事件触发的 browse()：切歌归零与平滑回跟产生的
-// 滚动事件不应被误判成用户浏览，否则回跟被压制、按钮残留显示。
-function markProgrammaticScroll(id) {
-  const f = follows.get(id);
-  if (!f) return;
-  f.programmatic = true;
-  clearTimeout(f.programmaticTimer);
-  f.programmaticTimer = setTimeout(() => { f.programmatic = false; }, 2500);
-}
 const presentationClock = createPlaybackClock();
 let listeningAnimations = [], fullExit = null;
 function lyricClockPosition() {
@@ -88,7 +125,8 @@ export const playerView = {
       if (store.settings.fullscreen_mode === "river") syncRiverLayout(activeLyric());
       else clearRiverInlineStyles(); // 行高钉住与字号反解只属于落川
       visualizers.forEach(v => v.resize());
-      requestAnimationFrame(() => scrollLyric("#lyric-drum", activeLyric()));
+      // 换背景模式是整页重排：直接落到当前句，不做滑动。
+      scrollLyric("#lyric-drum", activeLyric(), { instant: true });
       document.dispatchEvent(new CustomEvent("player-render"));
     });
     // 落川列距随窗口尺寸（vw 字号）变化，resize 后重量测；鼓自身高度变化
@@ -154,6 +192,9 @@ export const playerView = {
     });
     $("#np-open").addEventListener("click", () => store.videoPlayback ? navigate("video") : toggleFull(true));
     ["#btn-npf-close", "#btn-npf-close-bottom"].forEach(id => $(id).addEventListener("click", () => toggleFull(false)));
+    $("#npf-cover-fullscreen").addEventListener("click", () => setCoverFullscreen(!coverOn()));
+    ["pointermove", "pointerdown", "keydown"].forEach(type =>
+      $("#np-full").addEventListener(type, coverWake, { passive: true }));
     ["#np-favorite", "#npf-favorite"].forEach((id) =>
       $(id).addEventListener("click", event => {
         if (store.player?.track) toggleFavorite(store.player.track.id, event.currentTarget);
@@ -169,7 +210,8 @@ export const playerView = {
     initQueue(()=>full);
     document.addEventListener("queue-layout-changed", () => requestAnimationFrame(() => {
       visualizers.forEach(v => v.resize());
-      if (full && !follows.get("#lyric-drum")?.controller.manual) scrollLyric("#lyric-drum", activeLyric());
+      // 封面收起/展开后歌词区高度变了，等一帧量到新高度再对齐当前句。
+      if (full && !follows.get("#lyric-drum")?.controller.manual) scrollLyric("#lyric-drum", activeLyric(), { instant: true });
     }));
     bindSeek("#seek-bar", "#seek-fill", "#seek-thumb");
     bindSeek("#npf-seek-bar", "#npf-seek-fill", "#npf-seek-thumb");
@@ -202,13 +244,20 @@ export const playerView = {
       lyricTrack = null; lyricVersion++; ensureLyrics();
     });
     document.addEventListener("keydown", keyboard);
-    document.addEventListener("visibilitychange", syncWordAnimation);
+    document.addEventListener("visibilitychange", () => {
+      syncWordAnimation();
+      if (document.hidden) return;
+      // 后台期间可能已切歌/推进到新的一句、动画被挂起：回到前台立即落位，
+      // 不再等下一句或几秒后的自动读秒。
+      const state = follows.get("#lyric-drum");
+      if (full && state && !state.controller.manual) scrollLyric("#lyric-drum", activeLyric(), { instant: true });
+    });
     let layoutFrame = 0;
     window.addEventListener("resize", () => {
       cancelAnimationFrame(layoutFrame);
       layoutFrame = requestAnimationFrame(() => {
         const follow = follows.get("#lyric-drum");
-        if (full && !follow?.controller.manual) scrollLyric("#lyric-drum", activeLyric());
+        if (full && !follow?.controller.manual) scrollLyric("#lyric-drum", activeLyric(), { instant: true });
       });
     });
     matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
@@ -242,13 +291,11 @@ export const playerView = {
       lyricTrack = null;
       lastLyric = -2;
       follows.forEach((f) => {
-        clearTimeout(f.programmaticTimer);
+        f.scroller.cancel();
         f.controller.reset();
       });
-      ["#lyric-drum", "#lyrics-body"].forEach(id => {
-        markProgrammaticScroll(id);
-        $(id).scrollTop = 0;
-      });
+      // 新歌从头来：直接归零，不等歌词读回来再滑。
+      ["#lyric-drum", "#lyrics-body"].forEach(id => { $(id).scrollTop = 0; });
       followBlockedUntil = 0;
       renderLyrics();
       $("#npf-return-current").hidden = true;
@@ -372,11 +419,20 @@ function updateTrack(track) {
     };
     swapCover(img, coverUrl);
   });
+  const tier = audioQualityTier(track);
+  const npQuality = $("#np-quality");
+  if (npQuality.dataset.tier !== (tier || "")) {
+    npQuality.dataset.tier = tier || "";
+    const miniBadge = qualityBadge(track, 20);
+    npQuality.replaceChildren(...(miniBadge ? [miniBadge] : []));
+  }
   const tags = $("#npf-tags");
-  const tagKey = JSON.stringify([track?.format, track?.sample_rate, track?.bit_depth]);
+  const tagKey = JSON.stringify([tier, track?.format, track?.sample_rate, track?.bit_depth]);
   if (tags.dataset.tagKey !== tagKey) {
     tags.dataset.tagKey = tagKey;
+    const badge = qualityBadge(track, 20);
     tags.replaceChildren(
+      ...(badge ? [badge] : []),
       ...[
         track?.format,
         track?.sample_rate
@@ -442,6 +498,7 @@ function toggleFull(force) {
     $("#btn-lyrics").setAttribute("aria-expanded", "false");
     // 重新打开全屏页视为全新视图：清除上一次的手动浏览状态，立即回跟当前句，
     // 避免“打开不自动同步 / 干等数秒才拉回”的残留体验。
+    follows.get("#lyric-drum")?.scroller.cancel();
     follows.get("#lyric-drum")?.controller.follow();
     requestAnimationFrame(() => visualizers.forEach((v) => v.resize()));
     updateTrack(store.player?.track);
@@ -458,10 +515,12 @@ function toggleFull(force) {
     else if (!flight) listeningAnimations.push(arrive(root, { duration: 240 }));
     [".npf-top", ".npf-panes", ".npf-bottom"].forEach((selector, i) =>
       listeningAnimations.push(arrive($(selector, root), { duration: 280, dy: 10, delay: 60 + i * 70 })));
-    requestAnimationFrame(() => scrollLyric("#lyric-drum", activeLyric()));
+    paintCoverButton();
     $("#btn-npf-close").focus();
   } else {
     $("#npf-background-panel").hidePopover();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    coverCleanup();
     $("#app").inert = false;
     // 封面飞回播放条，页面同时淡出后隐藏
     flyCover($("#npf-lyrics-cover"), $("#np-cover"), { duration: 380, reverse: true });
@@ -489,6 +548,7 @@ function keyboard(e) {
     !$("#context-menu").hidden
   )
     return;
+  if (e.key === "Escape" && document.fullscreenElement) return; // 浏览器先退出覆盖全屏，fullscreenchange 统一收尾
   if (e.key === "Escape") {
     if (!$("#queue-panel").hidden) {
       e.preventDefault();
@@ -590,8 +650,20 @@ function bindSeek(barId, fillId, thumbId) {
   // F10 悬停时间预览：只在悬停时展示气泡与位置标记，不改动播放进度；
   // 拖动、移出或换曲即清除。与拖动共用 pointermove，互不覆盖。
   const tip = el("span", { class: "seek-hover-tip", "aria-hidden": "true" });
+  const tipTime = el("span", { class: "seek-hover-time" });
+  const tipLyric = el("span", { class: "seek-hover-lyric" });
+  tip.append(tipTime, tipLyric);
   const marker = el("span", { class: "seek-hover-marker", "aria-hidden": "true" });
   bar.append(marker, tip);
+  // 悬停歌词只取原文：即便当前是双语模式，预览也不要把翻译混进小气泡。
+  const lyricAt = ms => {
+    const data = lyrics, lines = data?.lines;
+    if (!lines?.length) return "";
+    const pos = lyricPosition(data, ms);
+    let i = 0;
+    while (i + 1 < lines.length && lines[i + 1].time_ms <= pos) i++;
+    return (lines[i]?.text || "").trim();
+  };
   const hoverHide = () => {
     tip.classList.remove("show");
     marker.classList.remove("show");
@@ -603,7 +675,9 @@ function bindSeek(barId, fillId, thumbId) {
     const pct = Math.max(0, Math.min(1, (x - r.left) / r.width));
     marker.style.left = `${pct * 100}%`;
     tip.style.left = `${Math.max(4, Math.min(96, pct * 100))}%`;
-    tip.textContent = fmtTime(Math.round(pct * duration));
+    const target = Math.round(pct * duration);
+    tipTime.textContent = fmtTime(target);
+    tipLyric.textContent = lyricAt(target);
     tip.classList.add("show");
     marker.classList.add("show");
   };
@@ -688,20 +762,39 @@ async function performSeek(position) {
     paintSeekPreview(clockPosition); updateLyrics(clockPosition); syncWordAnimation();
   } }
 }
+// 一行的进度（0–100%）：行内时间轴与悬停提示共用。
+function lineProgress(index, position) {
+  const from = lyrics.lines[index].time_ms,
+    to = lyrics.lines[index + 1]?.time_ms ?? store.player?.duration_ms ?? from + 1;
+  return Math.max(0, Math.min(100, ((lyricPosition(lyrics, position) - from) / Math.max(1, to - from)) * 100));
+}
+// 歌词容器的回跟：用户意图只认真实的输入事件（滚轮、触摸、方向键、中键拖拽、
+// 键盘焦点移动）。scroll 事件本身不再用来猜“是不是用户在划”——自己发出的滚动、
+// 后台补发的迟到事件、浏览器的滚动锚定都会触发它，靠它记账必然对不上账。
 function bindLyrics(bodyId, returnId) {
   const body = $(bodyId),
     back = $(returnId),
     controller = new LyricFollow();
-  const state = { controller, hintTimer: null, scrollingUntil: 0, programmatic: false, programmaticTimer: 0 };
+  const scroller = createLyricScroller({
+    wrap: body,
+    ratio: bodyId === "#lyric-drum" ? .41 : .5,
+    rowAt: (index) => (bodyId === "#lyric-drum" ? $("#lyric-drum-inner") : body).children[index],
+    // 隐藏中、歌曲开头、降低动效：不做滑动，直接落位。
+    instant: () => document.hidden || clockPosition < 500 || !motionAllowed(),
+  });
+  const state = { controller, scroller, hintTimer: null, painted: -2 };
   follows.set(bodyId, state);
   const browse = () => {
-    clearTimeout(state.programmaticTimer);
+    scroller.cancel();
     controller.browse(performance.now());
     back.hidden = !lyrics?.is_synced;
   };
   const hint = (e) => {
     const row = e.target.closest(".lyric-line");
     if (!row || !lyrics?.is_synced) return;
+    // 进度条只随当前行更新；悬停到别的行时现算，时间轴照常显示。
+    if (row.dataset.index && Number(row.dataset.index) !== lastLyric)
+      row.style.setProperty("--line-progress", `${lineProgress(Number(row.dataset.index), lyricClockPosition())}%`);
     body.querySelectorAll(".hint").forEach((n) => n.classList.remove("hint"));
     row.classList.add("hint");
     body.classList.add("hints-visible");
@@ -717,25 +810,13 @@ function bindLyrics(bodyId, returnId) {
   );
   body.addEventListener("wheel", browse, { passive: true });
   body.addEventListener("touchstart", browse, { passive: true });
-  body.addEventListener(
-    "scroll",
-    () => {
-      if (state.programmatic) return;
-      if (controller.manual) controller.lastInteraction = performance.now();
-      else if (performance.now() > state.scrollingUntil) browse();
-    },
-    { passive: true },
-  );
-  // scrollend（WebView2/Chromium 支持）标记程序化平滑滚动结束；超时兜底覆盖
-  // 不触发 scrollend 的中断场景，真实用户交互在 browse 里立即解除抑制。
-  body.addEventListener(
-    "scrollend",
-    () => {
-      state.programmatic = false;
-      clearTimeout(state.programmaticTimer);
-    },
-    { passive: true },
-  );
+  // 中键拖拽平移由 middle-scroll.js 直接改 scrollTop，不经过滚轮事件。
+  body.addEventListener("pointermove", (e) => { if (e.buttons & 4) browse(); });
+  // 手动浏览期间，滚动事件只用来续期“还在划”：触摸惯性和原生平滑滚动会持续出事件。
+  // 自己驱动的滑动不算——那不会出现在手动浏览期间。
+  body.addEventListener("scroll", () => {
+    if (controller.manual && !scroller.gliding) controller.lastInteraction = performance.now();
+  }, { passive: true });
   body.addEventListener("pointerdown", (e) => {
     if (e.offsetX >= body.clientWidth - 16) browse();
   });
@@ -748,10 +829,17 @@ function bindLyrics(bodyId, returnId) {
     )
       browse();
   });
+  // Tab 在歌词行之间移动焦点时，浏览器会把焦点行滚进来：这也是在浏览。
+  body.addEventListener("focusin", (e) => {
+    if (e.target.matches?.(":focus-visible")) browse();
+  });
   back.addEventListener("click", () => {
     controller.follow();
     back.hidden = true;
-    scrollLyric(bodyId, lastLyric);
+    // 用当前时钟重算目标句：后台切歌后 lastLyric 可能还没跟上，
+    // 按旧索引滚动等于“点了没反应”。
+    const index = activeLyric();
+    if (scrollLyric(bodyId, index >= 0 ? index : lastLyric)) controller.lastFollowed = index;
   });
 }
 async function seekLyric(index) {
@@ -794,9 +882,6 @@ async function ensureLyrics() {
     lastLyric = -2;
     renderLyrics();
     updateLyrics();
-    requestAnimationFrame(() => {
-      if (!follows.get("#lyric-drum")?.controller.manual) scrollLyric("#lyric-drum", activeLyric());
-    });
   } catch (e) {
     if (version !== lyricVersion) return;
     lyricTrack = null;
@@ -810,9 +895,6 @@ function setLyricMode(mode) {
   renderLyrics();
   updateLyrics();
   syncWordAnimation();
-  follows.forEach((state, id) => {
-    if (!state.controller.manual) scrollLyric(id, lastLyric);
-  });
 }
 function renderLyrics(message) {
   const rows = lyrics?.lines || [];
@@ -918,6 +1000,16 @@ function renderLyrics(message) {
     // 切歌 / 切换显示模式时首屏行交错入场，长列表不做全量动画
     stagger([...body.children], { duration: 300, dy: 10, step: 16, cap: 10 });
   });
+  // 歌词重建（切歌、换显示方式、校准延迟）后仍在跟随时，直接落到当前句：不闪一下
+  // 开头，也不依赖出帧。手动浏览中则保持原位。
+  if (lyrics?.is_synced) {
+    const current = activeLyric();
+    follows.forEach((state, id) => {
+      state.painted = -2; // 行是新的，类名与进度要重新落。
+      if (state.controller.manual) return;
+      if (scrollLyric(id, current, { instant: true })) state.controller.lastFollowed = current;
+    });
+  } else follows.forEach((state) => { state.painted = -2; });
   if (store.settings.fullscreen_mode === "river") {
     riverCenter = -1; // 新歌新句：即使行序相同也重新瀑落。
     syncRiverLayout(activeLyric());
@@ -1067,82 +1159,61 @@ function syncRiverLayout(active, rows = [...$("#lyric-drum-inner").children]) {
     }
   }
 }
-function scrollLyric(bodyId, index) {
+// 回到某一行。instant 直接落位；否则自驱动滑动——帧被挂起或到点都会兜底落位
+// （见 lyric-scroll.js）。信笺只显一句、落川主列恒居中，两者都不需要滚动。
+function scrollLyric(bodyId, index, { instant = false } = {}) {
   const mode = store.settings.fullscreen_mode;
-  // 信笺只显一句；落川主列恒居中（川字三列锚定布局，槽位由 syncRiverLayout
-  // 分配）——两者都不需要滚动跟随。
-  if (bodyId === "#lyric-drum" && lyrics?.is_synced && (mode === "letter" || mode === "river")) return;
-  const wrap = $(bodyId),
-    inner = bodyId === "#lyric-drum" ? $("#lyric-drum-inner") : wrap;
-  const row = inner.children[index];
-  if (!row) return;
-  const y =
-    row.getBoundingClientRect().top -
-    wrap.getBoundingClientRect().top +
-    wrap.scrollTop -
-    (wrap.clientHeight * (bodyId === "#lyric-drum" ? .41 : .5) - row.clientHeight / 2);
-  const f = follows.get(bodyId);
-  if (f) {
-    f.scrollingUntil = performance.now() + 1100;
-    markProgrammaticScroll(bodyId);
-  }
-  wrap.scrollTo({
-    top: Math.max(0, y),
-    behavior: clockPosition < 500 || store.settings?.reduce_motion || matchMedia("(prefers-reduced-motion: reduce)").matches
-      ? "auto"
-      : "smooth",
-  });
+  if (bodyId === "#lyric-drum" && lyrics?.is_synced && (mode === "letter" || mode === "river")) return true;
+  return follows.get(bodyId)?.scroller.moveTo(index, { instant }) ?? false;
 }
 function updateLyrics(position = lyricClockPosition()) {
   const active = activeLyric(position);
   lastLyric = active;
   $("#npf-spectrum").hidden = !store.settings?.viz_enabled;
+  const synced = Boolean(lyrics?.is_synced),
+    playing = Boolean(store.player?.playing),
+    now = performance.now(),
+    mode = store.settings.fullscreen_mode;
   [
     ["#lyrics-body", "#lyrics-body", "#lyrics-return-current"],
     ["#lyric-drum-inner", "#lyric-drum", "#npf-return-current"],
   ].forEach(([inner, wrap, back]) => {
-    [...$(inner).children].forEach((row, i) => {
+    const state = follows.get(wrap);
+    const rows = $(inner).children;
+    // 只写会变化的四行（当前、下一句、上一个当前及其下一句）。每次状态推送都
+    // 全量改类名和自定义属性，会让整列歌词跟着重新计算样式。
+    const touched = state
+      ? [active, active + 1, state.painted, state.painted + 1]
+      : Array.from({ length: rows.length }, (_, i) => i);
+    for (const i of touched) {
+      const row = rows[i];
+      if (!row) continue;
       row.classList.toggle("active", i === active);
       row.classList.toggle("upcoming", i === active + 1);
-      if (lyrics?.is_synced) {
-        row
-          .querySelector(".lyric-text")
-          ?.setAttribute("aria-current", i === active ? "true" : "false");
-        const from = lyrics.lines[i].time_ms,
-          to =
-            lyrics.lines[i + 1]?.time_ms ??
-            store.player?.duration_ms ??
-            from + 1;
-        const progress = Math.max(
-          0,
-          Math.min(
-            100,
-            ((lyricPosition(lyrics, position) - from) /
-              Math.max(1, to - from)) *
-              100,
-          ),
-        );
-        row.style.setProperty("--line-progress", `${progress}%`);
-      }
-    });
-    const state = follows.get(wrap);
+      if (!synced || !lyrics.lines[i]) continue;
+      row
+        .querySelector(".lyric-text")
+        ?.setAttribute("aria-current", i === active ? "true" : "false");
+      const progress = i === active ? lineProgress(i, position) : 0;
+      row.style.setProperty("--line-progress", `${progress}%`);
+    }
+    if (state) state.painted = active;
     if (
       !state ||
-      (wrap === "#lyric-drum" && store.settings.fullscreen_mode === "letter" && lyrics?.is_synced) ||
-      (wrap === "#lyric-drum" && store.settings.fullscreen_mode === "river" && lyrics?.is_synced) ||
+      (wrap === "#lyric-drum" && synced && (mode === "letter" || mode === "river")) ||
       !$(wrap).getClientRects().length ||
-      performance.now() < followBlockedUntil
+      now < followBlockedUntil
     )
       return;
-    if (
-      state.controller.shouldFollow(
-        Boolean(store.player?.playing),
-        active,
-        performance.now(),
-      )
-    )
-      scrollLyric(wrap, active);
-    $(back).hidden = !state.controller.manual || !lyrics?.is_synced;
+    if (state.controller.shouldFollow(playing, active, now)) {
+      // 行还没渲染/容器不可见时滚动会落空；把已跟进标记撤回，下一次推送还能重试。
+      if (!scrollLyric(wrap, active)) state.controller.lastFollowed = -2;
+    } else if (!state.controller.manual) {
+      // 自愈：没在手动浏览，位置却不在当前句——后台期间动画被挂起、布局变了、
+      // 错过的事件，都在这里直接摆正，不用等下一句才被拉回去。
+      state.scroller.reconcile(active);
+    }
+    $(back).hidden = !state.controller.manual || !synced;
   });
   paintWords(position);
 }

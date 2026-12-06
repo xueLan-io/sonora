@@ -1,7 +1,7 @@
 // Shared by the actual lyrics window and its separate style editor.
 export const lyricStyleDefaults = {
   color_mode: "gradient", sung_colors: ["#69E4FF", "#BBA6FF", "#FFB4D5"], gradient_angle: 90,
-  unsung_color: "#FFFFFF", translation_color: "#E5E5EE", outline_color: "#14131B", outline_width: 1, shadow: true,
+  unsung_color: "#FFFFFF", translation_color: "#E5E5EE", translation_follow: true, outline_color: "#14131B", outline_width: 1, shadow: true,
 };
 export const lyricPalettes = [
   { name: "晴空粉紫", colors: ["#69E4FF", "#BBA6FF", "#FFB4D5"] },

@@ -4,7 +4,7 @@
 <body>
   <header class="style-heading"><strong>歌词样式</strong><button id="style-close" data-icon="x" title="关闭样式设置" aria-label="关闭样式设置"></button></header>
   <main class="style-content">
-    <section class="style-preview" aria-label="歌词效果预览"><div id="style-preview-line"><span class="preview-sung">已唱歌词</span><span class="preview-unsung"> · 未唱歌词</span></div><div id="style-preview-translation">翻译预览</div></section>
+    <section class="style-preview" aria-label="歌词效果预览"><div id="style-preview-line"><span class="preview-sung" data-text="已唱歌词">已唱歌词</span><span class="preview-unsung"> · 未唱歌词</span></div><div id="style-preview-translation" data-text="翻译预览">翻译预览</div></section>
     <label class="style-row">方向<select id="style-layout"><option value="horizontal">横向长条</option><option value="vertical">竖向</option></select></label>
     <label class="style-row">字号<input id="style-font" type="range" min="18" max="48" value="30"><output id="style-font-value">30</output></label>
     <label class="style-row">宽度<input id="style-width" type="range" min="320" max="1600" step="10" value="760"><output id="style-width-value">760</output></label>
@@ -15,6 +15,7 @@
       <div class="style-colors"><label>起始<input type="color" id="style-sung-0" aria-label="已唱起始色"></label><label>中间<input type="color" id="style-sung-1" aria-label="已唱中间色"></label><label>末尾<input type="color" id="style-sung-2" aria-label="已唱末尾色"></label></div>
       <label class="style-row">渐变方向<select id="style-angle"><option value="90">从左到右</option><option value="180">从上到下</option><option value="135">斜向混合</option><option value="270">从右到左</option><option value="0">从下到上</option></select></label>
       <div class="style-colors"><label>未唱文字<input type="color" id="style-unsung" aria-label="未唱文字颜色"></label><label>翻译<input type="color" id="style-translation" aria-label="翻译颜色"></label><label>描边<input type="color" id="style-outline" aria-label="描边颜色"></label></div>
+      <label class="style-row">翻译跟随已唱渐变<input id="style-translation-follow" type="checkbox" checked></label>
       <label class="style-row">描边粗细<input id="style-outline-width" type="range" min="0" max="3" step=".25" value="1"><output id="style-outline-value">1</output></label>
       <label class="style-row">文字阴影<input id="style-shadow" type="checkbox" checked></label>
     </section>

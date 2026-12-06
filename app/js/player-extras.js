@@ -10,6 +10,16 @@ import { arrive, cancelCoverFlight } from "./motion.js";
 
 const fullscreenModes = new Set(listeningModes.map(([mode]) => mode));
 let modeAnimations = [];
+/** 背景模式面板只显示设置里勾选的项（最多 6 项）；当前模式始终保留，避免落单。 */
+export function syncBackgroundChoices() {
+  const picked = store.settings?.background_modes;
+  if (!Array.isArray(picked)) return;
+  const allowed = new Set([...picked, store.settings?.fullscreen_mode]);
+  $$("[data-fullscreen-choice]").forEach(button => {
+    button.hidden = !allowed.has(button.dataset.fullscreenChoice);
+  });
+}
+document.addEventListener("settings-changed", syncBackgroundChoices);
 export function applyFullscreenMode(transition = false) {
   const mode = fullscreenModes.has(store.settings?.fullscreen_mode) ? store.settings.fullscreen_mode : "large";
   const full = $("#np-full");
@@ -30,6 +40,7 @@ export function initPlayerExtras() {
     if (label) { button.lastElementChild.textContent = label; button.setAttribute("aria-label", label); }
   });
   applyFullscreenMode();
+  syncBackgroundChoices();
   $("#library-import-panel").addEventListener("click", event => {
     if (event.target.closest("button")) $("#library-import-panel").hidePopover();
   });

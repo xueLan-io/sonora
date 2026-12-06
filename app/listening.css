@@ -5,14 +5,15 @@
 @property --scene-soft { syntax: '<color>'; inherits: true; initial-value: #2a2a2c; }
 @property --scene-accent { syntax: '<color>'; inherits: true; initial-value: #d5d5d5; }
 @property --scene-lyric { syntax: '<color>'; inherits: true; initial-value: #e0e0e0; }
+@property --scene-record { syntax: '<color>'; inherits: true; initial-value: #8f8f95; }
 .listening-open .app-titlebar { visibility: hidden; }
-#np-full { inset: 0; overflow: hidden; isolation: isolate; background: var(--scene-base); color: var(--text); transition: --scene-base 700ms ease, --scene-soft 700ms ease, --scene-accent 700ms ease, --scene-lyric 700ms ease; }
+#np-full { inset: 0; overflow: hidden; isolation: isolate; background: var(--scene-base); color: var(--text); transition: --scene-base 700ms ease, --scene-soft 700ms ease, --scene-accent 700ms ease, --scene-lyric 700ms ease, --scene-record 700ms ease; }
 .listening-scene, .scene-photo, .scene-wash, .scene-grain { position: absolute; inset: 0; pointer-events: none; }
 .listening-scene { z-index: -2; overflow: hidden; }
 .scene-photo { opacity: 0; background-position: center; background-size: cover; transition: opacity 700ms ease; }
 .scene-wash { background: radial-gradient(ellipse at 89% 12%, var(--scene-soft), transparent 65%), radial-gradient(ellipse at 11% 2%, color-mix(in srgb, var(--scene-soft) 72%, var(--scene-base)), transparent 70%), linear-gradient(165deg, var(--scene-base), color-mix(in srgb, var(--scene-base) 94%, #000)); }
 .scene-grain { opacity: .015; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Cpath fill='%23888' filter='url(%23n)' d='M0 0h160v160H0z'/%3E%3C/svg%3E"); }
-html.has-custom-background .listening-scene { background: var(--custom-background) center / cover; }
+html.has-custom-background .listening-scene { background: var(--custom-background) center / contain no-repeat, var(--scene-base); }
 html.has-custom-background .scene-wash { background: color-mix(in srgb, var(--scene-base) 87%, transparent); }
 #np-full .glass-veil { display: none; }
 .npf-inner { position: relative; z-index: 1; padding: 0; max-width: none; width: 100%; height: 100%; }
@@ -95,6 +96,9 @@ html.has-custom-background .scene-wash { background: color-mix(in srgb, var(--sc
 #np-full[data-fullscreen-mode="large"] .npf-pane-lyrics { grid-template-columns: minmax(0, 1fr); }
 #np-full[data-fullscreen-mode="large"] .listening-lyrics { padding: 12px max(5vw, calc((100vw - 1100px) / 2)) 0; }
 #np-full[data-fullscreen-mode="large"] .listening-song, #np-full[data-fullscreen-mode="large"] .lyric-text { text-align: center; }
+/* 居中模式下歌手行是 flex 容器，不会继承 text-align；显式居中，避免名字贴到左边。 */
+#np-full[data-fullscreen-mode="large"] #npf-lyrics-artist,
+#np-full[data-fullscreen-mode="letter"] #npf-lyrics-artist { justify-content: center; }
 #np-full[data-fullscreen-mode="large"] .lyric-main-line .lyric-text { font-size: clamp(23px, 1.56vw, 32px); }
 #np-full[data-fullscreen-mode="large"] .lyric-drum { mask-image: linear-gradient(transparent, #000 25%, #000 67%, transparent); }
 /* Existing image-background mode remains available as a secondary style. */
@@ -110,6 +114,7 @@ html.has-custom-background #np-full[data-fullscreen-mode="skin"] .scene-photo { 
 #np-full[data-fullscreen-mode="letter"] .listening-art::after { inset: 7px; border-color: #0003; }
 #np-full[data-fullscreen-mode="letter"] .listening-cover::after { content: ''; position: absolute; left: -42%; bottom: -20%; width: 82%; aspect-ratio: 1; background: url('./icons/postmark.svg') center / contain no-repeat; transform: rotate(-24deg); opacity: .25; pointer-events: none; }
 #np-full[data-fullscreen-mode="letter"] .listening-song { text-align: center; padding: 0 165px 24px; }
+#np-full[data-fullscreen-mode="letter"] #npf-lyrics-artist { margin: 6px auto 0; }
 #np-full[data-fullscreen-mode="letter"] .listening-song > .entity-link { margin: 5px 0 0; }
 #np-full[data-fullscreen-mode="letter"] .lyric-drum { mask-image: none; height: calc(100% - 90px); }
 #np-full[data-fullscreen-mode="letter"] .lyric-drum-inner { padding: 0 6% 40px; min-height: 100%; }
@@ -174,7 +179,25 @@ html.has-custom-background #np-full[data-fullscreen-mode="skin"] .scene-photo { 
 #np-full[data-fullscreen-mode="river"] #npf-return-current { display: none; }
 #np-full.listening-compact[data-fullscreen-mode="river"] .lyric-main-line .lyric-text { font-size: clamp(20px, 2vw, 34px); }
 #np-full.listening-compact[data-fullscreen-mode="river"] .lyric-main-line[data-river="center"] .lyric-text { font-size: clamp(26px, 3vw, 48px); }
-/* Six recognizable previews. Image background stays one level below. */
+/* 雾屿：淡雾两层缓慢漂移，封面隐去、歌词居中，读感轻柔。 */
+#np-full[data-fullscreen-mode="mist"] .listening-cover { display: none; }
+#np-full[data-fullscreen-mode="mist"] .npf-pane-lyrics { grid-template-columns: minmax(0, 1fr); }
+#np-full[data-fullscreen-mode="mist"] .listening-lyrics { padding: 12px max(7vw, calc((100vw - 1120px) / 2)) 0; }
+#np-full[data-fullscreen-mode="mist"] .listening-song, #np-full[data-fullscreen-mode="mist"] .lyric-main-line .lyric-text { text-align: center; }
+#np-full[data-fullscreen-mode="mist"] #npf-lyrics-artist { justify-content: center; }
+#np-full[data-fullscreen-mode="mist"] .lyric-main-line .lyric-text { font-size: clamp(23px, 1.7vw, 34px); font-weight: 400; text-shadow: 0 2px 26px color-mix(in srgb, var(--scene-lyric) 22%, transparent); }
+#np-full[data-fullscreen-mode="mist"] .lyric-main-line.active .lyric-text { font-weight: 600; }
+#np-full[data-fullscreen-mode="mist"] .lyric-drum { mask-image: linear-gradient(transparent, #000 22%, #000 74%, transparent); }
+#np-full[data-fullscreen-mode="mist"] .listening-scene::before, #np-full[data-fullscreen-mode="mist"] .listening-scene::after { content: ''; position: absolute; inset: -24% -12%; z-index: 2; pointer-events: none; filter: blur(30px); background: radial-gradient(ellipse 46% 34% at 30% 54%, color-mix(in srgb, var(--scene-soft) 62%, transparent), transparent 70%), radial-gradient(ellipse 38% 30% at 74% 68%, color-mix(in srgb, var(--scene-accent) 16%, transparent), transparent 72%); animation: mist-drift 46s ease-in-out infinite alternate; }
+#np-full[data-fullscreen-mode="mist"] .listening-scene::after { inset: -34% -20%; opacity: .72; animation-duration: 68s; animation-direction: alternate-reverse; background: radial-gradient(ellipse 50% 32% at 62% 36%, color-mix(in srgb, var(--scene-soft) 48%, transparent), transparent 72%), radial-gradient(ellipse 34% 26% at 18% 78%, color-mix(in srgb, var(--scene-accent) 12%, transparent), transparent 70%); }
+@keyframes mist-drift { from { transform: translate3d(-4%, 2%, 0) scale(1); } to { transform: translate3d(5%, -3%, 0) scale(1.14); } }
+/* 星轨：深空星点与绕封面的缓慢星环，频谱能量微微推亮。 */
+#np-full[data-fullscreen-mode="star"] .listening-cover { width: min(22vw, calc((100vh - 240px) * .72), 480px); transform: translateX(5.5vw); }
+#np-full[data-fullscreen-mode="star"] .listening-art { border-radius: 50%; border: 1px solid color-mix(in srgb, var(--scene-accent) 48%, transparent); box-shadow: 0 0 0 6px #ffffff08, 0 18px 48px #0006; background: #08080a; }
+#np-full[data-fullscreen-mode="star"] .cover-halo { display: block; position: absolute; inset: -14%; border-radius: 50%; z-index: -1; background: repeating-conic-gradient(from 0deg, #ffffffb8 0deg .5deg, transparent .5deg 10deg), conic-gradient(from 0deg, transparent, color-mix(in srgb, var(--scene-accent) 42%, transparent), transparent 38%, color-mix(in srgb, var(--scene-soft) 58%, transparent), transparent 78%); mask: radial-gradient(circle, transparent 62%, #000 66% 71%, transparent 76%), radial-gradient(circle, transparent 84%, #000 88% 89%, transparent 92%); filter: blur(.4px); opacity: calc(.42 + var(--spectrum-energy, 0) * .45); animation: star-orbit 90s linear infinite; }
+#np-full[data-fullscreen-mode="star"] .lyric-main-line.active .lyric-text { text-shadow: 0 0 24px color-mix(in srgb, var(--scene-accent) 22%, transparent); }
+@keyframes star-orbit { to { transform: rotate(-360deg); } }
+/* Recognizable previews. Image background stays one level below. */
 #npf-background-panel { inset: 62px 22px auto auto; padding: 18px; width: min(410px, calc(100vw - 24px)); max-height: calc(100vh - 90px); color: var(--text); background: var(--bg-elevated); border-color: color-mix(in srgb, var(--text) 14%, transparent); }
 .background-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 12px; }
 .background-choice { color: var(--text-secondary); }
@@ -193,10 +216,40 @@ html.has-custom-background #np-full[data-fullscreen-mode="skin"] .scene-photo { 
 .background-advanced summary { font-size: 12px; color: var(--text-secondary); cursor: pointer; }
 .background-advanced .background-choice { display: block; width: 130px; margin-top: 14px; }
 .npf-paused .record, .npf-paused .listening-art, .npf-paused .listening-art img, .npf-paused .disc-aura::after, .app-in-background .record, .app-in-background .listening-art, .app-in-background .listening-art img, .app-in-background .disc-aura::after { animation-play-state: paused !important; }
+.npf-paused .listening-scene::before, .npf-paused .listening-scene::after, .npf-paused .cover-halo, .app-in-background .listening-scene::before, .app-in-background .listening-scene::after, .app-in-background .cover-halo { animation-play-state: paused !important; }
 .reduce-motion .cover-halo, .app-in-background .cover-halo { transform: none; opacity: .6; }
+.reduce-motion .listening-scene::before, .reduce-motion .listening-scene::after { animation: none !important; }
 @media(max-height:700px) { .npf-top { height: 52px; padding-top: 6px; } .npf-panes { top: 66px; bottom: 94px; } .listening-lyrics { padding-top: 0; } .listening-song { min-height: 68px; padding-bottom: 14px; } .lyric-drum { height: calc(100% - 68px); } .lyric-main-line { padding: 7px 0; } .lyric-main-line .lyric-text { font-size: 21px; } #np-full[data-fullscreen-mode='letter'] .listening-song { min-height: 68px; padding-bottom: 14px; } #np-full[data-fullscreen-mode='letter'] .lyric-drum { height: calc(100% - 68px); } #np-full[data-fullscreen-mode='letter'] .lyric-text { font-size: clamp(34px, 4.9vw, 65px); } #np-full[data-fullscreen-mode='letter'] .listening-cover { top: 0; } #np-full[data-fullscreen-mode='river'] .lyric-main-line .lyric-text { font-size: clamp(20px, 2vw, 34px); } #np-full[data-fullscreen-mode='river'] .lyric-main-line[data-river='center'] .lyric-text { font-size: clamp(26px, 3vw, 48px); } }
 @media(max-width:1100px) { .npf-top-actions { gap: 4px; } .npf-top { padding-left: 16px; padding-right: 12px; } .npf-window-controls { margin-left: 4px; padding-left: 4px; } .npf-controls-row { padding-left: 16px; padding-right: 16px; } .npf-side.right { gap: 4px; } .npf-bottom .control-buttons { gap: 18px; } .listening-lyrics { padding-right: 3vw; padding-left: 3vw; } .npf-seek-row .time { font-size: 10px; } #npf-time-current { left: 102px; } #npf-time-total { left: 137px; } #np-full[data-fullscreen-mode='letter'] .listening-song { padding-left: 120px; padding-right: 120px; } }
 @media(prefers-reduced-motion:reduce) { .cover-halo { transform: none; } }
 /* 游戏全屏时主窗整体被遮挡（透明窗不参与 Chromium 遮挡检测，动画会照常合成）。
    暂停全部持续动画；退出全屏后 animation-play-state 恢复，动画自动续上。 */
 body.fullscreen-game *, body.fullscreen-game *::after, body.fullscreen-game *::before { animation-play-state: paused !important; }
+
+/* ---- 覆盖全屏（真·系统全屏，非窗口最大化）：纯净播放，仅保留 退出全屏/上一首/播放暂停/下一首 ---- */
+body.cover-fullscreen { border-color: transparent; }
+body.cover-fullscreen .window-resize { display: none; }
+body.cover-fullscreen #np-full { inset: 0; }
+body.cover-fullscreen .npf-top-actions > *:not(#npf-cover-fullscreen) { display: none; }
+/* 覆盖全屏把“退出全屏”钉在屏幕右上角，给足可点面积；静止淡出仍由顶栏统一控制。 */
+body.cover-fullscreen #npf-cover-fullscreen {
+  position: fixed;
+  top: 10px;
+  right: 10px;
+  z-index: 6;
+  width: 38px;
+  height: 38px;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  backdrop-filter: blur(8px);
+}
+/* 覆盖全屏只留“退出全屏”一个出口：收起播放详情的上下两个入口一并隐藏。 */
+body.cover-fullscreen #btn-npf-close, body.cover-fullscreen #btn-npf-close-bottom { display: none; }
+body.cover-fullscreen .npf-side { display: none; }
+body.cover-fullscreen .npf-seek-row { display: none; }
+/* 两侧控件隐藏后，网格会把唯一的播放控制放进第一列（1fr）而偏左；改为单行居中。 */
+body.cover-fullscreen .npf-controls-row { display: flex; justify-content: center; }
+/* 鼠标静止 3 秒（player.js 加 npf-idle）：顶栏/底栏淡出、光标隐藏；移动鼠标或按键立即恢复 */
+body.cover-fullscreen .npf-top, body.cover-fullscreen .npf-bottom { transition: opacity 260ms var(--ease-out); }
+body.cover-fullscreen #np-full.npf-idle .npf-top, body.cover-fullscreen #np-full.npf-idle .npf-bottom { opacity: 0; pointer-events: none; }
+body.cover-fullscreen #np-full.npf-idle { cursor: none; }
+.reduce-motion .npf-top, .reduce-motion .npf-bottom { transition: none; }

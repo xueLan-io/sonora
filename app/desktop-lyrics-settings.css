@@ -5,9 +5,14 @@ body{border:1px solid var(--dl-line);border-radius:9px;display:flex;flex-directi
 .style-content{padding:12px 16px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--dl-line) transparent}
 .style-preview{padding:16px 8px;margin-bottom:12px;border-radius:8px;background:#30313c;text-align:center;color:#fff;overflow:hidden}
 #style-preview-line{font-size:21px;line-height:1.5;font-weight:600;white-space:nowrap;-webkit-text-stroke:var(--dl-outline-width,1px) var(--dl-outline,#14131b);paint-order:stroke fill;text-shadow:var(--dl-shadow)}
-.preview-sung{background:var(--dl-sung);background-clip:text;-webkit-background-clip:text;color:transparent}
+/* 渐变放在覆盖层：底层保留描边，避免描边盖住渐变把预览压成灰色。 */
+.preview-sung{position:relative;background:none;color:transparent}
+.preview-sung::after{content:attr(data-text) / "";position:absolute;inset:0;color:transparent;-webkit-text-stroke:0;text-shadow:none;background:var(--dl-sung);-webkit-background-clip:text;background-clip:text}
 .preview-unsung{color:var(--dl-unsung)}
-#style-preview-translation{font-size:12px;margin-top:4px;color:var(--dl-translation);text-shadow:0 1px 2px #000}
+#style-preview-translation{position:relative;font-size:12px;margin-top:4px;color:var(--dl-translation);text-shadow:0 1px 2px #000}
+/* 预览与真实歌词窗同构：翻译行跟随渐变时用覆盖层画同一渐变并淡化一档。 */
+body.translation-follow #style-preview-translation{color:transparent}
+body.translation-follow #style-preview-translation::after{content:attr(data-text) / "";position:absolute;inset:0;color:transparent;text-shadow:none;background:var(--dl-sung);-webkit-background-clip:text;background-clip:text;opacity:.82}
 .style-row{display:flex;gap:8px;min-height:34px;align-items:center;justify-content:space-between;font-size:12px}
 .style-row input[type="range"]{flex:1;min-width:0;max-width:178px;margin:0;accent-color:var(--dl-accent)}
 .style-row output{width:34px;text-align:right;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dl-muted)}
