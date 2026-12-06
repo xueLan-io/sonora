@@ -1,38 +1,72 @@
 import { api, call } from "./api.js";
 import { store } from "./store.js";
-import { el, openModal, toast, fmtTime, fmtSize } from "./ui.js";
+import { el, openModal, closeModal, toast, fmtTime, fmtSize } from "./ui.js";
 import { openRelocation } from "./relocation.js";
 import { openClipEditor } from "./clip-editor.js";
+import { openPlayCountExport } from "./playlist-export.js";
+
+// 顶部横排图标（Win11 风格）：只放 4 个真正高频的，保持窄——图标条越宽，菜单越像工具条。
+// 加入队列 / 添加到歌单下移到竖排首行；其余按主题收进 2 个子菜单，
+// 整条菜单稳定在「图标条 + 5 行」，约 260px。
+const TILES = [
+  { match: /^播放/, icon: "play", short: "播放" },
+  { match: /^下一首播放$/, icon: "skip-forward", short: "下一首" },
+  { match: /^(取消)?收藏$/, icon: "heart", short: "收藏" },
+  { match: /^评分/, icon: "star", short: "评分" },
+];
+const GROUPS = [
+  { label: "歌曲信息", icon: "file-text", match: /标签|封面|详情|分享|评分/ },
+  { label: "文件与歌词", icon: "folder-open", match: /路径|目录|定位|MV|片段|诊断|频谱|歌词/ },
+];
+// 竖排里少数几个动作也给图标：和子菜单行对齐，扫一眼就知道是什么。
+const rowIcon = label => (/^加入队列末尾$/.test(label) ? "list-music" : /歌单/.test(label) ? "list-plus" : "");
 
 export function compactSongMenu(items) {
-  const common = [], destructive = [];
-  const groups = [
-    { label: "歌曲资料", match: /标签|封面|评分|歌曲详情/, children: [] },
-    { label: "歌词", match: /歌词/, children: [] },
-    { label: "文件与位置", match: /路径|所在目录|定位文件/, children: [] },
-    { label: "更多工具", match: /MV|片段|诊断|频谱|假无损|上移|下移/, children: [] },
-  ];
+  const picked = [], common = [], destructive = [];
+  const groups = GROUPS.map(group => ({ ...group, children: [] }));
   for (const item of items) {
-    if (item === "-") continue;
+    if (!item || item === "-") continue;
     if (item.danger) { destructive.push(item); continue; }
-    // pin：高频动作保持顶层直达——听歌中随手评分不该埋进“歌曲资料”子菜单。
-    if (item.pin) { common.push(item); continue; }
+    const index = TILES.findIndex(tile => tile.match.test(item.label));
+    if (index >= 0) { picked.push({ index, item }); continue; }
     const group = groups.find(group => group.match.test(item.label));
     if (group) group.children.push(item); else common.push(item);
   }
-  return [...common, "-", ...groups.filter(group => group.children.length), ...(destructive.length ? ["-", ...destructive] : [])];
+  const tiles = picked
+    .sort((a, b) => a.index - b.index)
+    .map(({ index, item }) => ({ ...item, tile: true, icon: item.icon || TILES[index].icon, shortLabel: TILES[index].short }));
+  const rows = [...common, ...groups.filter(group => group.children.length).map(group => ({
+    label: group.label,
+    icon: group.icon,
+    children: group.children,
+  })), ...destructive].map(row => (row.icon || row.danger ? row : { ...row, icon: rowIcon(row.label) }));
+  // 分段用留白，不画横线：只有第一行不加，避免和图标条下的那条线叠在一起。
+  const menu = [...tiles];
+  rows.forEach((row, index) => menu.push(index ? { ...row, section: true } : row));
+  return menu;
 }
 
 /** 评分弹窗：0–5 分（0 为清除）。写回 store.stats；onDone 供列表刷新。 */
 export function openRatingDialog(track, onDone) {
   if (!track) return;
+  const current = store.stats.get(track.id)?.rating || 0;
   openModal("歌曲评分", el("div", { class: "rating-picker" },
-    ...[0, 1, 2, 3, 4, 5].map(r => el("button", { class: "btn", onclick: async () => {
-      const stats = await call(api.setRating, [track.id, r]);
-      store.stats.set(track.id, stats);
-      closeModal();
-      onDone?.();
-    } }, r ? `${r} / 5` : "清除评分"))));
+    ...[5, 4, 3, 2, 1, 0].map(r => el("button", {
+      class: "btn",
+      // 当前分数用填充态标出：一眼看得出这首歌现在是几分
+      "aria-pressed": String(r === current),
+      disabled: r === current,
+      onclick: async () => {
+        try {
+          const stats = await call(api.setRating, [track.id, r]);
+          store.stats.set(track.id, stats);
+          closeModal();
+          onDone?.();
+        } catch (error) {
+          toast(error?.message || String(error), "error");
+        }
+      },
+    }, r ? `${r} / 5` : "清除评分"))));
 }
 
 export function fileActions(track) {
@@ -44,6 +78,7 @@ export function fileActions(track) {
     { label: "绑定 / 播放 MV…", icon: "clapperboard", action: async () => { const { chooseMv } = await import("./views/media.js"); await chooseMv(track); } },
     { label: "导入歌词（QRC / TTML / YRC / LRC）…", icon: "captions", action: () => importTrackLyrics(track) },
     { label: "剪取片段…", icon: "scissors", action: () => openClip(track) },
+    { label: "分享收听次数…", icon: "download", action: () => openPlayCountExport(track) },
   ];
 }
 

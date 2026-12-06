@@ -6,6 +6,8 @@ button.themed-select:hover,button.themed-select[aria-expanded=true] { border-col
 .themed-select-popup { position:fixed;inset:auto;margin:0;z-index:10000;padding:6px;max-width:min(420px,calc(100vw - 24px));max-height:min(340px,calc(100vh - 24px));overflow:auto;border:1px solid var(--border,var(--dl-line));border-radius:var(--radius-m);background:var(--bg-elevated,var(--dl-bg));color:var(--text,var(--dl-fg));box-shadow:var(--shadow-2);font:13px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif; }
 .themed-select-popup::backdrop { background:transparent; }
 .themed-select-options { display:flex;flex-direction:column;gap:3px; }
+.themed-select-group { padding:8px 11px 4px;font-size:11px;color:var(--text-secondary,var(--dl-accent)); }
+.themed-select-group:first-child { padding-top:4px; }
 button.themed-select-option { display:flex;align-items:center;justify-content:space-between;gap:20px;flex-shrink:0;width:100%;height:auto;min-height:38px;padding:9px 11px;border:0;border-radius:var(--radius-s);text-align:left;background:transparent;color:inherit;font:inherit;cursor:pointer; }
 .themed-select-option span { flex:1;overflow-wrap:anywhere; }
 .themed-select-option .themed-select-hint { display:block;margin-top:2px;font-size:11px;font-weight:normal;color:var(--text-secondary,var(--dl-accent)); }

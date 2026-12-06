@@ -1,7 +1,7 @@
 // 设置视图：深浅模式 / 输出设备 / 音乐文件夹
 
-import { api, call } from "../api.js";
-import { $, $$, el, toast, applyTheme, openModal, confirmDialog } from "../ui.js";
+import { api, call, convertFileSrc } from "../api.js";
+import { $, $$, el, toast, applyTheme, openModal, closeModal, confirmDialog } from "../ui.js";
 import { store } from "../store.js";
 import { dynamicTheme } from "../theme.js";
 import { updateSettings, updateFolders } from "../settings-state.js";
@@ -59,7 +59,7 @@ export const settingsView = {
       deviceSel.append(el("option", { value: d }, d));
     });
     deviceSel.value = store.settings.output_device || "";
-    $("#device-status").textContent = `当前输出：${current || "暂未连接，可重新连接"}`;
+    $("#device-status").textContent = `当前输出：${current || "正在连接…"}`;
     let deviceRefresh = 0;
     const refreshDevices = async () => {
       if (!$("#view-settings").classList.contains("active") || document.hidden) return;
@@ -77,16 +77,12 @@ export const settingsView = {
       }
       const stateLabel = output.state === "suspended" ? "MV 正在使用音频设备" : output.state === "opening" ? "正在连接…" : actual || "暂未连接，可重新连接";
       const modeLabel = output.state === "connected" ? ` · ${output.mode === "wasapi-exclusive" ? "WASAPI 独占" : "共享模式"}` : "";
-      const transportHint = output.device_transport === "bluetooth" ? " · 蓝牙设备建议使用共享模式以获得最佳兼容性" : "";
-      // 独占失败自动回共享后的恢复状态：让用户知道引擎会自己切回，不必手动来回切
-      const recovery = output.exclusive_recovery_state;
-      const recoveryHint = recovery?.reason
-        ? recovery.armed
-          ? ` · 独占暂不可用（${recovery.reason}），正在自动恢复`
-          : ` · 独占暂不可用（${recovery.reason}），设备重连或切歌后自动重试`
-        : "";
-      const activity = output.state !== "connected" ? "" : !store.player?.playing ? " · 已连接，暂停时输出静音" : output.callback_recent ? " · 输出回调持续运行" : " · 最近未收到输出回调";
-      $("#device-status").textContent = `当前输出：${stateLabel}${modeLabel}${preferred && actual !== preferred && output.state !== "suspended" ? ` · 期望：${preferred}` : ""}${output.error ? ` · ${output.error}` : activity}${transportHint}${recoveryHint}`;
+      const transportHint = output.device_transport === "bluetooth" ? " · 蓝牙设备" : "";
+      // 独占失败落共享：直接说明原因，不再承诺“正在自动恢复”（模式只在边界切换）。
+      const failure = output.exclusive_failure_reason || output.exclusive_recovery_state?.reason;
+      const failureHint = failure ? ` · 独占不可用：${failure}` : "";
+      const activity = output.state !== "connected" ? "" : !store.player?.playing ? " · 已暂停" : output.callback_recent ? " · 输出正常" : "";
+      $("#device-status").textContent = `当前输出：${stateLabel}${modeLabel}${preferred && actual !== preferred && output.state !== "suspended" ? ` · 期望：${preferred}` : ""}${output.error ? ` · ${output.error}` : activity}${transportHint}${failureHint}`;
     };
     const deviceTimer = setInterval(() => refreshDevices().catch(() => {}), 2000);
     window.addEventListener("pagehide", () => clearInterval(deviceTimer), { once: true });
@@ -106,7 +102,7 @@ export const settingsView = {
       ++deviceRefresh;
       $("#device-status").textContent = "正在重新连接输出…";
       try { await api.reconnectAudioOutput(); }
-      catch (error) { toast(String(error), "error"); }
+      catch (error) { if (!error.reported) toast(String(error), "error"); }
       finally { button.disabled = false; setTimeout(() => refreshDevices().catch(() => {}), 500); }
     };
 
@@ -152,6 +148,93 @@ function initAppearanceControls() {
     await updateSettings({ theme: "custom", background_image: path }); $("#set-theme").value = "custom"; backgroundStatus(); await restoreAppearance();
   };
   $("#set-background-clear").onclick = async () => { await updateSettings({ background_image: null, theme: "dark" }); $("#set-theme").value = "dark"; backgroundStatus(); await restoreAppearance(); };
+  const wallpaperStatus = () => {
+    const wallpaper = store.settings?.wallpaper;
+    const kindLabel = wallpaper?.kind === "video" ? "视频" : wallpaper?.kind === "scene" ? "场景" : "图片";
+    $("#set-wallpaper-status").textContent = wallpaper?.title
+      ? `${wallpaper.title}（${kindLabel}）`
+      : "尚未导入";
+    $("#set-wallpaper-clear").disabled = !wallpaper;
+  };
+  wallpaperStatus();
+  document.addEventListener("settings-restored", wallpaperStatus);
+  document.addEventListener("settings-changed", wallpaperStatus);
+  $("#set-wallpaper-import").onclick = async () => {
+    const button = $("#set-wallpaper-import");
+    button.disabled = true;
+    try {
+      const root = await call(api.pickFolder);
+      if (!root) return;
+      const candidates = await call(api.scanWallpapers, [root]);
+      if (!candidates?.length) {
+        toast("这个文件夹里没有找到 Wallpaper Engine 壁纸（需包含 project.json）", "error");
+        return;
+      }
+      const rows = candidates.map(candidate => {
+        const preview = el("img", { class: "wallpaper-option-preview", alt: "" });
+        if (candidate.preview) api.coverDataUrl(candidate.preview).then(url => { preview.src = url; }).catch(() => { preview.remove(); });
+        const kindLabel = candidate.kind === "video" ? "视频 · 应用内静音循环"
+          : candidate.kind === "scene" ? "场景 · 实时渲染（复杂效果部分还原）"
+          : "图片 · 静态背景";
+        const note = candidate.supported
+          ? el("small", { class: "muted" }, kindLabel)
+          : el("small", { class: "muted" }, candidate.reason || "暂不支持");
+        const use = el("button", { class: "btn primary", disabled: !candidate.supported, onclick: async () => {
+          try {
+            let wallpaperSettings;
+            if (candidate.kind === "scene") {
+              const manifest = await call(api.prepareScene, [candidate.folder]);
+              // scene 的 media_path 指向解包出来的 manifest.json（含相对 textures 目录）。
+              wallpaperSettings = {
+                kind: "scene",
+                title: manifest.title || candidate.title,
+                media_path: manifest.manifestPath || manifest.manifest_path || "",
+                source_folder: candidate.folder,
+              };
+            } else {
+              const imported = await call(api.importWallpaper, [candidate.folder]);
+              wallpaperSettings = {
+                kind: imported.kind,
+                title: imported.title,
+                media_path: imported.mediaPath,
+                source_folder: candidate.folder,
+              };
+            }
+            if (!wallpaperSettings.media_path) throw new Error("壁纸资源路径为空");
+            const patch = {
+              wallpaper: wallpaperSettings,
+              theme: "custom",
+              background_image: wallpaperSettings.kind === "picture" ? wallpaperSettings.media_path : null,
+            };
+            await updateSettings(patch);
+            $("#set-theme").value = "custom";
+            backgroundStatus();
+            await restoreAppearance();
+            wallpaperStatus();
+            toast(`已导入壁纸：${wallpaperSettings.title}`, "info", 5000);
+            closeModal();
+          } catch { /* call / updateSettings 已经提示 */ }
+        } }, "使用这张");
+        return el("div", { class: "wallpaper-option" },
+          candidate.preview ? preview : el("span", { class: "wallpaper-option-empty" }, "无预览"),
+          el("div", { class: "wallpaper-option-meta" }, el("strong", {}, candidate.title), note),
+          use);
+      });
+      openModal("选择动态壁纸", el("div", { class: "wallpaper-picker" }, ...rows));
+    } catch { /* call 已经提示 */ }
+    finally { button.disabled = false; }
+  };
+  $("#set-wallpaper-clear").onclick = async () => {
+    const previous = store.settings?.wallpaper;
+    const patch = { wallpaper: null };
+    if (previous?.kind === "picture") { patch.background_image = null; patch.theme = "dark"; }
+    await updateSettings(patch);
+    $("#set-theme").value = store.settings.theme;
+    backgroundStatus();
+    await restoreAppearance();
+    wallpaperStatus();
+    toast("已清除动态壁纸");
+  };
   const opacity = $("#set-opacity"); opacity.value = strengthForOpacity(s.window_opacity ?? 1);
   const opacityLabel = () => { $("#set-opacity-value").textContent = `${opacity.value}%`; };
   opacityLabel();

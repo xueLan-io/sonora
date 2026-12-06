@@ -16,10 +16,15 @@
     <link rel="stylesheet" href="./experience.css" />
     <link rel="stylesheet" href="./video.css" />
     <link rel="stylesheet" href="./design-system.css" />
+    <link rel="stylesheet" href="./eq-devices.css" />
     <link rel="stylesheet" href="./scene-compositions.css" />
+    <link rel="stylesheet" href="./recent-videos.css" />
     <link rel="stylesheet" href="./motion.css" />
+    <link rel="stylesheet" href="./onboarding-polish.css" />
+    <link rel="stylesheet" href="./whats-new.css" />
   </head>
   <body>
+    <video id="wallpaper-video" class="wallpaper-video" muted loop playsinline autoplay aria-hidden="true" hidden></video>
     <header class="app-titlebar" aria-label="窗口标题栏">
       <div id="titlebar-drag" class="titlebar-drag">
         <img src="./icons/sonora.svg" alt="" /><span class="titlebar-label">SONORA <span>声屿</span></span>
@@ -107,7 +112,7 @@
             ><label class="select-all-control"
               ><input type="checkbox" id="library-select-all" />全选</label
             >
-            <div class="library-right-tools"><div class="library-search-control"><input id="library-search" type="search" aria-label="搜索当前音乐分类" placeholder="搜索歌曲、歌手、专辑…" /><button class="icon-btn" id="library-search-toggle" title="搜索" aria-label="搜索当前分类" aria-expanded="false" data-icon="search"></button></div><button class="icon-btn" id="library-locate" title="定位当前歌曲" aria-label="定位当前歌曲" data-icon="locate-fixed"></button><label class="sort-control" title="排序"><span class="icon-btn" aria-hidden="true" data-icon="arrow-up-down"></span><select id="library-sort" aria-label="歌曲排序"><option value="default">默认排序</option><option value="title">歌曲名</option><option value="album">专辑</option><option value="duration_ms" title="时长从短到长">时长</option><option value="play_count" title="播放次数从多到少">播放次数</option><option value="rating" title="评分从高到低">评分</option></select></label><button class="icon-btn" id="library-bulk" title="批量操作" aria-label="批量操作" aria-pressed="false" data-icon="list-checks"></button><button class="icon-btn" id="library-columns" title="显示列" aria-label="显示列" aria-expanded="false" data-icon="columns-3"></button></div>
+            <div class="library-right-tools"><div class="library-search-control"><input id="library-search" type="search" aria-label="搜索当前音乐分类" placeholder="搜索歌曲、歌手、专辑…" /><button class="icon-btn" id="library-search-toggle" title="搜索" aria-label="搜索当前分类" aria-expanded="false" data-icon="search"></button></div><button class="icon-btn" id="library-locate" title="定位当前歌曲" aria-label="定位当前歌曲" data-icon="locate-fixed"></button><label class="sort-control" title="排序"><span class="icon-btn" aria-hidden="true" data-icon="arrow-up-down"></span><select id="library-sort" aria-label="歌曲排序"><option value="default">默认排序</option><option value="title">歌曲名</option><option value="album">专辑</option><option value="duration_ms" title="时长从短到长">时长</option><option value="play_count" title="播放次数从多到少">播放次数</option><option value="rating" title="评分从高到低">评分</option><option value="quality" title="音质从高到低：无损、采样率、位深、码率">音质</option></select></label><button class="icon-btn" id="library-bulk" title="批量操作" aria-label="批量操作" aria-pressed="false" data-icon="list-checks"></button><button class="icon-btn" id="library-columns" title="显示列" aria-label="显示列" aria-expanded="false" data-icon="columns-3"></button></div>
             <div
               id="library-column-options"
               class="column-options glass"
@@ -195,7 +200,12 @@
                 <input type="checkbox" id="eq-enabled" checked />
                 <span>启用</span>
               </label>
-              <select id="eq-preset" aria-label="均衡器预设"></select>
+              <select id="eq-preset" aria-label="均衡器曲线"></select>
+              <button class="btn" id="eq-save-preset-btn" title="把当前十段增益保存为自定义预设">保存预设</button>
+              <button class="btn" id="eq-delete-preset-btn" title="删除下拉当前选中的自定义预设或设备曲线" disabled>删除预设</button>
+              <button class="btn" id="eq-import-preset-btn" title="从 JSON 文件导入 EQ 预设">导入</button>
+              <button class="btn" id="eq-export-preset-btn" title="把自定义预设与设备曲线导出为 JSON 文件">导出</button>
+              <button class="btn" id="eq-devices-btn" title="按设备保存独立的 EQ 方案" aria-label="进入设备 EQ">设备 EQ</button>
             </div>
           </div>
           <div class="eq-panel glass">
@@ -255,6 +265,76 @@
               <span id="sleep-status" class="muted"></span>
             </div>
           </div>
+        </section>
+        <section class="view" id="view-eq-devices">
+          <div class="view-header">
+            <button class="icon-btn" id="eq-devices-back" data-icon="arrow-left" title="返回均衡器" aria-label="返回均衡器"></button>
+            <h1>设备 EQ</h1>
+            <div class="view-actions">
+              <label class="switch" title="切换输出设备时，自动套用匹配该设备的曲线">
+                <input type="checkbox" id="eq-auto-match" checked />
+                <span>自动匹配</span>
+              </label>
+              <button class="btn" id="eq-device-flat" title="把当前设备曲线的十段增益恢复为 0 dB">恢复平直</button>
+              <button class="btn" id="eq-device-save" title="把当前调校保存到设备曲线；内置曲线会另存为我的曲线">保存方案</button>
+              <button class="btn primary" id="eq-device-add" title="把当前十段增益保存为新的设备曲线">保存当前 EQ</button>
+            </div>
+          </div>
+          <p class="muted small page-description">为不同输出设备保存独立的十段 EQ。点击下方曲线即可查看并精细调校；「连接并应用」把它设为当前生效的 EQ。开启自动匹配后，切换到名称包含关键词的设备时会自动套用对应曲线；切到没有匹配曲线的设备时，恢复原来的通用 EQ。</p>
+          <div class="eq-device-stage glass" id="eq-device-stage" data-state="idle">
+            <div class="eq-device-art-wrap" id="eq-device-art" aria-hidden="true"></div>
+            <div class="eq-device-waves" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="eq-device-pair" id="eq-device-pair" role="status" aria-live="polite" hidden>
+              <div class="eq-device-pair-card">
+                <div class="eq-device-pair-art" id="eq-device-pair-art" aria-hidden="true"></div>
+                <div class="eq-device-pair-info">
+                  <strong id="eq-device-pair-title"></strong>
+                  <span id="eq-device-pair-status"></span>
+                  <div class="eq-device-pair-progress"><i></i></div>
+                </div>
+                <span class="eq-device-pair-check" aria-hidden="true">✓</span>
+              </div>
+            </div>
+            <div class="eq-device-stage-info">
+              <span class="eq-device-kicker">当前设备</span>
+              <h2 id="eq-device-stage-title">未选择设备</h2>
+              <span class="eq-device-dirty" id="eq-device-dirty" hidden>未保存</span>
+              <p class="muted small" id="eq-device-stage-hint">点击下方可直接查看该设备的 EQ，选中后可精细调校</p>
+              <div class="eq-device-connection" id="eq-device-connection" role="status" aria-live="polite">
+                <span class="eq-device-led"></span><span id="eq-device-connection-text">未连接</span>
+              </div>
+              <div class="eq-device-stage-actions">
+                <button class="btn primary" id="eq-device-apply" disabled>连接并应用</button>
+              </div>
+            </div>
+            <div class="eq-device-stage-curve">
+              <canvas id="eq-device-curve" class="eq-device-curve" aria-label="当前设备的十段 EQ 曲线"></canvas>
+            </div>
+          </div>
+          <div class="eq-device-editor glass" id="eq-device-editor" hidden>
+            <div class="eq-device-editor-head"><h2>精细调校</h2><span class="muted small" id="eq-device-editor-hint">拖动曲线节点或下方推子，范围 −12 ~ +12 dB；双击节点归零</span></div>
+            <div class="eq-editor-bands" id="eq-device-bands"></div>
+            <div class="eq-device-meta" id="eq-device-meta" hidden>
+              <div class="eq-device-field">
+                <label for="eq-device-kind">设备类型</label>
+                <select id="eq-device-kind" aria-label="设备类型">
+                  <option value="earbuds">真无线耳机</option>
+                  <option value="headphones">头戴耳机</option>
+                  <option value="speaker">音箱</option>
+                  <option value="dac">解码 / 耳放</option>
+                </select>
+              </div>
+              <div class="eq-device-field eq-device-field-grow">
+                <label for="eq-device-match">匹配关键词</label>
+                <div class="eq-device-match-row">
+                  <input type="text" id="eq-device-match" placeholder="输出设备名包含任一关键词时自动套用，多个用逗号分隔" spellcheck="false" />
+                  <button class="btn" type="button" id="eq-device-match-current" title="把当前输出设备的名称加为关键词">用当前输出设备</button>
+                </div>
+              </div>
+              <p class="muted small eq-device-meta-hint">关键词不分大小写；多条曲线都命中时优先用我的曲线，再取关键词最长的一条。拖动曲线只是试听，保存后才会写进曲线。</p>
+            </div>
+          </div>
+          <div id="eq-device-list" class="eq-device-list"></div>
         </section>
 
         <section class="view" id="view-cast">
@@ -325,6 +405,8 @@
               选择喜欢的图片作为全局背景；图片会复制到应用目录，原图移动后仍可使用。
             </p>
             <div class="option-row"><label>随心换背景</label><button class="btn" id="set-background-pick">选择图片</button><button class="btn" id="set-background-clear">清除背景</button><span id="set-background-status" class="muted small"></span></div>
+            <div class="option-row"><label>动态壁纸</label><button class="btn" id="set-wallpaper-import">导入 Wallpaper Engine 壁纸</button><button class="btn" id="set-wallpaper-clear" disabled>清除动态壁纸</button><span id="set-wallpaper-status" class="muted small">尚未导入</span></div>
+            <p class="muted small">支持 Wallpaper Engine 的「视频」「图片」「场景」壁纸：选择创意工坊 content/431960 或 projects 文件夹后挑选。场景壁纸会解包并实时渲染平面与视差，粒子/脚本等复杂效果部分还原；web / application 类型依赖 Wallpaper Engine 运行时，暂不导入。视频需为 mp4 / webm，静音循环播放。</p>
             <div class="option-row"><label for="set-opacity">窗口透明强度</label><input id="set-opacity" type="range" min="0" max="100" step="1" value="0" aria-describedby="opacity-hint"><output id="set-opacity-value">0%</output></div><p class="muted small" id="opacity-hint">从不透明逐渐过渡到半透明，前半段细调。</p>
             <div class="option-row"><label for="set-reduce-motion">减少动态效果</label><input id="set-reduce-motion" type="checkbox"></div>
             <h2>桌面歌词</h2><div class="option-row"><button class="btn" id="set-desktop-toggle">开启桌面歌词</button><select id="set-desktop-layout" aria-label="桌面歌词方向"><option value="horizontal">横向歌词</option><option value="vertical">竖向歌词</option></select><button class="btn" id="set-desktop-lock">锁定位置</button><button class="btn" id="set-desktop-through">点击穿透</button><button class="btn" id="set-desktop-reset">恢复屏内位置</button></div>
@@ -359,8 +441,7 @@
               <button class="btn" id="btn-add-folder">添加文件夹</button>
             </div>
             <h2>关于</h2>
-            <p class="muted about-intro">声屿（Sonora）是一款绿色便携的本地音乐播放器：导入即整理，支持无损播放、逐字歌词与全屏听歌页、歌单与智能歌单、MV 绑定和桌面歌词；KGG 加密歌曲可在导入时自动解密，配合扩展插件获得在线歌词、封面与歌手信息。所有数据都保存在本地，不联网也能完整使用。</p>
-            <p class="muted" id="about-info"></p>
+            <p class="muted small" id="about-info"></p>
           </div>
         </section>
       </main>
@@ -379,7 +460,7 @@
           <div class="player-left">
             <div class="np-info">
               <button class="cover-button" id="np-open" aria-label="展开当前歌曲"><img id="np-cover" alt="" /><span class="cover-fallback" data-icon="disc-3"></span></button>
-              <div class="np-text"><div class="np-title-row"><div id="np-title">未在播放</div><button class="icon-btn" id="audio-to-video" hidden title="播放此歌曲的 MV" aria-label="播放此歌曲的 MV" data-icon="clapperboard"></button></div><span id="np-artist" class="np-artist-links muted"></span><button id="btn-relocate" class="relocate-link" hidden>文件已移动 · 重新定位</button></div>
+              <div class="np-text"><div class="np-title-row"><span id="np-quality" class="np-quality"></span><div id="np-title">未在播放</div><button class="icon-btn" id="audio-to-video" hidden title="播放此歌曲的 MV" aria-label="播放此歌曲的 MV" data-icon="clapperboard"></button></div><span id="np-artist" class="np-artist-links muted"></span><button id="btn-relocate" class="relocate-link" hidden>文件已移动 · 重新定位</button></div>
 
             </div>
           </div>
@@ -436,11 +517,13 @@
                 <button class="background-choice" data-fullscreen-choice="halo" aria-pressed="false"><span class="mode-preview preview-halo" aria-hidden="true"><i></i><b>歌词预览</b></span><span>光晕</span></button>
                 <button class="background-choice" data-fullscreen-choice="letter" aria-pressed="false"><span class="mode-preview preview-letter" aria-hidden="true"><i></i><b>歌词预览</b></span><span>信笺</span></button>
                 <button class="background-choice" data-fullscreen-choice="river" aria-pressed="false"><span class="mode-preview preview-river" aria-hidden="true"><i></i><em></em><b>歌词预览</b></span><span>落川</span></button>
+                <button class="background-choice" data-fullscreen-choice="mist" aria-pressed="false"><span class="mode-preview preview-mist" aria-hidden="true"><i></i><b>歌词预览</b></span><span>雾屿</span></button>
+                <button class="background-choice" data-fullscreen-choice="star" aria-pressed="false"><span class="mode-preview preview-star" aria-hidden="true"><i></i><b>歌词预览</b></span><span>星轨</span></button>
+                <button class="background-choice" data-fullscreen-choice="skin" aria-pressed="false"><span class="mode-preview preview-skin" aria-hidden="true"><i></i><b>歌词预览</b></span><span>图片背景</span></button>
               </div>
-              <details class="background-advanced"><summary>图片背景</summary><button class="background-choice" data-fullscreen-choice="skin" aria-pressed="false"><span class="mode-preview preview-skin" aria-hidden="true"><i></i><b>歌词预览</b></span><span>图片背景</span></button></details>
             </div>
             <span id="lyric-timing-status" class="muted small" hidden></span><button class="icon-btn" id="npf-lyric-settings" title="歌词显示与校准" aria-label="歌词显示与校准" data-icon="sliders-horizontal"></button><button class="icon-btn" id="npf-more" title="更多操作" aria-label="更多操作" data-icon="more-horizontal" aria-expanded="false"></button>
-            <div class="npf-window-controls"><button class="icon-btn" data-window-action="minimize" aria-label="最小化窗口" title="最小化" data-icon="minus"></button><button class="icon-btn" data-window-action="maximize" aria-label="最大化或还原窗口" title="最大化 / 还原" data-icon="square"></button><button class="icon-btn" data-window-action="close" aria-label="关闭窗口" title="关闭窗口" data-icon="x"></button></div>
+            <button class="icon-btn" id="npf-cover-fullscreen" title="覆盖全屏" aria-label="覆盖全屏" data-icon="maximize"></button><div class="npf-window-controls"><button class="icon-btn" data-window-action="minimize" aria-label="最小化窗口" title="最小化" data-icon="minus"></button><button class="icon-btn" data-window-action="maximize" aria-label="最大化或还原窗口" title="最大化 / 还原" data-icon="square"></button><button class="icon-btn" data-window-action="close" aria-label="关闭窗口" title="关闭窗口" data-icon="x"></button></div>
           </div>
         </header>
 

@@ -90,14 +90,80 @@ export function initSettingsLayout() {
   };
   const style = selectInput("默认听歌背景", listeningModes);
   pages.appearance.firstElementChild.append(row("默认听歌背景", bind("fullscreen_mode", style), "也可在听歌页右上角随时切换"));
-  const playback = section("playback", "播放偏好", "只在你修改时生效，所有设置会自动保存。");
+  // ✨ 背景模式勾选：下拉里逐项勾选，最多 6 项；听歌页只显示勾选的模式。
+  const MAX_BACKGROUND = 6;
+  const bgList = el("div", { class: "mode-pick-list", id: "bg-mode-picker", popover: "auto", role: "group", "aria-label": "选择背景模式" });
+  const bgTrigger = el("button", { class: "btn mode-pick-trigger", type: "button", popovertarget: "bg-mode-picker" });
+  // 原生 popover 默认落在顶层中央；锚到触发按钮下面，不要飞到左上角。
+  const placePick = () => {
+    if (!bgList.matches(":popover-open")) return;
+    const anchor = bgTrigger.getBoundingClientRect();
+    const width = bgList.offsetWidth, height = bgList.offsetHeight;
+    bgList.style.left = `${Math.max(12, Math.min(anchor.left, innerWidth - width - 12))}px`;
+    bgList.style.top = `${Math.min(anchor.bottom + 6, innerHeight - height - 12)}px`;
+  };
+  bgList.addEventListener("toggle", placePick);
+  window.addEventListener("resize", placePick);
+  const paintBackground = () => {
+    const picked = Array.isArray(store.settings.background_modes) ? store.settings.background_modes : [];
+    bgTrigger.textContent = `已选 ${picked.length}/${MAX_BACKGROUND} 项`;
+    bgList.replaceChildren(...listeningModes.map(([key, label]) => {
+      const box = el("input", { type: "checkbox", "aria-label": label });
+      box.checked = picked.includes(key);
+      box.disabled = !box.checked && picked.length >= MAX_BACKGROUND;
+      box.onchange = async () => {
+        const next = [...picked];
+        if (box.checked) {
+          if (next.length >= MAX_BACKGROUND) { box.checked = false; return; }
+          next.push(key);
+        } else {
+          const index = next.indexOf(key);
+          if (index >= 0) next.splice(index, 1);
+        }
+        if (!next.length) { box.checked = true; toast("至少保留一种背景模式", "error"); return; }
+        const patch = { background_modes: next };
+        if (!next.includes(store.settings.fullscreen_mode)) patch.fullscreen_mode = next[0];
+        try { await updateSettings(patch); } catch { paintBackground(); }
+      };
+      return el("label", { class: "mode-pick-row" }, box, el("span", {}, label));
+    }));
+  };
+  paintBackground();
+  document.addEventListener("settings-changed", paintBackground);
+  pages.appearance.firstElementChild.append(el("div", { class: "mode-pick" },
+    el("span", { class: "setting-label" }, "启用的背景模式"),
+    el("small", { class: "muted small" }, "在下拉里逐项勾选，最多 6 项；听歌页只展示勾选的模式"),
+    bgTrigger, bgList));
+  // ✨ 侧边栏分页自定义：开关即时生效，设置入口永远保留。
+  const sidebarItems = [["library", "音乐库"], ["ranking", "收听排行"], ["mv", "MV"], ["favorites", "我喜欢"], ["recent", "最近播放"]];
+  const sidebarSection = section("appearance", "侧边栏分页", "按需隐藏左侧入口；“设置”不受影响，随时可以改回来。");
+  const sidebarBoxes = sidebarItems.map(([, label]) => el("input", { type: "checkbox", "aria-label": label }));
+  const syncSidebar = () => {
+    const enabled = store.settings.sidebar_items;
+    sidebarBoxes.forEach((box, i) => {
+      box.checked = !Array.isArray(enabled) || enabled.includes(sidebarItems[i][0]);
+    });
+  };
+  syncSidebar();
+  document.addEventListener("settings-changed", syncSidebar);
+  const commitSidebar = async () => {
+    const enabled = sidebarItems.filter((_, i) => sidebarBoxes[i].checked).map(([key]) => key);
+    if (!enabled.length) { toast("至少保留一个分页", "error"); syncSidebar(); return; }
+    try { await updateSettings({ sidebar_items: enabled }); } catch { syncSidebar(); }
+  };
+  sidebarBoxes.forEach((box, i) => {
+    box.onchange = commitSidebar;
+    sidebarSection.append(row(sidebarItems[i][1], box));
+  });
+  const playback = section("playback", "播放偏好", "改完自动存，不用点保存。");
   playback.append(
-    row("WASAPI 独占输出", bind("wasapi_exclusive", el("input", { id: "set-wasapi-exclusive", type: "checkbox", "aria-label": "WASAPI 独占输出" })), "独占所选设备并绕过 Windows 共享混音，按设备支持的采样率协商（48/44.1/96 kHz 等）。播放期间其他应用可能暂时无法发声；暂停后会自动让出设备，恢复播放时自动重新独占。独占失败会自动切回共享模式，并在其他应用停止、设备重连或切歌时自动切回独占，无需手动来回切换。"),
+    row("独占输出", bind("wasapi_exclusive", el("input", { id: "set-wasapi-exclusive", type: "checkbox", "aria-label": "独占输出" })), el("span", {}, "独占所选设备，绕过 Windows 混音。失败会用共享模式继续放，原因显示在下方。")),
     row("播放顺序", bind("mode", selectInput("默认播放顺序", [["sequential", "顺序播放"], ["repeat-list", "列表循环"], ["repeat-one", "单曲循环"], ["shuffle", "随机播放"]]), undefined, value => api.setMode(value))),
     row("播放速度", bind("speed", selectInput("默认播放速度", [[.75, ".75×"], [1, "1× 标准"], [1.25, "1.25×"], [1.5, "1.5×"], [2, "2×"]]), Number, value => api.setSpeed(value))),
     row("无缝衔接", bind("gapless", el("input", { type: "checkbox", "aria-label": "无缝衔接" }), undefined, value => api.setGapless(value))),
     row("响度均衡（ReplayGain）", bind("replay_gain", el("input", { type: "checkbox", "aria-label": "响度均衡" })), "播放时按标签中的 ReplayGain/R128 增益拉平响度，并以曲目峰值收紧增益防止削波；无标签的曲目不受影响"),
-    row("交叉淡入（毫秒）", bind("crossfade_ms", el("input", { type: "number", min: 0, max: 12000, step: 500, "aria-label": "交叉淡入毫秒" }), Number, value => { if (!Number.isFinite(value) || value < 0 || value > 12000) throw Error("请输入 0–12000 毫秒"); return api.setCrossfade(value); }), "0 为关闭；1000 毫秒等于 1 秒")
+    row("交叉淡入（毫秒）", bind("crossfade_ms", el("input", { type: "number", min: 0, max: 12000, step: 500, "aria-label": "交叉淡入毫秒" }), Number, value => { if (!Number.isFinite(value) || value < 0 || value > 12000) throw Error("请输入 0–12000 毫秒"); return api.setCrossfade(value); }), "0 为关闭；1000 毫秒等于 1 秒"),
+    row("硬件加速", bind("hardware_acceleration", el("input", { type: "checkbox", "aria-label": "硬件加速" })), "用显卡渲染界面，通常更顺；花屏或透明窗异常时关掉试试。改完要从托盘彻底退出再开，收进托盘不算重启")
   );
   const lyrics = section("lyrics", "听歌页歌词");
   pages.lyrics.prepend(lyrics);
@@ -131,5 +197,35 @@ export function initSettingsLayout() {
     row("启动时扫描监控文件夹", bind("auto_scan_on_start", el("input", { type: "checkbox", "aria-label": "启动时扫描监控文件夹" })), "下次启动生效，保留现有歌曲和歌单"),
     row("同曲自动按音质合并", bind("auto_quality_merge", el("input", { type: "checkbox", "aria-label": "同曲自动按音质合并" })), "扫描发现同一首歌的不同版本时，库里只保留音质最高的一条；歌单、收藏与播放统计自动并入"),
   );
-  $("#sound-output").closest("section").querySelector("p").textContent = "核对输出设备、系统单声道与音效增强，或导出诊断信息。";
+  // 精确命中设备策略提示，避免误改同 section 里其他说明文字（原先按结构猜选择器会覆盖 FLAC 段）。
+  const devicePolicyHint = $("#device-policy-hint");
+  if (devicePolicyHint) devicePolicyHint.textContent = "核对输出设备、系统单声道与音效增强，或导出诊断信息。";
+  // ✨ 系统与关于：按 GitHub README 的视觉节奏重排——图标、标题、一句话、徽章、截图，
+  // 去掉重复的文字介绍；这是应用内说明，不做宣传页。
+  const aboutInfo = $("#about-info");
+  if (aboutInfo) {
+    const card = aboutInfo.closest(".settings-card") || aboutInfo.parentElement;
+    const badge = (label, value, color) => el("span", { class: "about-badge" },
+      el("span", { class: "about-badge-key", style: `background:${color}` }, label),
+      el("span", { class: "about-badge-value" }, value));
+    const link = (label, url, glyph) => el("a", { href: url, onclick: event => {
+      event.preventDefault();
+      call(api.openExternalUrl, [url]).catch(error => toast(String(error), "error"));
+    } }, icon(glyph), label);
+    card.replaceChildren(
+      el("div", { class: "about-hero" },
+        el("img", { class: "about-logo", src: "./icons/sonora-app.png", alt: "声屿图标" }),
+        el("h2", {}, "声屿 · SONORA"),
+        el("p", { class: "about-tagline" }, "Windows 本地音乐播放器 · Tauri 2 + Rust · WebView2"),
+        el("div", { class: "about-badges" },
+          badge("platform", "Windows x64", "#0078d4"),
+          badge("stack", "Tauri 2 + Rust", "#24b47e"),
+          badge("version", "0.6.0", "#0976a6"),
+          badge("license", "MIT", "#4c1"))),
+      aboutInfo,
+      el("div", { class: "about-links" },
+        link("GitHub", "https://github.com/xueLan-io/sonora", "external-link"),
+        link("MIT License", "https://github.com/xueLan-io/sonora/blob/main/LICENSE", "file-text"),
+        link("插件 SDK", "https://github.com/xueLan-io/sonora/blob/main/docs/插件%20SDK%20文档.md", "puzzle")));
+  }
 }

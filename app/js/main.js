@@ -1,5 +1,6 @@
 import { createPlayerSync } from "./player-sync.js";
 import { startOnboarding } from "./onboarding.js";
+import { shouldShowWhatsNew, seedVersionIfMissing, startWhatsNew } from "./whats-new.js";
 import { initIcons } from "./icons.js";
 import { initThemedControls } from "./themed-controls.js";
 import { initDesignSystem } from "./design-system.js";
@@ -20,6 +21,7 @@ import { dynamicTheme } from "./theme.js";
 import { libraryView, initDragDrop, importPaths } from "./views/library.js";
 import { playlistsView } from "./views/playlists.js";
 import { equalizerView } from "./views/equalizer.js";
+import { eqDevicesView } from "./views/eq-devices.js";
 import { castView } from "./views/cast.js";
 import { settingsView } from "./views/settings.js";
 import { playerView } from "./player.js";
@@ -33,6 +35,7 @@ import { initVideoPlayback, playVideo, loadVideoSubtitle } from "./video-playbac
 import { mediaKind } from "./video-math.js";
 import { initVideoHistory } from "./video-history-ui.js";
 import { arrive, setHiddenFade } from "./motion.js";
+import { initMiddleScroll } from "./middle-scroll.js";
 
 window.addEventListener("unhandledrejection", (event) => {
   event.preventDefault();
@@ -46,9 +49,11 @@ async function main() {
   initModal();
   initContextMenu();
   initDragDrop();
+  initMiddleScroll();
   initRouter();
   const settings = await api.getSettings();
   setSettings(settings);
+  syncSidebarItems();
   refreshPluginsAvailable();
   await restoreAppearance();
   dynamicTheme.init(settings);
@@ -66,6 +71,13 @@ async function main() {
   $("#btn-library-repair").addEventListener("click", () => navigate("repair"));
   window.__TAURI__.event.listen("settings-updated", event => {
     const { patch, settings: saved } = event.payload;
+    // 输出设备变化后引擎自动套用/恢复了设备曲线：声音换了曲线要说一声，不能让用户莫名其妙。
+    const eqMatch = event.payload.eq_auto_match;
+    if (eqMatch) {
+      toast(eqMatch.restored
+        ? `「${eqMatch.device}」没有匹配的设备曲线，已切回${eqMatch.profile ? `「${eqMatch.profile}」` : "自定义 EQ"}`
+        : `已为「${eqMatch.device}」套用设备曲线「${eqMatch.profile}」`, "info");
+    }
     // 点击穿透开启后歌词窗收不到任何点击，主动告知恢复途径（托盘菜单 / 全局快捷键）
     if (patch.desktop_lyrics) {
       const wasThrough = store.settings.desktop_lyrics?.click_through;
@@ -83,6 +95,7 @@ async function main() {
     document.documentElement.classList.toggle("reduce-motion", !!store.settings.reduce_motion);
   });
   castView.init();
+  eqDevicesView.init();
   await Promise.all([equalizerView.init(), settingsView.init()]);
   initThemedControls();
   initDesignSystem();
@@ -93,8 +106,13 @@ async function main() {
   startPollers();
   await refreshLibrary();
   await playlistsView.refresh();
-  // 首次启动弹出新手引导（完成/跳过都会标记 onboarding_done；设置里可重新查看）
-  if (!store.settings.onboarding_done) startOnboarding();
+  // 版本更新页只在升级后弹一次；新安装静默记录版本。
+  // 老用户首次升到带此逻辑的版本：onboarding_done 已为 true，不会重复看新手引导。
+  if (shouldShowWhatsNew()) startWhatsNew();
+  else {
+    seedVersionIfMissing();
+    if (!store.settings.onboarding_done) startOnboarding();
+  }
   poll(async () => {
     const paths = await api.takeOpenFiles();
     for (const path of paths) {
@@ -105,14 +123,29 @@ async function main() {
   }, 350);
 }
 
+/** 侧边栏分页自定义：设置里关闭的分页即时从左侧消失；当前页被关掉则回到音乐库。 */
+export function syncSidebarItems() {
+  const enabled = store.settings?.sidebar_items;
+  if (!Array.isArray(enabled)) return;
+  for (const button of $$("#sidebar [data-view], #sidebar [data-collection]")) {
+    const key = button.dataset.view || button.dataset.collection;
+    if (key === "settings") continue;
+    button.hidden = !enabled.includes(key);
+  }
+  const active = store.activeView;
+  if (active && ![...enabled, "settings", "equalizer", "eq-devices", "cast", "playlist", "repair"].includes(active)) navigate("library");
+}
+document.addEventListener("settings-changed", syncSidebarItems);
+
 let settingsReturn = "library";
 export function returnFromSettings() { navigate(settingsReturn); }
 export function navigate(view = "library") {
-  const wasSettings = ["settings", "equalizer", "cast"].includes(store.activeView);
-  if (!wasSettings && ["settings", "equalizer", "cast"].includes(view)) settingsReturn = store.activeView || "library";
+  const settingsViews = ["settings", "equalizer", "eq-devices", "cast"];
+  const wasSettings = settingsViews.includes(store.activeView);
+  if (!wasSettings && settingsViews.includes(view)) settingsReturn = store.activeView || "library";
   store.activeView = view;
   // 整页切换一律硬切：交叉淡出会让新旧两页短暂同屏，不同版式叠加必然重影
-  const settings = ["settings", "equalizer", "cast"].includes(view);
+  const settings = settingsViews.includes(view);
   document.body.classList.toggle("settings-open", settings);
   $$(".sidebar-playlist").forEach((b) => {
     const active = view === "playlist" && b.dataset.id === store.activePlaylistId;
@@ -131,15 +164,18 @@ export function navigate(view = "library") {
   const navWasHidden = settingsNav.hidden;
   settingsNav.hidden = !settings;
   if (navWasHidden && !settingsNav.hidden) arrive(settingsNav, { duration: 200, dy: -6 });
+  // 二级设备 EQ 页仍归属「均衡器」标签，导航高亮不跳到别的分页。
+  const activeSettingsView = view === "eq-devices" ? "equalizer" : view;
   $$("[data-settings-view]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.settingsView === view);
+    b.classList.toggle("active", b.dataset.settingsView === activeSettingsView);
     b.setAttribute(
       "aria-current",
-      b.dataset.settingsView === view ? "page" : "false",
+      b.dataset.settingsView === activeSettingsView ? "page" : "false",
     );
   });
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
   if (view === "equalizer") requestAnimationFrame(() => equalizerView.refresh());
+  if (view === "eq-devices") requestAnimationFrame(() => eqDevicesView.refresh());
   if (view === "ranking") rankingView.refresh();
   if (view === "mv") mediaView.refresh();
   if (view === "repair") repairView.refresh();
@@ -257,9 +293,15 @@ function startPollers() {
   window.addEventListener("focus", readState);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) readState(); });
   window.addEventListener("pagehide", () => saveSyncDiagnostic("pagehide"), { once: true });
+  // 引擎每次状态变化都会主动推送；轮询只是丢事件时的兜底。推送正常时把轮询
+  // 放宽到 1 秒——否则每次播放状态都要整页重算两遍（推送一遍、轮询再来一遍）。
   poll(
     readState,
-    () => (document.hidden ? 1200 : 300),
+    () => {
+      if (document.hidden) return 1200;
+      const sync = playbackSync.diagnostics();
+      return Date.now() - sync.lastEventAt < 1500 && !sync.outstanding ? 1000 : 300;
+    },
   );
   poll(
     async () => {

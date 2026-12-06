@@ -61,7 +61,7 @@ const names = [
   "languages",
   "folder-search",
   "lock-open", "lock-keyhole", "mouse-pointer-2", "grip",
-  "undo-2", "scan-line", "maximize-2", "arrow-up-right", "file-audio",
+  "undo-2", "scan-line", "maximize-2", "minimize", "arrow-up-right", "file-audio",
   "locate-fixed", "crosshair", "puzzle",
 ];
 const symbols = names.map((name) => {
