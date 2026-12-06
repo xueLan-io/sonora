@@ -10,9 +10,13 @@
    更后处且同权重，会把 hover 颜色压掉——表现为“悬停只变光标不变色”。 */
 .entity-link.entity-link:hover{text-decoration:underline;text-underline-offset:3px;color:var(--text)}
 .entity-link.entity-link:focus-visible{outline:2px solid var(--primary);outline-offset:2px}.song-artist{display:block}#np-artist{display:block;font-size:12px;margin-top:5px}
-/* 逐段歌手链接：段间保留原分隔符；多段并排可换行，不撑破行布局 */
+/* 逐段歌手链接：段间保留原分隔符，各段可独立点击跳转歌手页 */
 .artist-sep{color:var(--text-muted);font-size:10px}
-.song-text .song-artist,.pt-artist-row{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:1px;min-width:0}
+/* 多歌手并排单行显示：放不下省略号收尾，悬停容器可看完整串（title） */
+/* 多歌手：逐段链接排成单行，超长整体省略；避免每个链接各自 max-width 时挤成乱行。 */
+.song-text .song-artist,.pt-artist-row,#np-artist,#npf-lyrics-artist{display:flex;align-items:baseline;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.song-text .song-artist>.entity-link,.pt-artist-row>.entity-link,#np-artist>.entity-link,#npf-lyrics-artist>.entity-link{flex:0 1 auto;min-width:0}
+.song-text .song-artist>.artist-sep,.pt-artist-row>.artist-sep,#np-artist>.artist-sep,#npf-lyrics-artist>.artist-sep{flex:none;padding:0 3px}
 #np-artist .entity-link,#npf-lyrics-artist .entity-link{font-size:12px}
 .np-artist-links{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.np-text{overflow:hidden}.np-extras{gap:7px}.sound-standard{padding:4px 7px!important;min-height:24px!important;font-size:11px!important;white-space:nowrap}.npf-side.right{gap:7px}
 .volume-control{position:relative;display:flex;align-items:center;flex-shrink:0}.volume-popover{position:absolute;bottom:calc(100% + 14px);left:50%;transform:translate(-50%,6px);width:64px;min-height:202px;padding:20px 12px 10px;display:flex;flex-direction:column;align-items:center;gap:10px;background:var(--bg-elevated);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-m);box-shadow:var(--shadow-2);opacity:0;visibility:hidden;pointer-events:none;transition:opacity 120ms,transform 120ms;z-index:80}.volume-popover:after{content:"";position:absolute;top:100%;left:calc(50% - 7px);border:7px solid transparent;border-top-color:var(--bg-elevated)}.volume-control:before{content:"";position:absolute;bottom:100%;left:-14px;right:-14px;height:18px}.volume-control:hover .volume-popover,.volume-control:focus-within .volume-popover,.volume-control.volume-open .volume-popover{opacity:1;visibility:visible;pointer-events:auto;transform:translate(-50%,0)}
@@ -34,12 +38,82 @@
 .artist-bio-head .bio-source{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .artist-bio-actions{display:flex;gap:8px;flex:none}
 .artist-bio-actions .btn{font-size:12px;padding:5px 10px}
-.artist-bio-text{margin:0;white-space:pre-wrap;line-height:1.8;max-height:190px;overflow:auto}
+/* 歌手简介直接平铺展示：不再套固定高度的滚动容器，长文本由外层详情页自然滚动。 */
+.artist-bio-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8}
 .artist-bio-text.artist-bio-empty{color:var(--text-muted)}
 .artist-bio-input{width:100%;min-height:220px;resize:vertical;font:inherit}
 .shared-song-list{flex:1;min-height:0;overflow:auto;position:relative;outline-offset:-2px}.shared-song-row{display:grid;grid-template-columns:36px 42px minmax(100px,1.3fr) minmax(80px,1fr) 46px 32px 32px;align-items:center;gap:12px;height:64px;padding:8px 12px;border-radius:6px}.shared-song-row:has(.ranking-count){grid-template-columns:36px 42px minmax(100px,1.3fr) minmax(80px,1fr) 70px 46px 32px 32px}.shared-song-row:hover,.shared-song-row.playing{background:var(--bg-hover)}.shared-song-row.playing .song-title{color:var(--text)}.shared-song-name{min-width:0;display:flex;flex-direction:column;gap:5px}.shared-song-name .song-artist{font-size:12px;color:var(--text-secondary)}.shared-song-album{font-size:12px;color:var(--text-secondary)}.shared-index{font-size:12px;color:var(--text-muted);font-variant-numeric:tabular-nums}.ranking-count{font-size:12px;color:var(--text-secondary);text-align:right;font-variant-numeric:tabular-nums}#ranking-list{display:flex;flex:1;min-height:0;flex-direction:column}
 #mv-list{overflow:auto;min-height:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));align-content:start;gap:16px;padding:3px 0 16px}.mv-card{padding:18px;border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);display:flex;flex-direction:column;gap:12px;min-width:0}.mv-card h3{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mv-card .full-path{max-height:68px;overflow:auto;color:var(--text-muted);font-size:11px}.mv-card-icon{aspect-ratio:16/7;background:linear-gradient(120deg,#4b91ff15,#7b9bbd15);border-radius:var(--radius-m);display:grid;place-items:center;color:#7b9bbd}.mv-card-icon .icon{width:36px;height:36px}.mv-card-actions{display:flex;gap:8px;align-items:center;margin-top:auto}.mv-bindings{display:flex;gap:5px;flex-wrap:wrap}.mv-bindings .badge{max-width:180px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mv-player{width:100%;max-height:65vh;background:#000;border-radius:var(--radius-m)}.modal:has(.mv-player){width:min(1000px,90vw);max-width:1000px}.mv-song-picker{max-height:50vh;overflow:auto;margin-top:12px}.mv-song-option{display:flex;flex-direction:column;gap:5px;padding:10px;width:100%;border-radius:6px;text-align:left}.mv-song-option:hover{background:var(--bg-hover)}#repair-report{overflow:auto;min-height:0;display:flex;flex-direction:column;gap:12px}.repair-row{border:1px solid var(--border);border-radius:var(--radius-m);padding:16px;display:flex;flex-direction:column;gap:9px}.repair-row h3{font-size:14px}.repair-row>.btn{align-self:flex-end}.repair-path{display:grid;grid-template-columns:48px minmax(0,1fr);gap:10px;line-height:1.8}.repair-path code{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font-size:12px}
-html.has-custom-background body{background-image:linear-gradient(#111b,#111b),var(--custom-background);background-size:cover;background-position:center}html.has-custom-background #app,html.has-custom-background #main{background:transparent}html.has-custom-background #sidebar{background:#17191ee8}html.has-custom-background #player-bar,html.has-custom-background .app-titlebar{background:#15171ceb}html.has-custom-background .library-toolbar,html.has-custom-background .view-header{background:transparent}html.has-custom-background .track-table thead{background:#202329f5}html.has-custom-background .track-table tbody{background:#171a20cf}html.has-custom-background 
+/* 静态壁纸：整图等比缩小到窗口内（不裁切），外围用同图模糊铺底，压暗层保证文字可读。 */
+html.has-custom-background{background:#08090b}
+html.has-custom-background body{background-image:linear-gradient(rgba(8,9,11,.58),rgba(8,9,11,.58)),var(--custom-background);background-size:100% 100%,contain;background-repeat:no-repeat;background-position:center;background-color:transparent}
+html.has-custom-background::before{content:"";position:fixed;inset:-5vw;z-index:-4;pointer-events:none;background-image:var(--custom-background);background-size:cover;background-position:center;filter:blur(42px) brightness(.62);opacity:.55}
+html.has-custom-background #app,html.has-custom-background #main{background:transparent}html.has-custom-background #sidebar{background:#17191ee8}html.has-custom-background #player-bar,html.has-custom-background .app-titlebar{background:#15171ceb}html.has-custom-background .library-toolbar,html.has-custom-background .view-header{background:transparent}html.has-custom-background .track-table thead{background:#202329f5}html.has-custom-background .track-table tbody{background:#171a20cf}
+/* 动态壁纸：视频层固定在最底层静音循环，等比缩小完整显示；主界面透明化并保留可读面板。 */
+#wallpaper-video.wallpaper-video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;object-position:center;z-index:-3;pointer-events:none;background:transparent}
+.wallpaper-video[hidden]{display:none}
+/* scene 壁纸：WebGL2 画布与视频层同级，铺满窗口、不接收指针事件（视差由脚本读全局坐标）。 */
+#wallpaper-scene.wallpaper-scene{position:fixed;inset:0;width:100%;height:100%;z-index:-3;pointer-events:none;background:#08090b}
+.wallpaper-scene[hidden]{display:none}
+/* 壁纸留在应用后面：用一层轻暗幕 + 内容表面适配保证可读性，不把背景做成不透明。 */
+html.has-video-background #app::before{content:'';position:fixed;inset:0;z-index:-2;pointer-events:none;background:linear-gradient(120deg,rgba(6,6,9,.42),rgba(6,6,9,.30) 46%,rgba(6,6,9,.46))}
+html.has-video-background{background:#08090b}
+html.has-video-background body{background:transparent}
+html.has-video-background #app,html.has-video-background #main{background:transparent}
+html.has-video-background #sidebar{background:#17191ee8}
+html.has-video-background #player-bar,html.has-video-background .app-titlebar{background:#15171ceb}
+/* 只铺一整块连续的内容表面：各元素不再自带底色，避免页头/工具栏/表格一条条色带。 */
+html.has-video-background #main { position: relative; }
+html.has-video-background #main::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  backdrop-filter: blur(8px); border-radius: 12px;
+}
+html.has-video-background .view-header,
+html.has-video-background .library-toolbar,
+html.has-video-background .playlist-song-toolbar,
+html.has-video-background .track-table thead,
+html.has-video-background .track-table tbody,
+html.has-video-background .settings-card,
+html.has-video-background .glass,
+html.has-video-background .tool-section { background: transparent; }
+/* 可读性交给文字阴影与细分隔线，不用底色块。 */
+html.has-video-background .view-header h1,
+html.has-video-background .view-header h2,
+html.has-video-background .playlist-song-toolbar h2,
+html.has-video-background .view-header .muted,
+html.has-video-background .view-header small,
+html.has-video-background .playlist-song-toolbar .muted,
+html.has-video-background .track-table thead th { text-shadow: 0 1px 3px #000, 0 0 12px #000; }
+html.has-video-background .track-table tbody tr { border-bottom: 1px solid rgba(255,255,255,.07); }
+/* 悬停只做轻微提亮，不作为常驻色带。 */
+html.has-video-background .track-table tbody tr:hover { background: color-mix(in srgb, var(--bg-hover) 45%, transparent); }
+html.has-video-background #np-full[data-fullscreen-mode="skin"]{background:transparent}
+/* 浅色主题：暗色幕布、黑字阴影、深色栏底全部换成浅色对应，壁纸透出但不发灰脏。 */
+html[data-theme="light"].has-video-background { background: #f6f7fa; }
+html[data-theme="light"].has-video-background #app::before { background: linear-gradient(120deg,rgba(248,249,252,.58),rgba(248,249,252,.44) 46%,rgba(248,249,252,.60)); }
+html[data-theme="light"].has-video-background #sidebar { background: color-mix(in srgb,#fff 86%,transparent); }
+html[data-theme="light"].has-video-background #player-bar,
+html[data-theme="light"].has-video-background .app-titlebar { background: color-mix(in srgb,#fff 88%,transparent); }
+html[data-theme="light"].has-video-background #main::before { background: color-mix(in srgb,var(--bg) 68%,transparent); }
+html[data-theme="light"].has-video-background .view-header h1,
+html[data-theme="light"].has-video-background .view-header h2,
+html[data-theme="light"].has-video-background .playlist-song-toolbar h2,
+html[data-theme="light"].has-video-background .view-header .muted,
+html[data-theme="light"].has-video-background .view-header small,
+html[data-theme="light"].has-video-background .playlist-song-toolbar .muted,
+html[data-theme="light"].has-video-background .track-table thead th { text-shadow: 0 1px 2px #fff, 0 0 10px #fff; }
+html[data-theme="light"].has-video-background .track-table tbody tr { border-bottom-color: rgba(0,0,0,.09); }
+html[data-theme="light"].has-video-background .track-table tbody tr:hover { background: color-mix(in srgb,var(--bg-hover) 60%,transparent); }
+/* 静态随心换背景的浅色版本：白色薄幕 + 浅色栏底，避免亮图压白字。 */
+html[data-theme="light"].has-custom-background { background: #f6f7fa; }
+html[data-theme="light"].has-custom-background body { background-image: linear-gradient(rgba(248,249,252,.62),rgba(248,249,252,.62)), var(--custom-background); background-size: 100% 100%, contain; background-repeat: no-repeat; background-position: center; }
+html[data-theme="light"].has-custom-background::before { filter: blur(42px) brightness(1.06); opacity: .45; }
+html[data-theme="light"].has-custom-background #sidebar { background: color-mix(in srgb,#fff 86%,transparent); }
+html[data-theme="light"].has-custom-background #player-bar,
+html[data-theme="light"].has-custom-background .app-titlebar { background: color-mix(in srgb,#fff 88%,transparent); }
+html[data-theme="light"].has-custom-background .track-table thead { background: color-mix(in srgb,#fff 92%,transparent); }
+html[data-theme="light"].has-custom-background .track-table tbody { background: color-mix(in srgb,var(--bg) 88%,transparent); }
 /* All five modes use the same lyric DOM and playback controls. */
 .npf-paused .listening-art,.app-in-background .listening-art{animation-play-state:paused!important}.reduce-motion *, .app-in-background *{animation-play-state:paused!important}.reduce-motion *{animation:none!important;transition:none!important;scroll-behavior:auto!important}.reduce-motion .glass-veil{display:none!important}
 @media(max-width:1100px){.library-right-tools #library-search{width:170px}.library-right-tools{gap:5px}.np-extras{gap:3px}.npf-side.right{gap:2px}.npf-inner{padding-left:28px;padding-right:28px}.npf-top-actions{gap:8px}.shared-song-row,.shared-song-row:has(.ranking-count){gap:8px}.entity-hero{gap:20px}}

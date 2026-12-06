@@ -46,14 +46,24 @@ export function setSettings(settings) {
 /** 刷新扩展插件能力缓存并在变化后广播。菜单/面板据此禁用与改写文案，
  *  避免插件停用后界面照旧、点了才知道不可用。 */
 export async function refreshPluginsAvailable() {
-  const available = await api.pluginsAvailable().catch(() => false);
+  const [available, artistInfo] = await Promise.all([
+    api.pluginsAvailable().catch(() => false),
+    api.pluginsHasCapability("artist_info").catch(() => false),
+  ]);
+  store.artistInfoAvailable = artistInfo;
   if (store.pluginsAvailable !== available) {
     store.pluginsAvailable = available;
     document.dispatchEvent(new CustomEvent("plugins-availability-changed", { detail: available }));
   }
+  document.dispatchEvent(new CustomEvent("artist-info-availability-changed", { detail: artistInfo }));
 }
 
 /** 入口构建时的同步判定：null（尚未探测）按可用对待，由功能自身的错误提示兜底。 */
 export function pluginsUsable() {
   return store.pluginsAvailable !== false;
+}
+
+/** 歌手简介入口单独按 artist_info 能力判定，避免有歌词插件就误开按钮。 */
+export function artistInfoUsable() {
+  return store.artistInfoAvailable !== false;
 }

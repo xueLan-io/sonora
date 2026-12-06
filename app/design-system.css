@@ -135,6 +135,7 @@ progress::-webkit-progress-value { background:var(--ui-accent);border-radius:var
 .picker-row input[type=checkbox] { accent-color:var(--ui-accent); }
 .rating-picker { flex-direction:row;flex-wrap:wrap; }
 .rating-picker .btn { min-width:64px; }
+.rating-picker .btn[aria-pressed="true"] { color:var(--text); background:color-mix(in srgb,var(--text) 12%,transparent); opacity:1; cursor:default; }
 #modal .lyrics-download-form { display:grid;grid-template-columns:1fr 1fr auto;align-items:end;gap:12px;margin:0; }
 .lyrics-results { display:flex;flex-direction:column;gap:8px; }
 #modal .lyrics-candidate { padding:14px 16px;border:1px solid var(--ui-line);background:transparent;border-radius:var(--radius-m);text-align:left;display:flex;flex-direction:column;gap:6px;color:var(--text);transition:border-color var(--motion-fast),background var(--motion-fast); }
@@ -240,9 +241,18 @@ progress::-webkit-progress-value { background:var(--ui-accent);border-radius:var
 .recent-video-art { color:var(--ui-accent);border-radius:var(--radius-m);background:color-mix(in srgb,var(--ui-accent) 8%,transparent); }
 .recent-video-resume { display:flex;flex-direction:column;gap:8px;min-width:150px; }
 .recent-video-resume progress { height:3px; }
+#view-equalizer .view-actions { flex-wrap:wrap;justify-content:flex-end; }
 #view-equalizer .eq-panel { border:1px solid var(--ui-line);border-radius:var(--radius-m);background:var(--ui-surface);padding:28px;box-shadow:none; }
 #view-equalizer .eq-description { padding:15px 18px;border-radius:10px;background:color-mix(in srgb,var(--ui-accent) 5%,transparent);font-size:12px; }
-#view-equalizer .eq-gain { color:var(--ui-accent);font-family:var(--mono); }
+#view-equalizer .eq-gain-value { color:var(--ui-accent);font-family:var(--mono); }
+/* EQ 二级页样式已迁到 eq-devices.css */
+/* Wallpaper Engine 壁纸选择列表 */
+.wallpaper-picker { display:flex;flex-direction:column;gap:10px;max-height:60vh;overflow:auto; }
+.wallpaper-option { display:flex;align-items:center;gap:14px;padding:10px 12px;border:1px solid var(--ui-line);border-radius:var(--radius-m);background:var(--ui-surface); }
+.wallpaper-option-preview,.wallpaper-option-empty { width:96px;height:54px;flex:none;border-radius:6px;object-fit:cover;background:color-mix(in srgb,var(--ui-accent) 8%,transparent);display:grid;place-items:center;font-size:11px;color:var(--text-muted); }
+.wallpaper-option-meta { display:flex;flex-direction:column;gap:4px;flex:1;min-width:0; }
+.wallpaper-option-meta strong { font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.wallpaper-option-meta small { font-size:11px;line-height:1.5; }
 #modal .clip-editor { gap:18px; }
 #modal .clip-times { padding:15px;border:1px solid var(--ui-line);border-radius:var(--radius-m);background:color-mix(in srgb,var(--bg) 35%,transparent); }
 #modal .clip-export { background:var(--ui-accent);color:var(--ui-on-accent);border-radius:var(--radius-m); }

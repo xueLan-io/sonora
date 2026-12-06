@@ -63,3 +63,30 @@ img, svg { -webkit-user-drag: none; }
 .preview-halo i { border-radius: 50%; box-shadow: 0 0 0 5px #9771d225, 0 0 18px 9px #c796ef55; }
 .preview-letter i { width: 13%; top: 12%; left: auto; right: 7%; border: 2px dotted #e5cce9; }
 .preview-letter b { left: 9%; right: 14%; top: 42%; font: 12px KaiTi, serif; }
+.preview-mist { background: linear-gradient(180deg, #4c4b60, #23242c 56%, #3b3a48); }
+.preview-mist::after { content: ''; position: absolute; inset: 28% -10%; background: radial-gradient(ellipse 58% 40% at 30% 50%, #ffffff20, transparent), radial-gradient(ellipse 48% 34% at 76% 62%, #ffffff14, transparent); filter: blur(6px); }
+.preview-mist b { left: 22%; right: 22%; top: 42%; font-size: 5px; text-align: center; }
+.preview-star { background: radial-gradient(1px 1px at 18% 22%, #fff9, transparent), radial-gradient(1px 1px at 70% 16%, #fff7, transparent), radial-gradient(1px 1px at 86% 64%, #fff6, transparent), radial-gradient(1px 1px at 34% 78%, #fff8, transparent), linear-gradient(150deg, #1b2033, #080912); }
+.preview-star i { border-radius: 50%; box-shadow: 0 0 0 3px #ffffff18, 0 0 14px 5px #9db8ff44; }
+.preview-star b { font-size: 5px; }
+
+/* 右键菜单：Win11 风格顶部横排图标（高频动作），其余竖排收进子菜单。
+   分隔只靠留白 + 图标条下一条细线，整条菜单稳定在 5 行左右（约 200px）。 */
+#context-menu { min-width: 198px; max-width: min(300px, calc(100vw - 16px)); padding: 6px; }
+#context-menu .menu-tiles { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; padding-bottom: 2px; }
+#context-menu .menu-tile { min-width: 0; min-height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; padding: 6px 2px; border: 1px solid transparent; border-radius: var(--radius-s); background: transparent; color: var(--text-secondary); cursor: pointer; transition: background var(--motion-fast), color var(--motion-fast); }
+#context-menu .menu-tile:hover:not(:disabled), #context-menu .menu-tile[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
+#context-menu .menu-tile:disabled { opacity: .4; cursor: default; }
+#context-menu .menu-tile .icon { width: 17px; height: 17px; }
+#context-menu .menu-tile-fallback { width: 17px; height: 17px; display: grid; place-items: center; font-size: 13px; }
+#context-menu .menu-tile-label { font-size: 10px; line-height: 1.2; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+#context-menu .menu-separator { margin: 6px 4px 4px; }
+#context-menu .menu-item { min-height: 33px; padding: 5px 9px; }
+#context-menu .menu-item-main { display: flex; align-items: center; gap: 9px; min-width: 0; }
+#context-menu .menu-item-main .icon { width: 15px; height: 15px; flex-shrink: 0; color: var(--text-muted); }
+#context-menu .menu-item:hover .menu-item-main .icon { color: var(--text); }
+#context-menu .menu-item-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#context-menu .menu-item.menu-section-start { margin-top: 7px; }
+#context-menu .menu-item.danger { margin-top: 7px; }
+#context-menu[data-input="pointer"] button:focus-visible { outline: none; }
+

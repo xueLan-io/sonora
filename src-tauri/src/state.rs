@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioEngine;
 use crate::db::Db;
+use crate::eq_profiles::{infer_device_kind, legacy_id, EqProfile, EqScope, EqSelection};
 use crate::dlnacast::{CastServer, Renderer};
 
 /// 共享应用状态（Tauri manage）
@@ -60,6 +61,28 @@ pub struct MountInfo {
     pub kind: String, // smb | nfs
 }
 
+/// 已导入的 Wallpaper Engine 壁纸（媒体文件已复制到应用 backgrounds 目录）
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct WallpaperSettings {
+    /// picture | video
+    pub kind: String,
+    pub title: String,
+    pub media_path: String,
+    pub source_folder: Option<String>,
+}
+
+impl Default for WallpaperSettings {
+    fn default() -> Self {
+        Self {
+            kind: String::new(),
+            title: String::new(),
+            media_path: String::new(),
+            source_folder: None,
+        }
+    }
+}
+
 /// 持久化设置（JSON 存于数据库 settings 表）
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Settings {
@@ -71,12 +94,24 @@ pub struct Settings {
     /// 新手引导是否已完成/跳过（完成或跳过都置 true，可在设置里重新查看）。
     #[serde(default)]
     pub onboarding_done: bool,
+    /// 上次看到版本更新页的版本号。新安装为空（静默记录），版本变化时才弹更新页。
+    #[serde(default)]
+    pub last_seen_version: String,
     #[serde(default)]
     pub close_to_tray: bool,
+    /// 左侧导航可见项；默认全部显示，可在 设置 → 外观 中自由开关
+    #[serde(default = "default_sidebar_items")]
+    pub sidebar_items: Vec<String>,
+    /// 听歌页背景模式的可选集合（最多 6 项）
+    #[serde(default = "default_background_modes")]
+    pub background_modes: Vec<String>,
     #[serde(default)]
     pub global_shortcuts: GlobalShortcuts,
     #[serde(default)]
     pub background_image: Option<String>,
+    /// 动态壁纸：picture 走静态背景链路，video 走 WebView 原生循环播放
+    #[serde(default)]
+    pub wallpaper: Option<WallpaperSettings>,
     #[serde(default = "default_speed")]
     pub window_opacity: f64,
     #[serde(default = "default_fullscreen")]
@@ -106,6 +141,10 @@ pub struct Settings {
     pub output_device: Option<String>,
     #[serde(default)]
     pub wasapi_exclusive: bool,
+    /// 禁止独占模式的自动降级/让出（强制独占）：开启后系统音量变化、其他应用出声、
+    /// 暂停或设备波动都不再自动切回共享通道；独占不可用时保持独占配置并提示用户。
+    #[serde(default)]
+    pub disable_exclusive_auto_switch: bool,
     #[serde(default = "default_volume")]
     pub volume: f64,
     #[serde(default)]
@@ -116,6 +155,20 @@ pub struct Settings {
     pub eq: [f64; 10],
     #[serde(default = "default_true")]
     pub eq_enabled: bool,
+    /// 玩家保存/导入的 EQ 曲线（内置曲线来自代码目录，不写进设置）
+    #[serde(default)]
+    pub eq_profiles: Vec<EqProfile>,
+    /// 当前生效曲线的 id；None = 手动自定义
+    #[serde(default)]
+    pub active_eq: Option<String>,
+    /// 切换输出设备时按曲线的 match_names 自动套用
+    #[serde(default = "default_true")]
+    pub eq_auto_match: bool,
+    /// 自动套用设备曲线前的通用选择：切到没有匹配曲线的设备时原样恢复。
+    /// 只在设备曲线生效期间存在，且只由后端维护（补丁里带的值会被规范化掉）；
+    /// 键始终序列化，便于 merge_patch 识别。
+    #[serde(default)]
+    pub eq_restore: Option<EqSelection>,
     #[serde(default)]
     pub crossfade_ms: u32,
     #[serde(default = "default_true")]
@@ -124,6 +177,9 @@ pub struct Settings {
     pub speed: f64,
     #[serde(default = "default_true")]
     pub viz_enabled: bool,
+    /// WebView2 硬件加速（GPU 光栅化与零拷贝）；关闭后仅在全新启动时生效
+    #[serde(default = "default_true")]
+    pub hardware_acceleration: bool,
     /// 响度均衡（ReplayGain）：播放时按标签增益拉平响度并防削波
     #[serde(default = "default_true")]
     pub replay_gain: bool,
@@ -161,6 +217,21 @@ fn default_word_mode() -> String {
     "auto".into()
 }
 
+fn default_sidebar_items() -> Vec<String> {
+    ["library", "ranking", "mv", "favorites", "recent"]
+        .iter()
+        .map(|item| item.to_string())
+        .collect()
+}
+
+/// 听歌页背景模式最多启用 6 项；默认只开启主面板的 6 种。
+fn default_background_modes() -> Vec<String> {
+    ["cover", "large", "vinyl", "disc", "halo", "river"]
+        .iter()
+        .map(|item| item.to_string())
+        .collect()
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct DesktopLyricsSettings {
@@ -186,6 +257,9 @@ pub struct DesktopLyricsSettings {
     pub gradient_angle: u32,
     pub unsung_color: String,
     pub translation_color: String,
+    /// 翻译行跟随已唱渐变（同一色系、略微淡化）；关闭后使用 translation_color 纯色
+    #[serde(default = "default_true")]
+    pub translation_follow: bool,
     pub outline_color: String,
     pub outline_width: f64,
     pub shadow: bool,
@@ -216,6 +290,7 @@ impl Default for DesktopLyricsSettings {
             gradient_angle: 90,
             unsung_color: "#FFFFFF".into(),
             translation_color: "#E5E5EE".into(),
+            translation_follow: true,
             outline_color: "#14131B".into(),
             outline_width: 1.0,
             shadow: true,
@@ -310,9 +385,13 @@ impl Default for Settings {
             video: Default::default(),
             plugin_enable: std::collections::HashMap::new(),
             onboarding_done: false,
+            last_seen_version: String::new(),
             close_to_tray: false,
+            sidebar_items: default_sidebar_items(),
+            background_modes: default_background_modes(),
             global_shortcuts: GlobalShortcuts::default(),
             background_image: None,
+            wallpaper: None,
             window_opacity: 1.0,
             fullscreen_mode: default_fullscreen(),
             reduce_motion: false,
@@ -325,15 +404,21 @@ impl Default for Settings {
             music_folders: Vec::new(),
             output_device: None,
             wasapi_exclusive: false,
+            disable_exclusive_auto_switch: false,
             volume: default_volume(),
             muted: false,
             mode: default_mode(),
             eq: default_eq(),
             eq_enabled: true,
+            eq_profiles: Vec::new(),
+            active_eq: None,
+            eq_auto_match: true,
+            eq_restore: None,
             crossfade_ms: 0,
             gapless: true,
             speed: default_speed(),
             viz_enabled: true,
+            hardware_acceleration: true,
             replay_gain: true,
             smb_user_env: default_smb_user_env(),
             smb_pass_env: default_smb_pass_env(),
@@ -372,8 +457,262 @@ impl Settings {
         db.get_setting("app_settings")
             .ok()
             .flatten()
-            .and_then(|s| serde_json::from_str(&s).ok())
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .map(|mut raw| {
+                migrate_legacy_eq(&mut raw);
+                sanitize_eq_state(serde_json::from_value(raw).unwrap_or_default())
+            })
             .unwrap_or_default()
+    }
+
+    /// 当前生效的曲线是否为设备曲线（解析不到的引用不算）。
+    pub fn on_device_curve(&self) -> bool {
+        self.active_eq
+            .as_deref()
+            .and_then(|id| crate::eq_profiles::resolve(id, &self.eq_profiles))
+            .is_some_and(|profile| profile.scope == EqScope::Device)
+    }
+
+    /// 切换到一组 EQ 选择，并维护“套用设备曲线前的通用选择”：
+    /// 通用 → 设备时记下被顶掉的选择，设备 → 通用时清掉，设备 → 设备保持不变。
+    /// `active_eq` 解析不到时按“自定义”处理，不写入悬空引用。
+    pub fn select_eq(&mut self, gains: [f64; 10], active_eq: Option<String>) {
+        let previous = EqSelection {
+            gains: self.eq,
+            active_eq: self.active_eq.clone(),
+        };
+        let was_device = self.on_device_curve();
+        self.eq = gains;
+        self.active_eq =
+            active_eq.filter(|id| crate::eq_profiles::resolve(id, &self.eq_profiles).is_some());
+        match (was_device, self.on_device_curve()) {
+            (false, true) => self.eq_restore = Some(previous),
+            (_, false) => self.eq_restore = None,
+            (true, true) => {}
+        }
+    }
+
+    /// 补丁只改了 eq / active_eq 时，按迁移前的状态补齐 eq_restore（与 `select_eq` 同一套规则）。
+    pub fn settle_eq_restore(&mut self, previous: &Settings) {
+        match (previous.on_device_curve(), self.on_device_curve()) {
+            (false, true) => {
+                self.eq_restore = Some(EqSelection {
+                    gains: previous.eq,
+                    active_eq: previous.active_eq.clone(),
+                })
+            }
+            (_, false) => self.eq_restore = None,
+            (true, true) => {}
+        }
+    }
+}
+
+/// EQ 的坏数据不应让设置打不开：悬空的 active_eq 退回“自定义”，
+/// 越界的可恢复选择直接丢弃，免得它卡住之后的设置写入。
+fn sanitize_eq_state(mut settings: Settings) -> Settings {
+    if settings
+        .active_eq
+        .as_deref()
+        .is_some_and(|id| crate::eq_profiles::resolve(id, &settings.eq_profiles).is_none())
+    {
+        settings.active_eq = None;
+    }
+    if settings.eq_restore.as_ref().is_some_and(|selection| {
+        selection
+            .gains
+            .iter()
+            .any(|gain| !gain.is_finite() || gain.abs() > crate::eq_profiles::EQ_GAIN_LIMIT)
+    }) {
+        settings.eq_restore = None;
+    }
+    settings
+}
+
+/// 旧版两个 map（预设名 → 增益）在反序列化之前合并进 eq_profiles，并从原始 JSON 删除。
+fn migrate_legacy_eq(raw: &mut serde_json::Value) {
+    let Some(object) = raw.as_object_mut() else {
+        return;
+    };
+    let legacy_presets = object.remove("eq_custom_presets");
+    let legacy_devices = object.remove("eq_device_profiles");
+    let has_profiles = object
+        .get("eq_profiles")
+        .and_then(|v| v.as_array())
+        .is_some_and(|list| !list.is_empty());
+    if has_profiles {
+        return;
+    }
+    let mut profiles: Vec<EqProfile> = Vec::new();
+    for (legacy, scope) in [
+        (&legacy_presets, EqScope::Universal),
+        (&legacy_devices, EqScope::Device),
+    ] {
+        let Some(map) = legacy.as_ref().and_then(|v| v.as_object()) else {
+            continue;
+        };
+        for (name, value) in map {
+            let Some(gains) = gains_from_value(value) else {
+                continue;
+            };
+            profiles.push(EqProfile {
+                id: legacy_id(scope, name),
+                name: name.clone(),
+                scope,
+                source: crate::eq_profiles::EqSource::User,
+                gains,
+                device_kind: if scope == EqScope::Device {
+                    Some(infer_device_kind(name))
+                } else {
+                    None
+                },
+                match_names: Vec::new(),
+                note: String::new(),
+            });
+        }
+    }
+    if !profiles.is_empty() {
+        if let Ok(value) = serde_json::to_value(profiles) {
+            object.insert("eq_profiles".into(), value);
+        }
+    }
+}
+
+fn gains_from_value(value: &serde_json::Value) -> Option<[f64; 10]> {
+    let array = value.as_array()?;
+    if array.len() != 10 {
+        return None;
+    }
+    let mut gains = [0.0f64; 10];
+    for (slot, item) in gains.iter_mut().zip(array) {
+        *slot = item.as_f64()?;
+    }
+    Some(gains)
+}
+
+#[cfg(test)]
+mod eq_migration_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_eq_maps_migrate_into_unified_profiles() {
+        let mut raw: serde_json::Value = serde_json::from_str(
+            r#"{
+                "eq_custom_presets": {"我的流行":[1,2,0,0,0,0,0,0,0,0]},
+                "eq_device_profiles": {"AirPods Pro":[0,1,0,0,0,0,0,0,0,0]}
+            }"#,
+        )
+        .unwrap();
+        migrate_legacy_eq(&mut raw);
+        assert!(raw.get("eq_custom_presets").is_none());
+        assert!(raw.get("eq_device_profiles").is_none());
+        let settings: Settings = serde_json::from_value(raw).unwrap();
+        assert_eq!(settings.eq_profiles.len(), 2);
+        let universal = settings
+            .eq_profiles
+            .iter()
+            .find(|p| p.scope == EqScope::Universal)
+            .unwrap();
+        assert_eq!(universal.id, "user:u:我的流行");
+        let device = settings
+            .eq_profiles
+            .iter()
+            .find(|p| p.scope == EqScope::Device)
+            .unwrap();
+        assert_eq!(device.id, "user:d:AirPods Pro");
+        assert_eq!(
+            device.device_kind,
+            Some(crate::eq_profiles::DeviceKind::Earbuds)
+        );
+    }
+
+    fn device_profile(id: &str, name: &str, keywords: &[&str]) -> EqProfile {
+        EqProfile {
+            id: id.into(),
+            name: name.into(),
+            scope: EqScope::Device,
+            source: crate::eq_profiles::EqSource::User,
+            gains: [1.0; 10],
+            device_kind: Some(crate::eq_profiles::DeviceKind::Earbuds),
+            match_names: keywords.iter().map(|k| k.to_string()).collect(),
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn selecting_a_device_curve_stashes_the_general_choice_and_restoring_clears_it() {
+        let mut settings = Settings::default();
+        settings.eq = [3.0; 10];
+        settings.eq_profiles = vec![
+            device_profile("user:d:1", "AirPods", &["airpods"]),
+            device_profile("user:d:2", "音箱", &["speaker"]),
+        ];
+        // 自定义 → 设备曲线：记下被顶掉的自定义选择。
+        settings.select_eq([1.0; 10], Some("user:d:1".into()));
+        assert_eq!(settings.eq_restore.as_ref().map(|s| s.gains), Some([3.0; 10]));
+        assert_eq!(settings.eq_restore.as_ref().and_then(|s| s.active_eq.clone()), None);
+        // 设备 → 设备：保持第一次记下的通用选择。
+        settings.select_eq([1.0; 10], Some("user:d:2".into()));
+        assert_eq!(settings.eq_restore.as_ref().map(|s| s.gains), Some([3.0; 10]));
+        // 设备 → 自定义：清掉。
+        settings.select_eq([3.0; 10], None);
+        assert!(settings.eq_restore.is_none());
+        // 悬空引用按“自定义”落盘，不会写出无法解析的 active_eq。
+        settings.select_eq([3.0; 10], Some("user:d:missing".into()));
+        assert_eq!(settings.active_eq, None);
+        assert!(!settings.on_device_curve());
+    }
+
+    #[test]
+    fn patches_settle_restore_from_the_pre_patch_state() {
+        let mut base = Settings::default();
+        base.eq = [3.0; 10];
+        base.eq_profiles = vec![device_profile("user:d:1", "AirPods", &["airpods"])];
+        let ten = |value: f64| serde_json::to_value([value; 10]).unwrap();
+        // 只带 eq + active_eq 的补丁：进入设备曲线时自动补齐 eq_restore。
+        let applied = merge(
+            base.clone(),
+            serde_json::json!({"eq": ten(1.0), "active_eq": "user:d:1"}),
+        );
+        assert_eq!(applied.eq_restore.as_ref().map(|s| s.gains), Some([3.0; 10]));
+        // 在设备曲线上只拖滑杆：eq_restore 原样保留。
+        let tweaked = merge(applied.clone(), serde_json::json!({"eq": ten(4.0)}));
+        assert_eq!(tweaked.eq_restore.as_ref().map(|s| s.gains), Some([3.0; 10]));
+        // 离开设备曲线：清掉。
+        let back = merge(tweaked, serde_json::json!({"active_eq": null}));
+        assert!(back.eq_restore.is_none());
+        // 与 EQ 无关的补丁不碰 eq_restore。
+        let mut volume = base.clone();
+        volume.eq_restore = None;
+        let other = merge(volume, serde_json::json!({"volume": 0.8}));
+        assert!(other.eq_restore.is_none());
+    }
+
+    fn merge(mut settings: Settings, patch: serde_json::Value) -> Settings {
+        let previous = settings.clone();
+        let mut value = serde_json::to_value(&settings).unwrap();
+        for (key, item) in patch.as_object().unwrap() {
+            value[key] = item.clone();
+        }
+        settings = serde_json::from_value(value).unwrap();
+        settings.settle_eq_restore(&previous);
+        settings
+    }
+
+    #[test]
+    fn load_sanitizes_dangling_and_out_of_range_eq_state() {
+        let mut settings = Settings::default();
+        settings.active_eq = Some("user:d:deleted".into());
+        settings.eq_restore = Some(EqSelection {
+            gains: [99.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            active_eq: None,
+        });
+        let settings = sanitize_eq_state(settings);
+        assert_eq!(settings.active_eq, None);
+        assert!(settings.eq_restore.is_none());
+        // 合法的可恢复选择原样保留。
+        let mut valid = Settings::default();
+        valid.eq_restore = Some(EqSelection { gains: [3.0; 10], active_eq: None });
+        assert!(sanitize_eq_state(valid).eq_restore.is_some());
     }
 }
 

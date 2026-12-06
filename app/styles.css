@@ -289,12 +289,17 @@ span[data-icon] {
   flex-direction: column;
   min-height: 0;
   flex: 1;
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 .sidebar-section-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 22px 12px 6px;
+  border-top: 1px solid var(--border);
+  margin-top: 14px;
+  padding: 16px 12px 6px;
   color: var(--text-secondary);
   font-size: 12px;
 }
@@ -325,6 +330,7 @@ span[data-icon] {
 #sidebar-footer {
   margin-top: auto;
   padding-top: 16px;
+  border-top: 1px solid var(--border);
 }
 .silent-badge {
   display: flex;
@@ -663,7 +669,28 @@ span[data-icon] {
 .artist-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
+  padding: 2px 0 8px;
+}
+/* 歌手条目之间给一道极淡的分隔，长列表里不靠间距硬撑。 */
+.artist-list .artist-group {
+  position: relative;
+}
+.artist-list .artist-group + .artist-group::before {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: -4px;
+  height: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+.artist-list .artist-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .artist-group .group-checkbox {
   left: 12px;
@@ -1135,6 +1162,17 @@ button.picker-row {
 .seek-hover-tip.show {
   opacity: 1;
 }
+/* 悬停歌词预览：时间在上、原文在下；双语模式也只显示原文，过长省略。 */
+.seek-hover-tip .seek-hover-time { font-variant-numeric: tabular-nums; }
+.seek-hover-tip .seek-hover-lyric {
+  display: block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-secondary);
+  font-variant-numeric: normal;
+}
+.seek-hover-tip .seek-hover-lyric:empty { display: none; }
 .np-extras {
   display: flex;
   align-items: center;
@@ -1225,6 +1263,34 @@ button.picker-row {
   padding: 0;
   margin: 7px 0 0 10px;
   opacity: .75;
+}
+.quality-badge {
+  display: inline-block;
+  flex: none;
+  vertical-align: -4px;
+}
+#npf-tags .quality-badge {
+  margin: 3px 8px 0 2px;
+}
+.song-title > .quality-badge,
+.pt-song-name > .quality-badge {
+  margin-right: 6px;
+}
+.np-quality {
+  display: inline-flex;
+  flex: none;
+  vertical-align: -4px;
+}
+.np-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.np-title-row #np-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .listening-lyrics {
   height: 100%;
@@ -1622,6 +1688,31 @@ button.picker-row {
     padding-top: 8px;
   }
 }
+.mode-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 34px; padding: 10px 0 12px; margin-top: 4px; border-top: 1px solid var(--border); }
+.mode-pick .setting-label { flex: none; }
+.mode-pick .muted.small { flex: 1 1 220px; }
+.mode-pick-trigger { min-width: 110px; }
+.mode-pick-list { position: fixed; inset: auto; margin: 0; padding: 8px; min-width: 190px; border: 1px solid var(--border); border-radius: var(--radius-s); background: var(--bg-elevated); box-shadow: var(--shadow-2); }
+.mode-pick-row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 5px; font-size: 12px; cursor: pointer; }
+.mode-pick-row:hover { background: var(--bg-hover); }
+.mode-pick-row input { accent-color: var(--primary); margin: 0; }
+.export-share { display: flex; flex-direction: column; gap: 12px; min-width: min(360px, 80vw); }
+.export-share-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.export-preview-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.export-preview { display: block; width: 100%; max-height: 320px; object-fit: contain; border: 1px solid var(--border); border-radius: var(--radius-s); background: var(--bg-elevated); }
+.export-preview:not([src]) { display: none; }
+.about-hero { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 10px 0 4px; }
+/* 关于页使用与应用可执行文件完全相同的图标资源，不再用独立 SVG 复刻。 */
+.about-logo { width: 82px; height: 82px; border-radius: 20px; background: transparent; }
+.about-hero h2 { margin: 16px 0 6px; font-size: 24px; font-weight: 650; }
+.about-tagline { margin: 0; color: var(--text-secondary); font-size: 13px; }
+.about-badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; margin: 14px 0 4px; }
+.about-badge { display: inline-flex; overflow: hidden; border-radius: 4px; font-size: 11px; line-height: 20px; }
+.about-badge-key, .about-badge-value { padding: 0 7px; }
+.about-badge-key { color: #fff; font-weight: 650; }
+.about-badge-value { background: #555; color: #fff; }
+.about-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
+#about-info { margin: 12px 0 0; text-align: center; }
 .settings-advanced {
   border: 1px solid var(--border);
   border-radius: var(--radius-m);
@@ -1999,6 +2090,8 @@ body.window-maximized { border:0; }
   .metadata-row .btn {font-size:12px;padding:5px 9px}
 .cover-result>div{min-width:0;overflow-wrap:anywhere}
 .cover-result p{margin:6px 0}
+.cover-duplicate{padding:12px 14px;border:1px solid color-mix(in srgb,var(--danger,#d46060) 35%,transparent);border-radius:var(--radius-m);background:color-mix(in srgb,var(--danger,#d46060) 7%,transparent)}
+.cover-duplicate p{margin:0 0 10px;color:var(--text)}
 /* Local update, format help, and compatibility playback. */
 .update-preview { margin-top: 12px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-m); }
 .update-preview p { white-space: pre-wrap; line-height: 1.7; }
@@ -2014,63 +2107,11 @@ body.window-maximized { border:0; }
 .video-compat-tools { display: flex; gap: 8px; justify-content: center; margin: 8px; }
 [hidden].btn { display: none; }
 
-/* ---------- 新手引导：欢迎幻灯片弹窗 ---------- */
-#onboarding-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 85;
-  background: color-mix(in srgb, #000 55%, transparent);
-  backdrop-filter: blur(7px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  animation: veil-arrive var(--motion-panel) var(--ease-out);
+/* ---------- 新手引导：样式全部在 onboarding-polish.css ---------- */
+
+@keyframes onboarding-song-flash {
+  0% { background: transparent; }
+  22% { background: color-mix(in srgb, var(--ui-accent) 30%, transparent); }
+  100% { background: transparent; }
 }
-.onboarding-card {
-  position: relative;
-  width: min(560px, calc(100vw - 32px));
-  max-height: min(640px, calc(100vh - 48px));
-  display: flex;
-  flex-direction: column;
-  padding: 30px 34px 22px;
-  border-radius: var(--radius-l);
-  background: var(--bg-elevated);
-  border: 1px solid var(--ui-line, var(--border));
-  box-shadow: var(--shadow-3);
-  animation: panel-arrive var(--motion-page) var(--ease-out);
-  overflow: hidden;
-}
-.onboarding-skip { position: absolute; top: 14px; right: 14px; }
-.onboarding-slide { display: flex; flex-direction: column; gap: 12px; overflow: auto; padding: 2px; }
-.onboarding-glyph {
-  width: 78px;
-  height: 78px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--primary) 9%, transparent);
-  color: var(--text);
-  flex-shrink: 0;
-}
-.onboarding-glyph .icon { width: 36px; height: 36px; }
-.onboarding-slide h2 { margin: 4px 0 0; font-size: 21px; line-height: 1.4; }
-.onboarding-body { margin: 0; font-size: 13px; line-height: 1.9; color: var(--text-secondary); }
-.onboarding-points { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
-.onboarding-points li { display: flex; align-items: baseline; gap: 10px; font-size: 13px; line-height: 1.7; }
-.onboarding-point-icon { display: inline-flex; flex-shrink: 0; color: var(--text-secondary); transform: translateY(2px); }
-.onboarding-point-icon .icon { width: 15px; height: 15px; }
-.onboarding-footer { display: flex; align-items: center; gap: 14px; padding-top: 18px; }
-.onboarding-dots { flex: 1; display: flex; justify-content: center; gap: 7px; }
-.onboarding-dot {
-  width: 8px;
-  height: 8px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: var(--border);
-  cursor: pointer;
-  transition: width var(--motion-fast) var(--ease-out), background var(--motion-fast) var(--ease-out);
-}
-.onboarding-dot[aria-current="true"] { width: 22px; border-radius: 5px; background: var(--primary); }
-.onboarding-footer .btn { min-width: 76px; }
+.onboarding-song-flash { animation: onboarding-song-flash 900ms ease-out 1; }

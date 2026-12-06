@@ -417,6 +417,27 @@ pub fn purge_all() -> usize {
     }
 }
 
+/// 应用内只允许打开 http(s) 链接：交给 Windows shell 的默认浏览器，不在 WebView 里拦截。
+#[tauri::command]
+pub fn open_external_url(url: String) -> AppResult<()> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(AppError::Invalid("只支持 http/https 链接".into()));
+    }
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let operation = HSTRING::from("open");
+        let target = HSTRING::from(url);
+        let code = unsafe { ShellExecuteW(None, &operation, &target, None, None, SW_SHOWNORMAL) }.0 as isize;
+        if code <= 32 {
+            return Err(AppError::Other(format!("无法打开链接（ShellExecute {code}）")));
+        }
+    }
+    Ok(())
+}
+
 /// CLI / installer-hook entry (see main.rs): fresh audio + video registration.
 pub fn register_all() -> AppResult<()> {
     register_player_inner(true, true)
@@ -426,11 +447,19 @@ pub fn register_all() -> AppResult<()> {
 pub fn open_default_apps() -> AppResult<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("explorer.exe")
-            .arg("ms-settings:defaultapps?registeredAppUser=Sonora")
-            .creation_flags(0x08000000)
-            .spawn()?;
+        use windows::core::HSTRING;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        // 把 ms-settings: URI 作为参数交给 explorer.exe 会被当作路径解析，
+        // 结果打开“文档”而不是默认应用页；必须交给 shell 协议处理器。
+        let operation = HSTRING::from("open");
+        let uri = HSTRING::from("ms-settings:defaultapps?registeredAppUser=Sonora");
+        let code = unsafe { ShellExecuteW(None, &operation, &uri, None, None, SW_SHOWNORMAL) }.0 as isize;
+        if code <= 32 {
+            return Err(AppError::Other(format!(
+                "无法打开 Windows 默认应用设置（ShellExecute {code}）"
+            )));
+        }
         Ok(())
     }
     #[cfg(not(windows))]

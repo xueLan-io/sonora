@@ -3,6 +3,7 @@
 use tauri::{Emitter, Manager, State};
 
 use crate::audio;
+use crate::eq_profiles::{self, EqCatalog, EQ_GAIN_LIMIT};
 use crate::error::{AppError, AppResult};
 use crate::state::{AppState, Settings};
 use crate::util;
@@ -46,8 +47,11 @@ pub async fn patch_settings(
 
 fn commit_patch(app: &tauri::AppHandle, patch: serde_json::Value) -> AppResult<Settings> {
     let state = app.state::<AppState>();
-    let audio_change =
-        patch.get("output_device").is_some() || patch.get("wasapi_exclusive").is_some();
+    // 强制独占开关也必须触发输出重建：否则用户从“已回退共享”的运行态打开开关时，
+    // 只会禁止以后的自动切换，却不会把当前输出拉回独占，看起来像开关无效。
+    let audio_change = patch.get("output_device").is_some()
+        || patch.get("wasapi_exclusive").is_some()
+        || patch.get("disable_exclusive_auto_switch").is_some();
     // Audio transactions are serialized separately. The settings lock remains
     // available to volume, appearance and folder mutations during driver waits.
     let _audio_guard = if audio_change {
@@ -69,6 +73,13 @@ fn commit_patch(app: &tauri::AppHandle, patch: serde_json::Value) -> AppResult<S
         Settings::load(&state.db)
     };
     let requested = merge_patch(previous.clone(), patch.clone())?;
+    // 必须在输出重建之前让引擎看到新值：否则刚打开开关的那次重建仍会按旧值
+    // 回退共享，用户就会看到“开关开了却还是受系统音量控制”。
+    state
+        .engine
+        .shared
+        .exclusive_auto_switch_disabled
+        .store(requested.disable_exclusive_auto_switch, std::sync::atomic::Ordering::Relaxed);
     let (previous_output, patch) = if audio_change {
         let switch = state
             .engine
@@ -150,6 +161,12 @@ fn commit_patch(app: &tauri::AppHandle, patch: serde_json::Value) -> AppResult<S
 #[tauri::command]
 pub async fn plugins_available() -> bool {
     crate::plugins::available()
+}
+
+/// 是否存在启用的插件提供指定能力（如 artist_info），供入口按钮精确置灰。
+#[tauri::command]
+pub async fn plugins_has_capability(capability: String) -> bool {
+    !crate::plugins::enabled_with_capability(&capability).is_empty()
 }
 
 /// 插件管理页的状态信息：每个插件一条（名称/版本/能力/开关/路径）。
@@ -299,8 +316,8 @@ fn finish_output_change(
     }
 }
 
-fn merge_patch(settings: Settings, patch: serde_json::Value) -> AppResult<Settings> {
-    let mut value = serde_json::to_value(settings).map_err(|e| AppError::Other(e.to_string()))?;
+fn merge_patch(previous: Settings, patch: serde_json::Value) -> AppResult<Settings> {
+    let mut value = serde_json::to_value(&previous).map_err(|e| AppError::Other(e.to_string()))?;
     let fields = patch
         .as_object()
         .ok_or_else(|| AppError::Invalid("设置格式错误".into()))?;
@@ -313,8 +330,10 @@ fn merge_patch(settings: Settings, patch: serde_json::Value) -> AppResult<Settin
         }
         value[key] = v.clone();
     }
-    let settings: Settings =
+    let mut settings: Settings =
         serde_json::from_value(value).map_err(|e| AppError::Invalid(e.to_string()))?;
+    // EQ 补丁只带 eq / active_eq：按迁移前的状态补齐“套用设备曲线前的通用选择”。
+    settings.settle_eq_restore(&previous);
     validate(&settings)?;
     Ok(settings)
 }
@@ -327,14 +346,56 @@ fn validate(settings: &Settings) -> AppResult<()> {
         .validate()
         .map_err(AppError::Invalid)?;
     if !["dark", "light", "custom", "system"].contains(&settings.theme.as_str())
-        || !["cover", "large", "skin", "vinyl", "disc", "halo", "letter", "river"]
-            .contains(&settings.fullscreen_mode.as_str())
+        || ![
+            "cover", "large", "skin", "vinyl", "disc", "halo", "letter", "river", "mist", "star",
+        ]
+        .contains(&settings.fullscreen_mode.as_str())
         || !["original", "bilingual"].contains(&settings.lyric_mode.as_str())
         || !["auto", "line"].contains(&settings.word_mode.as_str())
         || !settings.window_opacity.is_finite()
         || !(0.5..=1.0).contains(&settings.window_opacity)
     {
         return Err(AppError::Invalid("外观或歌词显示设置无效".into()));
+    }
+    if settings
+        .eq
+        .iter()
+        .any(|gain| !gain.is_finite() || !(-EQ_GAIN_LIMIT..=EQ_GAIN_LIMIT).contains(gain))
+    {
+        return Err(AppError::Invalid("EQ 增益必须在 −12 到 +12 dB 之间".into()));
+    }
+    let mut profile_ids = std::collections::HashSet::new();
+    for profile in &settings.eq_profiles {
+        profile.validate()?;
+        if profile.source != eq_profiles::EqSource::User {
+            return Err(AppError::Invalid("设置中只能保存玩家 EQ 曲线".into()));
+        }
+        if !profile_ids.insert(profile.id.as_str()) {
+            return Err(AppError::Invalid(format!("EQ 曲线标识重复：{}", profile.id)));
+        }
+    }
+    if let Some(id) = &settings.active_eq {
+        if eq_profiles::resolve(id, &settings.eq_profiles).is_none() {
+            return Err(AppError::Invalid("当前 EQ 曲线不存在".into()));
+        }
+    }
+    if settings.eq_restore.as_ref().is_some_and(|selection| {
+        selection
+            .gains
+            .iter()
+            .any(|gain| !gain.is_finite() || !(-EQ_GAIN_LIMIT..=EQ_GAIN_LIMIT).contains(gain))
+    }) {
+        return Err(AppError::Invalid(
+            "可恢复的 EQ 选择增益必须在 −12 到 +12 dB 之间".into(),
+        ));
+    }
+    if let Some(wallpaper) = &settings.wallpaper {
+        if !["picture", "video", "scene"].contains(&wallpaper.kind.as_str()) {
+            return Err(AppError::Invalid("动态壁纸类型无效".into()));
+        }
+        if wallpaper.media_path.trim().is_empty() {
+            return Err(AppError::Invalid("动态壁纸路径不能为空".into()));
+        }
     }
     Ok(())
 }
@@ -375,7 +436,9 @@ mod tests {
     }
     #[test]
     fn listening_modes_roundtrip_and_invalid_mode_is_rejected() {
-        for mode in ["cover", "large", "skin", "vinyl", "disc", "halo", "letter", "river"] {
+        for mode in [
+            "cover", "large", "skin", "vinyl", "disc", "halo", "letter", "river", "mist", "star",
+        ] {
             let s = merge_patch(
                 Settings::default(),
                 serde_json::json!({"fullscreen_mode":mode}),
@@ -413,6 +476,33 @@ mod tests {
     fn patch_rejects_folder_overwrite_and_unknown_fields() {
         assert!(merge_patch(Settings::default(), serde_json::json!({"music_folders":[]})).is_err());
         assert!(merge_patch(Settings::default(), serde_json::json!({"unknown":1})).is_err());
+    }
+    #[test]
+    fn eq_restore_is_server_managed_and_its_gains_are_bounded() {
+        let flat = [0.0; 10];
+        // 键始终可识别；但它只由后端维护——不在设备曲线上时，补丁里带的值会被清掉。
+        assert!(merge_patch(Settings::default(), serde_json::json!({"eq_restore": null})).is_ok());
+        let patched = merge_patch(
+            Settings::default(),
+            serde_json::json!({"eq_restore": {"gains": flat, "active_eq": null}}),
+        )
+        .unwrap();
+        assert!(patched.eq_restore.is_none());
+        // 整体保存（save_settings）直接走校验：越界增益被拒绝。
+        let mut over = flat;
+        over[3] = 12.5;
+        let mut settings = Settings::default();
+        settings.eq_restore = Some(eq_profiles::EqSelection {
+            gains: over,
+            active_eq: None,
+        });
+        assert!(validate(&settings).is_err());
+        // 解析不到的 active_eq 补丁直接拒绝，不会写进设置。
+        assert!(merge_patch(
+            Settings::default(),
+            serde_json::json!({"active_eq": "user:u:missing"})
+        )
+        .is_err());
     }
 }
 
@@ -545,13 +635,10 @@ pub fn viz_enabled(state: State<'_, AppState>) -> bool {
         .load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// EQ 内置预设（名称 + 十段增益）
+/// EQ 内置曲线目录：通用 + 设备，供外层模板页和里层设备页共用。
 #[tauri::command]
-pub fn eq_presets() -> Vec<(String, [f64; 10])> {
-    crate::audio::eq::EQ_PRESETS
-        .iter()
-        .map(|(name, gains)| (name.to_string(), *gains))
-        .collect()
+pub fn eq_catalog() -> EqCatalog {
+    eq_profiles::builtin_catalog()
 }
 
 /// 十段 EQ 频点（Hz）

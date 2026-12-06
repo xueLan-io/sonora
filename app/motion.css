@@ -101,3 +101,29 @@ body.listening-open .app-titlebar { opacity: 0; visibility: hidden; transition: 
   30%, 60% { background-color: transparent; }
 }
 .locate-flash { animation: locate-flash 1200ms var(--ease-out) 1; }
+
+/* 中键拖拽平移：接管后给出抓手光标，替代 Chromium 自动滚动的双箭头。 */
+body.middle-panning,body.middle-panning * { cursor: grabbing !important; }
+
+/* ---------- 队列变更反馈：告知“已安排”，落点脉冲 ---------- */
+.queue-flight {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--bg);
+  font-size: 11px;
+  font-weight: 650;
+  box-shadow: 0 6px 18px #0007;
+  will-change: transform, opacity;
+}
+.queue-bump { animation: queue-bump 620ms var(--ease-out); }
+@keyframes queue-bump { 0% { transform: scale(1); } 32% { transform: scale(1.18); } 100% { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .queue-bump { animation: none; } }

@@ -32,6 +32,15 @@ async function audioAction(command, args = {}) {
   return invoke(command,args);
 }
 
+/** 新 EQ 曲线 id 里的 UUID：优先走后端命令，拿不到时退回 WebView 自带的实现。 */
+export async function newUuid() {
+  try {
+    const uuid = await api.newUuid();
+    if (typeof uuid === "string" && uuid) return uuid;
+  } catch { /* 退回 crypto.randomUUID */ }
+  return crypto.randomUUID();
+}
+
 // ---- 各领域命令 ----
 export const api = {
   openVideo: open => invoke("open_video", { open }),
@@ -61,6 +70,8 @@ export const api = {
   cancelMetadataBatch: id => invoke("cancel_metadata_batch", { id }),
   setTrackCover: (id, url) => invoke("set_track_cover", { id, url }),
   importTrackCover: id => invoke("import_track_cover", { id }),
+  pickCoverImage: () => invoke("pick_cover_image"),
+  setPlaylistTrackCover: (playlistId, trackId, source, force) => invoke("set_playlist_track_cover", { playlistId, trackId, source, force }),
   decryptInfo: () => invoke("decrypt_info"),
   getDecryptProgress: () => invoke("get_decrypt_progress"),
   startDecrypt: (paths, outputDir, autoImport) => invoke("start_decrypt", { paths, outputDir, autoImport }),
@@ -78,10 +89,15 @@ export const api = {
   forgetVideo: (id) => invoke("forget_video", { id }),
   pickVideo: () => invoke("pick_video"),
   videoThumbnail: (path) => invoke("video_thumbnail", { path }),
+  setVideoThumbnail: (path, image) => invoke("set_video_thumbnail", { path, image }),
+  resetVideoThumbnail: (path) => invoke("reset_video_thumbnail", { path }),
   takeOpenFiles: () => invoke("take_open_files"),
   prepareVideo: (path) => invoke("prepare_video", { path }),
   importBackground: () => invoke("import_background"),
   appearanceStatus: () => invoke("appearance_status"),
+  scanWallpapers: (root) => invoke("scan_wallpapers", { root }),
+  importWallpaper: (folder) => invoke("import_wallpaper", { folder }),
+  prepareScene: (folder) => invoke("prepare_scene_wallpaper", { folder }),
   setWindowOpacity: (value) => invoke("set_window_opacity", { value }),
   getSoundDiagnostics: () => invoke("get_sound_diagnostics"),
   openSoundSettings: (page) => invoke("open_sound_settings", { page }),
@@ -180,6 +196,9 @@ export const api = {
   getLyricsVersions: (id) => invoke("list_lyrics_versions", { id }),
   setLyricsChoice: (id, key) => invoke("set_lyrics_choice", { id, key }),
   exportLyrics: (lyric) => invoke("export_lyrics", { lyric }),
+  saveExportFile: (name, data, binary = false) => invoke("save_export_file", { name, data, binary }),
+  openExternalUrl: (url) => invoke("open_external_url", { url }),
+  coverDataUrl: (path) => invoke("cover_data_url", { path }),
 
   // 元数据与统计
   getTags: (id) => invoke("get_tags", { id }),
@@ -214,6 +233,7 @@ export const api = {
   listAudioDevices: () => invoke("list_audio_devices"),
   currentOutputDevice: () => invoke("current_output_device"),
   pluginsAvailable: () => invoke("plugins_available"),
+  pluginsHasCapability: (capability) => invoke("plugins_has_capability", { capability }),
   pluginsInfo: () => invoke("plugins_info"),
   pluginsToggle: (name, enabled) => invoke("plugins_toggle", { name, enabled }),
   pluginsImport: () => invoke("plugins_import"),
@@ -227,8 +247,11 @@ export const api = {
   coversDir: () => invoke("covers_dir"),
   isSilentMode: () => invoke("is_silent_mode"),
   engineInfo: () => invoke("engine_info"),
-  eqPresets: () => invoke("eq_presets"),
+  eqCatalog: () => invoke("eq_catalog"),
+  newUuid: () => invoke("new_uuid"),
   eqFrequencies: () => invoke("eq_frequencies"),
+  exportEqPresets: (profiles) => invoke("export_eq_presets", { profiles }),
+  importEqPresets: () => invoke("import_eq_presets"),
   setVizEnabled: (enabled) => invoke("set_viz_enabled", { enabled }),
   vizEnabled: () => invoke("viz_enabled"),
 };

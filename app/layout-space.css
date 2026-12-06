@@ -9,9 +9,14 @@ body { --queue-width: 358px; --content-inset: 32px; }
 #view-library > .view-header { max-height: 80px; overflow: clip; transition: max-height 240ms var(--ease-out), margin 240ms var(--ease-out), opacity 180ms var(--ease-out); }
 #view-library.header-collapsed > .view-header:not(:focus-within) { max-height: 0; margin-bottom: 0; opacity: 0; }
 #view-library .library-toolbar { min-height: 36px; transition: min-height 240ms var(--ease-out), margin 240ms var(--ease-out); }
-#view-library.header-collapsed:not(.bulk-active) .library-toolbar:not(:focus-within) { min-height: 0; height: 0; margin-bottom: 0; padding: 0; }
-#view-library.header-collapsed:not(.bulk-active) .library-toolbar:not(:focus-within) > :not(.library-right-tools):not(.column-options) { display: none; }
-#view-library.header-collapsed:not(.bulk-active) .library-toolbar:not(:focus-within) .library-right-tools { position: absolute; right: 0; bottom: calc(100% + 16px); }
+/* 折叠状态不能被按钮焦点切换：排序按钮获得焦点时工具条若从 height:0 弹回，
+   WebView2 会在 mousedown→mouseup 之间把按钮挪走，表现为"第一次点击没反应"；
+   弹层打开后焦点移到 body 上的选项，工具条又折回，弹层就与按钮脱节。
+   这里只让真正需要输入的控件（搜索框等）保持工具条展开；显示列弹层里的
+   复选框也是 input，但勾选它不能让工具条弹回，否则按钮会被挪走且弹层脱节。 */
+#view-library.header-collapsed:not(.bulk-active) .library-toolbar:not(:has(#library-search:focus, textarea:focus, [contenteditable]:focus)) { min-height: 0; height: 0; margin-bottom: 0; padding: 0; }
+#view-library.header-collapsed:not(.bulk-active) .library-toolbar:not(:has(#library-search:focus, textarea:focus, [contenteditable]:focus)) > :not(.library-right-tools):not(.column-options) { display: none; }
+#view-library.header-collapsed:not(.bulk-active) .library-toolbar:not(:has(#library-search:focus, textarea:focus, [contenteditable]:focus)) .library-right-tools { position: absolute; right: 0; bottom: calc(100% + 16px); }
 #view-library.header-collapsed .track-count { visibility: hidden; }
 #library-tabs { flex-shrink: 0; min-height: 36px; margin-bottom: 16px; }
 #library-body, #playlist-detail { margin-right: calc(-1 * var(--content-inset) + 3px); scrollbar-gutter: auto; }
@@ -73,7 +78,7 @@ body #queue-panel { border: 0; border-left: 1px solid color-mix(in srgb, var(--t
 .qi-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .qi-details { min-width: 0; display: flex; flex-direction: column; gap: 5px; padding-right: 3px; transition: padding-right 170ms ease; }
 #queue-panel .qi-title { display: block; flex: none; font-size: 13px; line-height: 1.4; }
-#queue-panel .qi-artist { display: flex; flex: none; width: auto; max-width: 100%; flex-wrap: wrap; align-items: baseline; gap: 1px 3px; font-size: 11px; line-height: 1.4; }
+#queue-panel .qi-artist { display: block; flex: none; width: auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 1.4; }
 /* 队列行内歌手逐段链接：span（按钮内不能嵌 button），但可点击跳歌手页 */
 #queue-panel .qi-artist-link { color: var(--text-secondary); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #queue-panel .qi-artist-link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }

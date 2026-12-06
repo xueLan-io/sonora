@@ -3,6 +3,7 @@ import { $, el, toast, openModal, confirmDialog } from "./ui.js";
 import { store } from "./store.js";
 import { formatTags } from "./tool-ui.js";
 import { startOnboarding } from "./onboarding.js";
+import { startWhatsNew } from "./whats-new.js";
 
 const errorText = error => error?.message || String(error);
 const action = async (button, work) => {
@@ -88,26 +89,27 @@ export async function initSystemExperience() {
   const search = el("input", { type: "search", placeholder: "搜索格式或功能，例如 APE、HEVC、歌词", "aria-label": "搜索格式说明", id: "format-search" });
   const list = el("div", { class: "format-list", id: "format-list" });
   const formats = [
-    ["常见音频", "MP3 / MP2 / MP1 / FLAC / WAV / AIFF / AAC / M4A（含 ALAC）/ OGG Vorbis / CAF", "优先原生解码，兼容组件补充未覆盖的编码。"],
-    ["扩展音频", "APE / WMA / WavPack（WV）/ Musepack（MPC）/ TTA / TAK / Opus / Speex（SPX）/ M4B / AC3 / EAC3 / DTS / AMR / AU / SND / RA / MKA", capability.compat ? "随包兼容组件已就绪；以文件实际编码和组件能力为准。" : "当前缺少兼容组件，需完整便携包或更新包中的 media 目录。"],
-    ["DSD", "DSF / DFF", "原始 DSD 经现有解码器转为 PCM；DST 压缩 DFF 不承诺支持，不是原生 DSD 输出。"],
+    ["常见音频", "MP3 / MP2 / MP1 / FLAC / WAV / AIFF / AAC / M4A（含 ALAC）/ OGG Vorbis / CAF", "直接就能放。"],
+    ["扩展音频", "APE / WMA / WavPack（WV）/ Musepack（MPC）/ TTA / TAK / Opus / Speex（SPX）/ M4B / AC3 / EAC3 / DTS / AMR / AU / SND / RA / MKA", capability.compat ? "兼容组件已就位，认得住这些格式。" : "缺兼容组件，换完整便携包就有了。"],
+    ["DSD", "DSF / DFF", "转成 PCM 播放；DST 压缩的 DFF 暂时放不了。"],
     ["视频容器", (capability.video || []).map(v => v.toUpperCase()).join(" / "), "由随包视频内核直接播放。拖入或双击临时播放，MV 页添加文件或扫描后入库；两种方式都会保存续播位置。"],
-    ["视频编码", "H.264 / HEVC（H.265）/ AV1 / VP8 / VP9 / MPEG-2 / MPEG-4 / WMV / VC-1 / RealVideo", "支持多音轨切换、内嵌字幕及外挂 SRT / ASS。实际播放取决于编码和文件完整性；画面输出最高 1080p，暂不提供光盘菜单或 HDR 色彩管理。"],
+    ["视频编码", "H.264 / HEVC（H.265）/ AV1 / VP8 / VP9 / MPEG-2 / MPEG-4 / WMV / VC-1 / RealVideo", "多音轨和外挂字幕都能切。画面最高 1080p，光盘菜单和 HDR 还没做。"],
     ["视频字幕", "内嵌字幕 / SRT / ASS", "字幕菜单可调整大小、颜色。入库 MV 优先内嵌字幕，无内嵌时读取歌曲与该 MV 关联的外挂字幕；歌曲 LRC 不会套用到 MV。"],
     ["歌词", "LRC / YRC / 已解密 QRC / TTML / 内嵌歌词", "支持双语与真实逐字；无逐字时间时可按行或模拟逐字显示。在线搜索需要网络，保存后的歌词可以离线使用。"],
-    ["标签写入", "以现有标签编辑器和文件容器支持为准", "能播放不等于可写标签；不支持写入时显示错误，原文件保留。兼容组件不参与原文件标签改写。"],
-    ["无重编码剪辑", "WAV PCM / 浮点、MP3 Layer III、原生 FLAC、AAC-LC ADTS", "输出新文件；不扩展到所有可播放格式。M4A / MP4、HE-AAC、DST 等不在原生剪辑范围。"],
-    ["内容与声道限制", "DRM / 损坏文件 / 多声道 / 加密音乐", "不绕过 DRM。音乐输出仍按单声道/双声道处理，超过双声道的音乐明确拒绝；视频兼容播放转换为立体声。音乐解密另有本地客户端和权限条件。"],
+    ["标签写入", "以现有标签编辑器和文件容器支持为准", "写不了会报错，原文件不会被动过。"],
+    ["无重编码剪辑", "WAV PCM / 浮点、MP3 Layer III、原生 FLAC、AAC-LC ADTS", "直接裁出新的文件，不重编码。M4A / MP4、HE-AAC、DST 暂不支持。"],
+    ["内容与声道限制", "DRM / 损坏文件 / 多声道 / 加密音乐", "不碰 DRM。音乐按单声道/双声道输出，超过两声道的会拒播；音乐解密走本地客户端。"],
   ];
   const paint = () => {
     const q = search.value.trim().toLowerCase(); const rows = formats.filter(row => row.join(" ").toLowerCase().includes(q));
     list.replaceChildren(...rows.map(([name, extensions, hint]) => el("article", { class: "format-row" }, el("strong", {}, name), formatTags(extensions.split(/\s*\/\s*/u)), note(hint))));
     if (!rows.length) list.append(note("没有匹配的格式说明。"));
   }; search.oninput = paint; paint();
-  card(help, "格式能力", note(`媒体兼容组件${capability.compat ? "已就绪" : "未就绪"}。扩展名表示可尝试打开的入口，实际播放取决于编码、文件完整性和权限。`), search, list);
+  card(help, "格式能力", note(`兼容组件${capability.compat ? "已就位" : "缺失"}。下面列出的都能试着打开。`), search, list);
   const faq = card(help, "使用指南",
     el("div", { class: "option-row" },
-      el("button", { class: "btn primary", onclick: () => startOnboarding() }, "重新查看新手引导")));
+      el("button", { class: "btn primary", onclick: () => startWhatsNew() }, "查看本版更新"),
+      el("button", { class: "btn", onclick: () => startOnboarding() }, "重看新手引导")));
   faq.lastElementChild.classList.add("onboarding-replay-row");
   for (const [title, content] of [
     ["第一次使用", "先解压完整目录到可写位置，双击 Sonora.exe；从“导入音乐”添加文件或文件夹。需要双击文件用声屿打开时，到“更新与集成”注册并选择 Windows 默认应用。"],

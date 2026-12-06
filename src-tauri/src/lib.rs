@@ -5,6 +5,7 @@ mod commands;
 pub mod db;
 pub mod decrypt;
 mod dlnacast;
+mod eq_profiles;
 mod error;
 mod game_mode;
 pub mod library;
@@ -51,6 +52,50 @@ use crate::audio::{AudioEngine, EngineCommand};
 use crate::db::Db;
 use crate::state::{AppState, Settings};
 
+/// 启动期读取硬件加速开关。WebView2 环境在 `.build()` 时创建，`setup()` 里再改已经太晚；
+/// 这里临时只读打开 redb 后立即释放，避免与 setup 里的 `Db::open` 争抢独占锁。
+/// 首次启动或读取失败按“开启”处理（保持既有 GPU 光栅化/零拷贝行为）。
+fn startup_hardware_acceleration(config: &tauri::Config) -> bool {
+    const SETTINGS_TABLE: redb::TableDefinition<&str, &[u8]> =
+        redb::TableDefinition::new("settings");
+    let mut dirs = Vec::new();
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+    {
+        if exe_dir.join("portable.flag").is_file() {
+            dirs.push(exe_dir.join("data"));
+        }
+    }
+    if let Some(dir) = std::env::var_os("SONORA_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        dirs.push(dir);
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(std::path::PathBuf::from(appdata).join(&config.identifier));
+    }
+    for dir in dirs {
+        let path = dir.join("library.redb");
+        if !path.is_file() {
+            continue;
+        }
+        let enabled = (|| -> Option<bool> {
+            let db = redb::Database::open(&path).ok()?;
+            let tx = db.begin_read().ok()?;
+            let table = tx.open_table(SETTINGS_TABLE).ok()?;
+            let guard = table.get("app_settings").ok()??;
+            let value: serde_json::Value = serde_json::from_slice(guard.value()).ok()?;
+            value.get("hardware_acceleration").and_then(|v| v.as_bool())
+        })();
+        if let Some(enabled) = enabled {
+            return enabled;
+        }
+    }
+    true
+}
+
 pub fn run() {
     let opened_files = commands::video_shell::OpenFiles::default();
     opened_files.push(
@@ -71,6 +116,21 @@ pub fn run() {
         std::fs::create_dir_all(&webview_dir)
             .expect("无法创建便携数据目录，请将程序解压到可写目录后运行");
         std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", webview_dir);
+    }
+
+    // 硬件加速：关闭时追加 Chromium 参数。WebView2 会把环境变量里的参数追加到所有
+    // 共享同一 user data folder 的 WebView（主窗与桌面歌词窗），保证参数一致；
+    // 保留已有的调试参数，不覆盖。仅在全新进程启动时生效。
+    let context = tauri::generate_context!();
+    if !startup_hardware_acceleration(context.config()) {
+        let extra = "--disable-gpu";
+        let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+        let merged = if existing.split_whitespace().any(|arg| arg == extra) {
+            existing
+        } else {
+            format!("{existing} {extra}").trim().to_string()
+        };
+        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", merged);
     }
 
     let mut builder = tauri::Builder::default()
@@ -197,6 +257,12 @@ pub fn run() {
             handle
                 .asset_protocol_scope()
                 .allow_directory(&backgrounds, true)?;
+            // scene 壁纸解包产物（manifest + 纹理）同样整目录授权，重启后仍可加载。
+            let scenes_dir = data_dir.join("scenes");
+            std::fs::create_dir_all(&scenes_dir)?;
+            handle
+                .asset_protocol_scope()
+                .allow_directory(&scenes_dir, true)?;
             if let Some(window) = handle.get_webview_window("main") {
                 if let Err(error) =
                     commands::appearance::set_opacity(&window, settings.window_opacity)
@@ -391,7 +457,11 @@ pub fn run() {
             commands::video::pick_video_files,
             commands::video::index_video_files,
             system_controls::show_main,
+            system_controls::show_main_window,
             system_controls::exit_app,
+            system_controls::tray_action,
+            system_controls::tray_recover_lyrics,
+            system_controls::hide_tray_panel,
             system_controls::set_shortcut_capture,
             game_mode::get_fullscreen_game,
             commands::playback::playback_action,
@@ -405,11 +475,14 @@ pub fn run() {
             commands::decrypt::pick_encrypted_files,
             commands::video_shell::take_open_files,
             commands::video_shell::video_thumbnail,
+            commands::video_shell::set_video_thumbnail,
+            commands::video_shell::reset_video_thumbnail,
             commands::integration::integration_status,
             commands::integration::register_player,
             commands::integration::unregister_player,
             commands::integration::cleanup_legacy,
             commands::integration::open_default_apps,
+            commands::integration::open_external_url,
             commands::integration::format_capabilities,
             commands::video_compat::start_video_compat,
             commands::video_compat::video_compat_progress,
@@ -522,6 +595,13 @@ pub fn run() {
             commands::lyrics::set_lyrics_delay,
             commands::lyrics::adjust_lyrics_delay,
             commands::lyrics::export_lyrics,
+            commands::exports::save_export_file,
+            commands::exports::cover_data_url,
+            commands::eq::export_eq_presets,
+            commands::eq::import_eq_presets,
+            commands::wallpaper::scan_wallpapers,
+            commands::wallpaper::import_wallpaper,
+            commands::scene::prepare_scene_wallpaper,
             commands::lyrics::list_lyrics_versions,
             commands::lyrics::set_lyrics_choice,
             // 插件管理
@@ -536,6 +616,8 @@ pub fn run() {
             commands::covers::search_covers,
             commands::covers::set_track_cover,
             commands::covers::import_track_cover,
+            commands::covers::pick_cover_image,
+            commands::covers::set_playlist_track_cover,
             commands::metadata::write_tags,
             commands::metadata::set_rating,
             commands::metadata::set_favorite,
@@ -563,6 +645,7 @@ pub fn run() {
             commands::settings::list_audio_devices,
             commands::settings::current_output_device,
             commands::settings::plugins_available,
+            commands::settings::plugins_has_capability,
             commands::settings::plugins_info,
             commands::settings::switch_output_mode,
             commands::settings::reconnect_audio_output,
@@ -573,11 +656,11 @@ pub fn run() {
             commands::settings::set_viz_enabled,
             commands::settings::viz_enabled,
             commands::settings::engine_info,
-            commands::settings::eq_presets,
+            commands::settings::eq_catalog,
             commands::settings::eq_frequencies,
             commands::settings::new_uuid,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building sonora")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {

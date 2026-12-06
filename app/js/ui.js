@@ -1,6 +1,7 @@
 // DOM 辅助、Toast、模态框、右键菜单、格式化
 import { decorateDialog } from "./design-system.js";
 import { motionAllowed, EASE_IN } from "./motion.js";
+import { icon } from "./icons.js";
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -92,9 +93,17 @@ export function fmtRating(rating) {
 }
 
 // ---------- Toast ----------
+// 同一条提示在存活期间只保留一个：输出设备巡检会反复推送相同错误，去重避免弹窗堆积。
+const toastByText = new Map();
 export function toast(message, kind = "info", ms, actions = null) {
   const root = $("#toast-root");
   const text = String(message);
+  const live = actions?.length ? null : toastByText.get(text);
+  if (live?.isConnected) {
+    clearTimeout(live._toastTimer);
+    live._toastTimer = setTimeout(live._toastFade, ms ?? (kind === "error" || actions?.length ? 8000 : 3200));
+    return live;
+  }
   // 错误提示停留更久、可复制、悬停不消失；带动作的提示同样延长以便点击；普通提示维持轻量短驻留。
   const t = el("div", { class: `toast ${kind}` }, el("span", { class: "toast-text" }, text));
   if (kind === "error" && !actions?.length) {
@@ -135,12 +144,14 @@ export function toast(message, kind = "info", ms, actions = null) {
     t.style.opacity = "0";
     t.style.transform = "translateY(4px)";
     t.style.transition = "opacity .28s ease-in, transform .28s ease-in";
-    setTimeout(() => t.remove(), 300);
+    setTimeout(() => { t.remove(); toastByText.delete(text); }, 300);
   };
-  let timer = setTimeout(fade, ms ?? (kind === "error" || actions?.length ? 8000 : 3200));
+  t._toastFade = fade;
+  t._toastTimer = setTimeout(fade, ms ?? (kind === "error" || actions?.length ? 8000 : 3200));
+  if (!actions?.length) toastByText.set(text, t);
   if (kind === "error" || actions?.length) {
-    t.addEventListener("mouseenter", () => clearTimeout(timer));
-    t.addEventListener("mouseleave", () => { timer = setTimeout(fade, 4000); });
+    t.addEventListener("mouseenter", () => clearTimeout(t._toastTimer));
+    t.addEventListener("mouseleave", () => { t._toastTimer = setTimeout(fade, 4000); });
   }
 }
 
@@ -293,31 +304,83 @@ export function initModal() {
 }
 
 // ---------- 右键菜单 ----------
+/** 去掉首尾与连续的分隔线：调用方按段拼 "-" 时，空段会叠出两条线。 */
+function tidyRows(items) {
+  const rows = [];
+  for (const item of items) {
+    if (item === "-") {
+      if (!rows.length || rows.at(-1) === "-") continue;
+      rows.push("-");
+    } else rows.push(item);
+  }
+  while (rows.at(-1) === "-") rows.pop();
+  return rows;
+}
+
 export function showContextMenu(x, y, items) {
   const menu = $("#context-menu");
   hideContextMenu(false);
   menu.dataset.contextMenu = "true";
+  // 指针打开的菜单不画焦点环（首个按钮会被自动聚焦），键盘一按就恢复可见焦点。
+  menu.dataset.input = "pointer";
   menu.innerHTML = "";
-  for (const item of items) {
+  // Win11 风格：高频动作收成顶部一排图标，其余竖排。图标条本身算一段，
+  // 因此下面不再补分隔线（以前这里补一条、调用方又给一条，菜单顶部出现双线）。
+  const tiles = items.filter(item => item && item !== "-" && item.tile);
+  const rows = tidyRows(items.filter(item => !(item && item.tile)));
+  if (tiles.length) {
+    const strip = el("div", { class: "menu-tiles", role: "group", "aria-label": "常用操作" });
+    for (const item of tiles) {
+      const button = el("button", {
+        type: "button",
+        class: "menu-tile",
+        role: "menuitem",
+        disabled: item.disabled,
+        title: item.label,
+        "aria-label": item.label,
+      }, item.icon ? icon(item.icon) : el("span", { class: "menu-tile-fallback" }, item.label.slice(0, 1)), el("span", { class: "menu-tile-label" }, item.shortLabel || item.label));
+      if (item.children) {
+        button.setAttribute("aria-haspopup", "menu");
+        button.setAttribute("aria-expanded", "false");
+        const open = () => openSubmenu(button, resolveChildren(item), menu);
+        button.addEventListener("pointerenter", open);
+        button.addEventListener("click", open);
+        button.addEventListener("keydown", e => { if (e.key === "ArrowRight") { e.preventDefault(); open(); document.querySelector(".context-submenu button:not(:disabled)")?.focus(); } });
+      } else {
+        button.addEventListener("pointerenter", () => closeSubmenu());
+        button.addEventListener("click", () => {
+          hideContextMenu();
+          Promise.resolve().then(() => item.action?.()).catch(e => { if (!e.reported) toast(String(e), "error"); });
+        });
+      }
+      strip.append(button);
+    }
+    menu.append(strip);
+    if (rows.length) menu.append(el("div", { class: "menu-separator" }));
+  }
+  for (const item of rows) {
     if (item === "-") {
       menu.append(el("div", { class: "menu-separator" }));
       continue;
     }
+    const label = el("span", { class: "menu-item-main" },
+      item.icon ? icon(item.icon) : null,
+      el("span", { class: "menu-item-label" }, item.label));
     const row = el(
       "button",
       {
         type: "button",
         role: "menuitem",
-        class: `menu-item ${item.danger ? "danger" : ""}`,
+        class: `menu-item ${item.danger ? "danger" : ""} ${item.section ? "menu-section-start" : ""}`,
         disabled: item.disabled,
       },
-      item.label,
+      label,
       item.children ? el("span", { class: "submenu-arrow", "aria-hidden": true }, "›") : null,
     );
     if (item.children) {
       row.setAttribute("aria-haspopup", "menu");
       row.setAttribute("aria-expanded", "false");
-      const open = () => openSubmenu(row, typeof item.children === "function" ? item.children() : item.children);
+      const open = () => openSubmenu(row, resolveChildren(item));
       row.addEventListener("pointerenter", open);
       row.addEventListener("click", open);
       row.addEventListener("keydown", e => { if (e.key === "ArrowRight") { e.preventDefault(); open(); document.querySelector(".context-submenu button:not(:disabled)")?.focus(); } });
@@ -368,7 +431,9 @@ function closeSubmenu() {
       .finished.catch(() => {}).then(() => node.remove());
   } else node.remove();
 }
-function openSubmenu(parent, items) {
+const resolveChildren = item => (typeof item.children === "function" ? item.children() : item.children);
+
+function openSubmenu(parent, items, edge = null) {
   clearTimeout(submenuTimer);
   if (submenuParent === parent) return;
   closeSubmenu(); submenuParent = parent;
@@ -381,7 +446,10 @@ function openSubmenu(parent, items) {
   } }, item.label)));
   document.body.append(node);
   const rect = parent.getBoundingClientRect(), box = node.getBoundingClientRect();
-  node.style.left = `${Math.max(8, rect.right + box.width + 8 <= innerWidth ? rect.right + 3 : rect.left - box.width - 3)}px`;
+  // 横排图标在菜单顶部，若按图标右缘展开会盖住菜单自己的其余行——
+  // 于是按父项纵向对齐、按菜单右缘横向展开（edge 传入菜单本身）。
+  const spine = edge ? edge.getBoundingClientRect() : rect;
+  node.style.left = `${Math.max(8, spine.right + box.width + 8 <= innerWidth ? spine.right + 3 : spine.left - box.width - 3)}px`;
   node.style.top = `${Math.max(8, Math.min(rect.top, innerHeight - box.height - 8))}px`;
   parent.onpointerleave = () => { submenuTimer = setTimeout(closeSubmenu, 240); };
   node.onpointerenter = () => clearTimeout(submenuTimer);
@@ -439,6 +507,7 @@ export function initContextMenu() {
     if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && ["r", "p", "s"].includes(e.key.toLowerCase()))) { e.preventDefault(); return; }
     const activeMenu = e.target.closest?.("[data-context-menu]");
     if (!activeMenu) return;
+    activeMenu.dataset.input = "key";
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -458,6 +527,15 @@ export function initContextMenu() {
             buttons.length;
     buttons[n]?.focus();
   });
+}
+
+// ---------- 对话框回调里的校验 ----------
+/** 提示后抛出“已报告”的错误：promptDialog / confirmDialog / actionButton 会让对话框保持打开。 */
+export function rejectDialog(message) {
+  toast(message, "error");
+  const error = new Error(message);
+  error.reported = true;
+  throw error;
 }
 
 // ---------- 确认对话框 ----------
