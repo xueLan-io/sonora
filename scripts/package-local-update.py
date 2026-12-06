@@ -9,6 +9,13 @@ import importlib.util
 RUNTIME = {"Sonora.exe", "portable.flag", "qkkdecrypt", "qkkdecrypt-source.zip", "docs", "使用说明.txt", "licenses", "media", "THIRD-PARTY-NOTICES.md"}
 ROOT = Path(__file__).resolve().parents[1]
 
+# 更新对话框里给用户看的一句话，一句话讲清这版变了什么；不写实现细节。
+RELEASE_NOTES = {
+    "0.6.0": "壁纸新增 Wallpaper Engine 场景实时渲染；均衡器接上按机型校正的设备曲线并自动匹配；"
+             "独占输出重写，只在播放前和换设备时决定；歌词跟句重写，右键菜单与新手引导重做；"
+             "新增托盘快捷面板、版本更新页与歌单分享导出。完整清单见 CHANGELOG。",
+}
+
 def package(directory: Path, output: Path, version=None):
     directory = directory.resolve(strict=True)
     spec = importlib.util.spec_from_file_location("verify_media", ROOT / "scripts/verify-media.py")
@@ -33,8 +40,9 @@ def package(directory: Path, output: Path, version=None):
         if path.is_file(): files.append({"path": relative.as_posix(), "size": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
     assert any(f["path"] == "Sonora.exe" for f in files)
     assert any(f["path"] == "portable.flag" for f in files)
+    notes = RELEASE_NOTES.get(version, "详见仓库 CHANGELOG。改版本时同步更新本文件里的 RELEASE_NOTES。")
     manifest = {"schema": 1, "product": "Sonora", "platform": "windows-x86_64", "version": version, "min_version": "0.5.0",
-                "notes": "重写视频播放器：主题控制条、进度与音量、快捷键、SRT/ASS 字幕、多音轨、比例旋转、音视频双向进度切换和应用内小窗。区分临时续播与入库 MV 历史，视频偏好全局保存，使用随包独立视频内核。保留 0.5.5 的歌曲列表、歌词、独占输出、榜单队列和解密改进。", "files": files}
+                "notes": notes, "files": files}
     with zipfile.ZipFile(output, "x", zipfile.ZIP_DEFLATED, compresslevel=6, strict_timestamps=False) as z:
         z.writestr("sonora-update.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         for f in files: z.write(directory / f["path"], "payload/" + f["path"])
