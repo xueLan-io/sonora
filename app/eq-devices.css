@@ -1,0 +1,245 @@
+/* 设备 EQ：正面视角设备建模、连接动画与专业调校面板。不做斜二测。 */
+
+#view-eq-devices {
+  --metal-1: #525b6d;
+  --metal-2: #2a3141;
+  --metal-3: #121722;
+  --metal-line: rgba(255, 255, 255, .2);
+}
+html[data-theme="light"] #view-eq-devices {
+  --metal-1: #dbe1ec;
+  --metal-2: #aeb8ca;
+  --metal-3: #8792a8;
+  --metal-line: rgba(255, 255, 255, .75);
+}
+
+/* 视图是纵向 flex：带 overflow:hidden 的面板必须禁止收缩，否则曲线一多舞台会先被压扁而不是让页面滚动 */
+.eq-device-stage {
+  position: relative;
+  display: grid;
+  flex-shrink: 0;
+  grid-template-columns: 180px minmax(170px, 1fr) minmax(240px, 1.25fr);
+  align-items: center;
+  gap: 18px;
+  padding: 18px 20px;
+  margin-bottom: 18px;
+  overflow: hidden;
+}
+.eq-device-stage[data-state="connecting"] .device-art { animation: eq-dev-pop .9s cubic-bezier(.2, .8, .25, 1) both; }
+.eq-device-stage[data-state="connected"] .device-art { animation: eq-dev-breathe 3.2s ease-in-out infinite; }
+.eq-device-stage[data-state="connecting"] .device-art-earbuds .eqd-case-lid { transform-origin: 90px 94px; animation: eqd-lid-up .6s cubic-bezier(.22, 1, .36, 1) .05s both; }
+.eq-device-stage[data-state="connecting"] .device-art-earbuds .eqd-case-cavity { animation: eqd-cavity-open .4s ease-out .1s both; }
+.eq-device-stage[data-state="connecting"] .device-art-earbuds .eqd-bud { animation: eqd-bud-out 1.5s cubic-bezier(.22, 1, .36, 1) .3s both; }
+.eq-device-stage[data-state="connecting"] .device-art-earbuds .eqd-case,
+.eq-device-stage[data-state="connecting"] .device-art-earbuds .eqd-case-back { animation: eqd-case-exit .5s ease-in .75s both; }
+.eq-device-stage[data-state="connected"] .device-art-earbuds .eqd-case,
+.eq-device-stage[data-state="connected"] .device-art-earbuds .eqd-case-back { opacity: 0; }
+.eq-device-stage[data-state="connecting"] .device-art-headphones .eqd-svg { animation: eqd-hp-lift 1s cubic-bezier(.2, .8, .25, 1) both; }
+
+.eq-device-art-wrap { position: relative; display: grid; place-items: center; min-height: 130px; }
+.device-art { position: relative; width: 180px; height: 130px; }
+.eqd-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+
+.eq-device-waves { position: absolute; left: 90px; top: 50%; width: 0; height: 0; pointer-events: none; }
+.eq-device-waves i {
+  position: absolute; left: -42px; top: -42px; width: 84px; height: 84px;
+  border: 2px solid var(--ui-accent); border-radius: 50%; opacity: 0;
+}
+.eq-device-stage[data-state="connecting"] .eq-device-waves i { animation: eq-dev-wave 1.1s ease-out infinite; }
+.eq-device-stage[data-state="connecting"] .eq-device-waves i:nth-child(2) { animation-delay: .18s; }
+.eq-device-stage[data-state="connecting"] .eq-device-waves i:nth-child(3) { animation-delay: .36s; }
+
+/* 连接弹窗：参考手机耳机配对卡片的“上浮 → 搜索 → 配对 → 勾选”分镜 */
+.eq-device-pair {
+  position: absolute; inset: 0; z-index: 3;
+  display: grid; place-items: center;
+  background: color-mix(in srgb, var(--bg) 62%, transparent);
+  backdrop-filter: blur(3px);
+}
+.eq-device-pair[hidden] { display: none; }
+.eq-device-pair-card {
+  display: flex; align-items: center; gap: 16px; min-width: min(400px, 90%);
+  padding: 14px 18px; border: 1px solid var(--ui-line); border-radius: 14px;
+  background: var(--bg-elevated); box-shadow: var(--shadow-1);
+  animation: eqd-sheet-in .4s cubic-bezier(.2, .9, .25, 1) both;
+}
+.eq-device-pair-art .device-art { width: 110px; height: 80px; }
+.eq-device-pair-info { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 6px; }
+.eq-device-pair-info strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eq-device-pair-info span { font-size: 11px; color: var(--text-secondary); }
+.eq-device-pair-progress { height: 4px; border-radius: 4px; background: var(--bg-active); overflow: hidden; }
+.eq-device-pair-progress i {
+  display: block; height: 100%; width: 12%; border-radius: inherit;
+  background: var(--ui-accent); transition: width .5s cubic-bezier(.2, .8, .25, 1);
+}
+.eq-device-pair[data-step="pairing"] .eq-device-pair-progress i { width: 64%; }
+.eq-device-pair[data-step="done"] .eq-device-pair-progress i { width: 100%; }
+.eq-device-pair-check {
+  display: grid; place-items: center; width: 30px; height: 30px; flex: none;
+  border-radius: 50%; background: color-mix(in srgb, #66d39b 22%, transparent);
+  color: #66d39b; font-size: 16px; font-weight: 700;
+  opacity: 0; transform: scale(.4);
+  transition: opacity .25s, transform .35s cubic-bezier(.2, 1.6, .4, 1);
+}
+.eq-device-pair[data-step="done"] .eq-device-pair-check { opacity: 1; transform: scale(1); }
+
+.eq-device-stage-info { min-width: 0; }
+.eq-device-kicker { font-size: 11px; letter-spacing: .12em; color: var(--text-muted); }
+.eq-device-stage-info h2 { margin: 4px 0 6px; font-size: 20px; word-break: break-all; }
+.eq-device-dirty {
+  display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 6px;
+  background: color-mix(in srgb, #e0b45e 18%, transparent); color: #e0b45e; font-size: 11px;
+}
+.eq-device-dirty[hidden] { display: none; }
+.eq-device-stage-info p { margin: 0; line-height: 1.6; }
+.eq-device-connection { display: flex; align-items: center; gap: 8px; margin: 10px 0 12px; font-size: 12px; color: var(--text-secondary); }
+.eq-device-led {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text) 12%, transparent);
+  transition: background .25s, box-shadow .25s;
+}
+.eq-device-stage[data-state="connected"] .eq-device-led { background: #66d39b; box-shadow: 0 0 10px #66d39b; }
+.eq-device-stage-actions { display: flex; gap: 8px; }
+
+.eq-device-stage-curve { min-width: 0; }
+.eq-device-curve {
+  display: block; width: 100%; height: 170px; border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  touch-action: none; cursor: crosshair;
+}
+
+.eq-device-editor { flex-shrink: 0; padding: 18px 20px; margin-bottom: 18px; }
+.eq-device-editor-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.eq-device-editor-head h2 { margin: 0; font-size: 15px; }
+.eq-editor-bands { display: flex; justify-content: space-around; gap: 10px; margin-top: 16px; }
+.eq-editor-band { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 10px; }
+.eq-editor-gain { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--primary); }
+.eq-editor-band input[type="range"] {
+  writing-mode: vertical-lr; direction: rtl; height: 150px; width: 5px;
+  accent-color: var(--ui-accent);
+}
+.eq-editor-freq { font-size: 10px; color: var(--text-secondary); }
+
+.eq-device-list { margin-top: 4px; }
+.eq-device-group-title { display: flex; align-items: baseline; gap: 8px; margin: 22px 0 12px; font-size: 14px; }
+.eq-device-group-title .small { font-weight: normal; }
+.eq-device-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.eq-device-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.eq-device-tag {
+  padding: 1px 7px; border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text-secondary); font-size: 11px; line-height: 1.6;
+}
+/* 匹配信息：只对玩家曲线开放，内置曲线只读 */
+.eq-device-meta {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px;
+  margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--ui-line);
+}
+.eq-device-meta[hidden] { display: none; }
+.eq-device-field { display: flex; flex-direction: column; gap: 6px; }
+.eq-device-field-grow { flex: 1; min-width: min(360px, 100%); }
+.eq-device-field > label { font-size: 11px; color: var(--text-secondary); }
+.eq-device-match-row { display: flex; gap: 8px; }
+.eq-device-match-row input {
+  flex: 1; min-width: 0; height: 36px; padding: 0 12px;
+  border: 1px solid var(--ui-line); border-radius: var(--radius-m);
+  background: color-mix(in srgb, var(--ui-surface) 82%, transparent);
+  color: var(--text); font: inherit; font-size: 12px;
+}
+.eq-device-match-row input:focus {
+  border-color: var(--ui-accent); outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 12%, transparent);
+}
+.eq-device-match-row .btn { flex: none; }
+.eq-device-meta-hint { flex-basis: 100%; margin: 0; line-height: 1.6; }
+.eq-device-card {
+  display: grid; grid-template-columns: 56px 1fr; column-gap: 12px; row-gap: 8px;
+  padding: 14px; cursor: pointer; outline: none;
+  transition: border-color .2s, transform .2s;
+}
+.eq-device-card:hover { border-color: color-mix(in srgb, var(--ui-accent) 45%, var(--ui-line)); transform: translateY(-1px); }
+.eq-device-card:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+.eq-device-card.active { border-color: var(--ui-accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 60%, transparent); }
+.eq-device-thumb {
+  position: relative; grid-row: 1 / span 2; width: 56px; height: 52px;
+  overflow: hidden; border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--bg-active) 55%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-line) 60%, transparent);
+}
+.eq-device-thumb .device-art {
+  position: absolute; left: 50%; top: 50%;
+  transform: translate(-50%, -50%) scale(.42);
+}
+.eq-device-card-meta { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.eq-device-card-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.eq-device-card-meta small { font-size: 11px; }
+.eq-device-mini { width: 100%; height: 34px; overflow: visible; }
+.eq-device-mini path { fill: none; stroke: var(--ui-accent); stroke-width: 1.6; vector-effect: non-scaling-stroke; }
+.eq-device-card-actions { grid-column: 2; display: flex; gap: 6px; flex-wrap: wrap; }
+.eq-device-card-actions .btn { padding: 4px 9px; font-size: 11px; }
+.eq-device-empty { padding: 32px; text-align: center; border: 1px dashed var(--ui-line); border-radius: var(--radius-m); }
+
+@keyframes eq-dev-pop {
+  0% { opacity: 0; transform: translateY(20px); }
+  55% { opacity: 1; transform: translateY(-6px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+@keyframes eq-dev-wave {
+  0% { transform: scale(.35); opacity: .8; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+@keyframes eq-dev-breathe {
+  0%, 100% { filter: drop-shadow(0 0 4px color-mix(in srgb, var(--ui-accent) 30%, transparent)); }
+  50% { filter: drop-shadow(0 0 14px color-mix(in srgb, var(--ui-accent) 60%, transparent)); }
+}
+@keyframes eqd-sheet-in {
+  from { opacity: 0; transform: translateY(26px) scale(.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+/* 开盖 → 耳机从盒中升出 → 盒子退场；translate/scale 不覆盖 SVG 自身 transform */
+@keyframes eqd-lid-up {
+  0% { transform: translateY(0) scaleY(1); }
+  40% { transform: translateY(-7px) scaleY(.86); }
+  100% { transform: translateY(-26px) scaleY(.5); }
+}
+@keyframes eqd-cavity-open {
+  from { opacity: .1; }
+  to { opacity: .95; }
+}
+@keyframes eqd-bud-out {
+  0% { translate: 0 62px; opacity: 0; }
+  25% { opacity: .4; }
+  50% { translate: 0 20px; opacity: .9; }
+  72% { translate: 0 -10px; opacity: 1; }
+  86% { translate: 0 2px; }
+  100% { translate: 0 0; opacity: 1; }
+}
+@keyframes eqd-case-exit {
+  from { translate: 0 0; scale: 1; opacity: 1; }
+  to { translate: 0 0; scale: .92; opacity: 0; }
+}
+@keyframes eqd-hp-lift {
+  0% { transform: translateY(10px) scale(.94); }
+  55% { transform: translateY(-5px) scale(1.02); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 980px) {
+  .eq-device-stage { grid-template-columns: 140px 1fr; }
+  .eq-device-stage-curve { grid-column: 1 / -1; }
+  .eq-device-waves { left: 70px; }
+  .eq-device-art-wrap .device-art { transform: scale(.8); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .eq-device-stage[data-state="connecting"] .device-art,
+  .eq-device-stage[data-state="connecting"] .device-art .eqd-bud,
+  .eq-device-stage[data-state="connecting"] .eqd-case-lid,
+  .eq-device-stage[data-state="connecting"] .eqd-case-cavity,
+  .eq-device-stage[data-state="connecting"] .eqd-case,
+  .eq-device-stage[data-state="connecting"] .eqd-case-back,
+  .eq-device-stage[data-state="connecting"] .eqd-svg,
+  .eq-device-stage[data-state="connecting"] .eq-device-waves i,
+  .eq-device-stage[data-state="connected"] .device-art,
+  .eq-device-pair-card { animation: none; }
+  .eq-device-pair-progress i, .eq-device-pair-check, .eq-device-card { transition: none; }
+}

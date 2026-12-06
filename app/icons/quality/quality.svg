@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+<symbol id="quality-vip" viewBox="0 0 24 24">
+  <path stroke="#FFB300" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="8" font-weight="700" textLength="14" lengthAdjust="spacingAndGlyphs" fill="#FFB300">VIP</text>
+</symbol>
+<symbol id="quality-hires-gold" viewBox="0 0 24 24">
+  <path stroke="#FFD166" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="11.2" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="10" font-weight="700" textLength="11" lengthAdjust="spacingAndGlyphs" fill="#FFD166">HR</text>
+  <path stroke="#FFD166" d="M8.6 6.8H11.2M12.8 6.8H15.4"/>
+  <path fill="#FFD166" stroke="none" d="M19.4 6.1L20 7.3L21.2 7.9L20 8.5L19.4 9.7L18.8 8.5L17.6 7.9L18.8 7.3Z"/>
+</symbol>
+<symbol id="quality-hires" viewBox="0 0 24 24">
+  <path stroke="#D4A857" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="11.2" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="10" font-weight="700" textLength="11" lengthAdjust="spacingAndGlyphs" fill="#D4A857">HR</text>
+  <path stroke="#D4A857" d="M8.6 6.8H11.2M12.8 6.8H15.4"/>
+</symbol>
+<symbol id="quality-mqa" viewBox="0 0 24 24">
+  <path stroke="#FF8C42" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="8" font-weight="700" textLength="14" lengthAdjust="spacingAndGlyphs" fill="#FF8C42">MQA</text>
+</symbol>
+<symbol id="quality-dsd" viewBox="0 0 24 24">
+  <path stroke="#F5A524" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="8" font-weight="700" textLength="14" lengthAdjust="spacingAndGlyphs" fill="#F5A524">DSD</text>
+</symbol>
+<symbol id="quality-sq" viewBox="0 0 24 24">
+  <path stroke="#00C2D1" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="10" font-weight="700" textLength="12" lengthAdjust="spacingAndGlyphs" fill="#00C2D1">SQ</text>
+</symbol>
+<symbol id="quality-lossless" viewBox="0 0 24 24">
+  <path stroke="#2DBE72" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="8.4" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="11" font-weight="700" textLength="5" lengthAdjust="spacingAndGlyphs" fill="#2DBE72">L</text>
+  <path stroke="#2DBE72" d="M11.4 12.2H12.2L13 10.2L14 14.6L15 11.6L16 12.2H17.8"/>
+</symbol>
+<symbol id="quality-flac" viewBox="0 0 24 24">
+  <path stroke="#34C759" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="10" font-weight="700" textLength="12" lengthAdjust="spacingAndGlyphs" fill="#34C759">FL</text>
+</symbol>
+<symbol id="quality-hq" viewBox="0 0 24 24">
+  <path stroke="#A8D93C" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="10" font-weight="700" textLength="12" lengthAdjust="spacingAndGlyphs" fill="#A8D93C">HQ</text>
+</symbol>
+<symbol id="quality-normal" viewBox="0 0 24 24">
+  <path stroke="#8E8E93" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="8" font-weight="700" textLength="14" lengthAdjust="spacingAndGlyphs" fill="#8E8E93">STD</text>
+</symbol>
+<symbol id="video-hd" viewBox="0 0 24 24">
+  <path stroke="#8BA3BE" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="10" font-weight="700" textLength="12" lengthAdjust="spacingAndGlyphs" fill="#8BA3BE">HD</text>
+</symbol>
+<symbol id="video-fhd" viewBox="0 0 24 24">
+  <path stroke="#5B8FD6" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="8" font-weight="700" textLength="14" lengthAdjust="spacingAndGlyphs" fill="#5B8FD6">FHD</text>
+</symbol>
+<symbol id="video-2k" viewBox="0 0 24 24">
+  <path stroke="#3D8BFF" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="10" font-weight="700" textLength="12" lengthAdjust="spacingAndGlyphs" fill="#3D8BFF">2K</text>
+</symbol>
+<symbol id="video-4k" viewBox="0 0 24 24">
+  <path stroke="#22B8E6" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="10" font-weight="700" textLength="12" lengthAdjust="spacingAndGlyphs" fill="#22B8E6">4K</text>
+</symbol>
+<symbol id="video-8k" viewBox="0 0 24 24">
+  <path stroke="#7DD3FC" d="M5 5.5H19A2.5 2.5 0 0 1 21.5 8V16A2.5 2.5 0 0 1 19 18.5H5A2.5 2.5 0 0 1 2.5 16V8A2.5 2.5 0 0 1 5 5.5Z"/>
+  <text x="12" y="12.4" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" font-size="10" font-weight="700" textLength="12" lengthAdjust="spacingAndGlyphs" fill="#7DD3FC">8K</text>
+</symbol>
+</svg>
