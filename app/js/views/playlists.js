@@ -1,5 +1,6 @@
 import { reconcileRows } from "../virtual-rows.js";
 import { eqBadge, syncEqBadges } from "../eq-badge.js";
+import { qualityBadge } from "../quality-badge.js";
 import { pickTracks } from "./track-picker.js";
 import { toggleFavorite } from "./library-browser.js";
 import { openRatingDialog } from "../song-actions.js";
@@ -18,6 +19,10 @@ import { queueActions } from "../queue-actions.js";
 import { captureListFocus, restoreListFocus, edgeScrollStep } from "../list-state.js";
 import { toolSection, toolField } from "../tool-ui.js";
 import { openLosslessCheck } from "./spectrum-report.js";
+import { openPlaylistExport } from "../playlist-export.js";
+// 上次写进歌单行的播放标记（曲目 + 播放态），用于跳过无变化的刷新。
+let playlistPlayerMarks = "";
+import { openCoverEditor } from "../covers.js";
 
 let search = "", sort = "order", selectionVersion = 0;
 const ROW_HEIGHT = 64;
@@ -50,6 +55,10 @@ export const playlistsView = {
       if (store.activePlaylistId) selectPlaylist(store.activePlaylistId);
     });
     document.addEventListener("favorite-changed", updateFavoriteButtons);
+    document.addEventListener("playlist-cover-changed", () => {
+      renderSidebar();
+      if (store.activePlaylistId) selectPlaylist(store.activePlaylistId);
+    });
     renderSidebar();
   },
   async refresh() {
@@ -70,6 +79,10 @@ export const playlistsView = {
   },
   show: showPlaylist,
   onPlayer(state) {
+    // 同 library-browser：曲目与播放态没变就不逐行重写（行构建时已带好当前状态）。
+    const mark = JSON.stringify([state?.track?.id, state?.playing]);
+    if (mark === playlistPlayerMarks) return;
+    playlistPlayerMarks = mark;
     $$("#playlist-detail .playlist-track").forEach(row => {
       const active = row.dataset.id === state?.track?.id;
       row.classList.toggle("playing", active);
@@ -188,9 +201,10 @@ async function selectPlaylist(id, { initialScroll } = {}) {
         el("button", {class:"btn", onclick:()=>pickTracks(`添加到「${pl.name}」`, async ids=>{
           await call(api.addToPlaylist,[pl.id,ids]); await playlistsView.refresh();
         }, pl.track_ids)}, icon("plus"), "添加歌曲"),
+        el("button", {class:"btn", title:"导出歌单（文本 / 图片）", "aria-label":"导出歌单", onclick:()=>openPlaylistExport(pl, allTracks, allTracks.find(t => t.cover_path)?.cover_path || "")}, icon("download"), "导出"),
         el("button", {class:"btn playlist-edit-square", "aria-label":"编辑歌单", title:"编辑歌单", onclick:()=>editPlaylist(pl)}, icon("square-pen"))))));
   const list = el("div", {class:"playlist-tracks", role:"list", tabindex: -1, "aria-label":"歌单歌曲"});
-  const locateButton = el("button",{class:"icon-btn","aria-label":"定位当前歌曲",title:"定位当前歌曲"},icon("crosshair"));
+  const locateButton = el("button",{class:"icon-btn","aria-label":"定位当前歌曲",title:"定位当前歌曲"},icon("locate-fixed"));
   locateButton.addEventListener("click", () => locateCurrentSong(pl, tracks, detail));
   const sortSelect=el("select",{"aria-label":"歌单歌曲排序",onchange:e=>{
     sort=e.target.value;detail.scrollTop=0;selectPlaylist(pl.id);
@@ -222,7 +236,7 @@ async function selectPlaylist(id, { initialScroll } = {}) {
         el("span",{class:"pt-eq"},eqBadge({playing:!!store.player?.playing})),
         el("button",{class:"icon-btn pt-play",dataset:{focus:"play"},disabled:!t.supported,"aria-label":`播放 ${t.title}`,onclick:activate},icon("play"))),
         artwork({track_ids:[t.id]},"pt-cover"),
-        el("div",{class:"pt-title"},el("span",{class:"pt-song-name",title:t.title},t.title),el("div",{class:"pt-artist-row"},...artistCreditNodes(t.artist||"未知歌手",{className:"pt-artist entity-link",extra:{focus:"artist"}}))),
+        el("div",{class:"pt-title"},el("span",{class:"pt-song-name",title:t.title},qualityBadge(t,20),t.title),el("div",{class:"pt-artist-row",title:t.artist},...artistCreditNodes(t.artist||"未知歌手",{className:"pt-artist entity-link",extra:{focus:"artist"}}))),
         el("button",{class:"pt-album entity-link",title:t.album,dataset:{album:t.album,albumArtist:t.album_artist,focus:"album"}},t.album||"未知专辑"),
         el("span",{class:"pt-duration"},fmtTime(t.duration_ms)),
         el("button",{class:"icon-btn pt-favorite",dataset:{id:t.id,title:t.title,focus:"favorite"},"aria-label":`收藏 ${t.title}`,onclick:async e=>{
@@ -239,7 +253,8 @@ async function selectPlaylist(id, { initialScroll } = {}) {
           ...queueActions([t.id]),
           playlistSubmenu([t.id]),
           {label: store.stats.get(t.id)?.favorite ? "取消收藏" : "收藏", action: () => toggleFavorite(t.id)},
-          {label:"评分…",pin:true,action:()=>openRatingDialog(t)}, "-",
+          {label:"评分…",action:()=>openRatingDialog(t)},
+          {label:"更换封面…",action:()=>openCoverEditor(t, {playlistId: pl.id})}, "-",
           ...fileActions(t),
           {label:"导出音频诊断…",action:async()=>{const directory=await call(api.exportAudioDiagnostics,[t.id]);if(directory)toast(`诊断已导出到 ${directory}`,"info",6000);}},
           {label:"频谱 / 假无损检测…",action:()=>openLosslessCheck(t)},

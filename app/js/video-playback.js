@@ -5,9 +5,10 @@ import { navigate } from "./main.js";
 import { updateSettings } from "./settings-state.js";
 import { createVideoControls } from "./video-controls.js";
 import { createVideoSurface } from "./video-surface.js";
+import { nativeWindow } from "./window-chrome.js";
 import { VideoTransport } from "./video-transport.js";
 
-let queue=[],sequence=0,owner=null,resumeAudio=null,controls,surface,miniHost;
+let queue=[],sequence=0,owner=null,resumeAudio=null,controls,surface,miniHost,miniPinned=false;
 let lifecycle=Promise.resolve(),prefTimer,prefPatch={},pollTimer,historyTimer;
 const changed=()=>document.dispatchEvent(new CustomEvent("video-state-changed"));
 const run=task=>{const result=lifecycle.catch(()=>{}).then(task);lifecycle=result;return result;};
@@ -15,6 +16,25 @@ const error=reason=>toast(reason?.message||String(reason),"error");
 const defaults={volume:.8,muted:false,speed:1,subtitles:true,subtitle_size:36,subtitle_color:"#ffffff",fit:"contain"};
 export function videoPreferences(){return {...defaults,...store.settings?.video};}
 export function setVideoQueue(videos){queue=videos.filter(video=>video.available);paintAudioSwitch();}
+
+/** 用播放器当前帧覆盖 MV 封面；所有读 video_thumbnail 的界面自动跟上。 */
+export async function setVideoCover(){
+  const current=store.videoPlayback;if(!current)return;
+  const data=controls.canvas.toDataURL("image/png").split(",")[1];
+  if(!data)throw new Error("当前没有可保存的画面");
+  const cover=await call(api.setVideoThumbnail,[current.path,data]);
+  current.cover=cover||null;changed();notifyCoverChanged();toast("已把当前帧设为 MV 封面");
+}
+export async function resetVideoCover(){
+  const current=store.videoPlayback;if(!current)return;
+  await call(api.resetVideoThumbnail,[current.path]);
+  let cover=null;try{cover=await api.videoThumbnail(current.path);}catch{}
+  current.cover=cover;changed();notifyCoverChanged();toast("已恢复自动封面");
+}
+function notifyCoverChanged(){
+  document.dispatchEvent(new CustomEvent("video-cover-changed"));
+  document.dispatchEvent(new CustomEvent("video-history-changed"));
+}
 
 export function setVideoPreference(patch){
   store.settings.video={...videoPreferences(),...patch};Object.assign(prefPatch,patch);clearTimeout(prefTimer);
@@ -25,10 +45,12 @@ export function setVideoPreference(patch){
 }
 
 export function initVideoPlayback(){
+  try{miniPinned=localStorage.getItem("sonora.miniPinned")==="1";}catch{}
   miniHost=el("div",{id:"video-mini-host","aria-label":"应用内视频小窗"});document.body.append(miniHost);
   controls=createVideoControls({current:()=>store.videoPlayback,preferences:videoPreferences,preference:setVideoPreference,
-    isMain:()=>store.activeView==="video",toggle:()=>videoAction("toggle"),mini:()=>navigate("mv"),restore:()=>navigate("video"),
-    fullscreen:toggleVideoFullscreen,close:()=>stopVideo(true).then(()=>navigate("mv")).catch(error),toAudio:()=>switchVideoToAudio().catch(error),pickSubtitle:associate=>pickVideoSubtitle(associate).catch(error)});
+    isMain:()=>store.activeView==="video",toggle:()=>videoAction("toggle"),mini:()=>navigate("mv"),restore:()=>navigate("video"),pin:()=>toggleMiniPin(),
+    fullscreen:toggleVideoFullscreen,close:()=>stopVideo(true).then(()=>navigate("mv")).catch(error),toAudio:()=>switchVideoToAudio().catch(error),pickSubtitle:associate=>pickVideoSubtitle(associate).catch(error),
+    setCover:()=>setVideoCover().catch(error),resetCover:()=>resetVideoCover().catch(error)});
   $("#video-host").append(controls.stage);surface=createVideoSurface(controls.canvas);
   $("#video-back").onclick=()=>navigate("mv");
   document.addEventListener("view-changed",()=>{if(store.videoPlayback)setVideoMini(store.activeView!=="video");});
@@ -90,6 +112,7 @@ async function stopCurrent(resume){
   if(current){
     try{await api.controlVideo({session:current.element.state.session,action:"stop",value:null});}catch(reason){failure=reason;}
     current.element.dispose();store.videoPlayback=null;surface.stop();controls.stop();
+    if(miniPinned)toggleMiniPin();
     if(document.fullscreenElement===controls.stage)await document.exitFullscreen().catch(()=>{});
     $("#video-host").append(controls.stage);controls.stage.hidden=true;
     document.dispatchEvent(new CustomEvent("video-history-changed"));
@@ -126,11 +149,29 @@ async function toggleVideoFullscreen(){
   try{if(document.fullscreenElement===controls.stage)await document.exitFullscreen();else{document.dispatchEvent(new CustomEvent("close-listening"));await controls.stage.requestFullscreen();}}
   catch(reason){error(reason);}
 }
+/** 小窗优先用独立 Tauri 窗口；只有收到小窗的 ready 事件才隐藏主窗画面，
+ *  否则一律退回应用内小窗，绝不让视频"两边都不显示"。 */
 export function setVideoMini(mini){
   if(!store.videoPlayback)return;
   if(document.fullscreenElement===controls.stage){document.exitFullscreen().then(()=>setVideoMini(mini)).catch(error);return;}
   controls.stage.hidden=false;(mini?miniHost:$("#video-host")).append(controls.stage);controls.reveal();
-  if(!mini){miniHost.style.left="";miniHost.style.top="";miniHost.style.right="";miniHost.style.bottom="";}
+  if(mini)applyMiniPin();
+  else{
+    miniHost.style.left="";miniHost.style.top="";miniHost.style.right="";miniHost.style.bottom="";
+    if(miniPinned)toggleMiniPin();
+  }
+}
+/** 小窗图钉：把主窗置顶，从而让应用内小窗浮在所有窗口之上。
+ *  单窗口架构下的近似实现（连同主窗一起置顶），可随时在小窗里关掉。 */
+async function applyMiniPin(){
+  try{await nativeWindow()?.setAlwaysOnTop?.(miniPinned);}catch{}
+  const button=$("#video-pin");
+  if(button){button.setAttribute("aria-pressed",String(miniPinned));button.title=miniPinned?"取消置顶":"图钉：小窗置顶";}
+}
+export async function toggleMiniPin(){
+  miniPinned=!miniPinned;
+  try{localStorage.setItem("sonora.miniPinned",miniPinned?"1":"0");}catch{}
+  await applyMiniPin();
 }
 function initMiniDrag(){
   let drag;

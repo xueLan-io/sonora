@@ -37,6 +37,28 @@ pub fn take_open_files(files: State<'_, OpenFiles>) -> AppResult<Vec<String>> {
     ))
 }
 
+const MAX_CUSTOM_COVER: usize = 8 * 1024 * 1024;
+
+/// 手动指定的帧封面按视频路径命名，与系统缩略图的「路径:大小:修改时间」缓存分开存放。
+fn custom_cover_path(data_dir: &std::path::Path, video: &std::path::Path) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    let key = format!("custom:{}", video.display());
+    data_dir
+        .join("video-covers")
+        .join(format!("{:x}.png", Sha256::digest(key.as_bytes())))
+}
+
+fn validate_cover(bytes: &[u8]) -> AppResult<()> {
+    if bytes.len() > MAX_CUSTOM_COVER
+        || !(bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.starts_with(b"\xff\xd8\xff"))
+    {
+        return Err(AppError::Invalid(
+            "封面必须是小于 8 MiB 的 PNG / JPEG 图片".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn video_thumbnail(
     app: tauri::AppHandle,
@@ -61,6 +83,10 @@ pub async fn video_thumbnail(
     app.asset_protocol_scope()
         .allow_directory(&dir, true)
         .map_err(|e| AppError::Other(e.to_string()))?;
+    let custom = custom_cover_path(&state.data_dir, &path);
+    if custom.is_file() {
+        return Ok(Some(custom.to_string_lossy().into_owned()));
+    }
     let output = dir.join(name);
     tauri::async_runtime::spawn_blocking(move || {
         if output.is_file() {
@@ -75,6 +101,43 @@ pub async fn video_thumbnail(
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))?
+}
+
+/// 把播放器当前帧保存为该视频的封面；所有调用 video_thumbnail 的界面随之更新。
+#[tauri::command]
+pub async fn set_video_thumbnail(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    image: String,
+) -> AppResult<Option<String>> {
+    use base64::Engine;
+    let path = std::path::PathBuf::from(&path);
+    if !path.is_file() || !super::media::is_video(&path) {
+        return Err(AppError::NotFound("视频文件不存在".into()));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image.trim())
+        .map_err(|e| AppError::Invalid(format!("封面数据无效：{e}")))?;
+    validate_cover(&bytes)?;
+    let dir = state.data_dir.join("video-covers");
+    std::fs::create_dir_all(&dir)?;
+    app.asset_protocol_scope()
+        .allow_directory(&dir, true)
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    let output = custom_cover_path(&state.data_dir, &path);
+    std::fs::write(&output, &bytes)?;
+    Ok(Some(output.to_string_lossy().into_owned()))
+}
+
+/// 删除手动封面，让视频回到系统缩略图 / 首帧回退。
+#[tauri::command]
+pub fn reset_video_thumbnail(state: State<'_, AppState>, path: String) -> AppResult<()> {
+    let output = custom_cover_path(&state.data_dir, std::path::Path::new(&path));
+    if output.is_file() {
+        std::fs::remove_file(output)?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

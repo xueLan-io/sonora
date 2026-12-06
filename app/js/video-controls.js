@@ -35,13 +35,17 @@ export function createVideoControls(callbacks){
   const subtitles=el("div",{id:"video-subtitle-panel",class:"video-menu",popover:"auto"},el("h3",{},"字幕"),field("显示字幕",subVisible),field("字幕轨道",subtitle),el("button",{class:"btn",id:"video-load-subtitle",onclick:()=>callbacks.pickSubtitle(false)},"加载 SRT / ASS…"),el("button",{class:"btn",id:"video-associate-subtitle",onclick:()=>callbacks.pickSubtitle(true)},"为歌曲与此 MV 关联字幕…"),field("字幕大小",size),field("字幕颜色",color),el("p",{class:"muted small"},"MV 优先内嵌字幕；无内嵌时读取关联外挂。"));
   const fit=el("select",{id:"video-fit","aria-label":"视频画面比例"},el("option",{value:"contain"},"适应 · 完整画面"),el("option",{value:"cover"},"铺满 · 等比裁切"),el("option",{value:"fill"},"拉伸 · 填满画面"));
   fit.addEventListener("change",()=>callbacks.preference({fit:fit.value}));
-  const display=el("div",{id:"video-display-panel",class:"video-menu",popover:"auto"},el("h3",{},"画面"),field("画面比例",fit),el("button",{class:"btn",id:"video-rotate",onclick:()=>current()?.command("rotate",((current()?.state.rotation||0)+90)%360).catch(()=>{})},icon("rotate-cw"),"旋转 90°"));
+  const display=el("div",{id:"video-display-panel",class:"video-menu",popover:"auto"},el("h3",{},"画面"),field("画面比例",fit),
+    el("button",{class:"btn",id:"video-rotate",onclick:()=>current()?.command("rotate",((current()?.state.rotation||0)+90)%360).catch(()=>{})},icon("rotate-cw"),"旋转 90°"),
+    el("button",{class:"btn",id:"video-set-cover",title:"暂停在想要的画面后，把当前帧设为 MV 封面",onclick:()=>callbacks.setCover?.()},icon("image-plus"),"用当前帧做封面"),
+    el("button",{class:"btn",id:"video-reset-cover",onclick:()=>callbacks.resetCover?.()},icon("rotate-cw"),"恢复自动封面"),
+    el("p",{class:"muted small"},"暂停到想要的画面，再点「用当前帧做封面」。"));
   const subtitleButton=button("video-subtitle-button","字幕设置","captions",()=>{});subtitleButton.setAttribute("popovertarget",subtitles.id);
   const displayButton=button("video-display-button","画面设置","sliders-horizontal",()=>{});displayButton.setAttribute("popovertarget",display.id);
   const transport=el("div",{class:"video-transport"},button("video-toggle","播放视频","play",callbacks.toggle),el("span",{id:"video-time",class:"video-time"},"0:00 / 0:00"),el("span",{class:"video-control-spacer"}),volumeWrap,speed,audio,subtitleButton,displayButton,button("video-mini","应用内小窗","picture-in-picture-2",callbacks.mini),button("video-fullscreen","视频全屏","maximize",callbacks.fullscreen));
   const tools=el("div",{class:"video-controls"},seek,transport);
   const title=el("span",{id:"video-title"});
-  const head=el("div",{class:"video-overlay-head"},title,el("span",{class:"video-control-spacer"}),button("video-to-audio","切回对应歌曲","music",callbacks.toAudio),button("video-restore","返回视频页面","maximize",callbacks.restore),button("video-close","关闭视频并返回音乐","x",callbacks.close));
+  const head=el("div",{class:"video-overlay-head"},title,el("span",{class:"video-control-spacer"}),button("video-pin","图钉：小窗置顶","locate-fixed",callbacks.pin),button("video-to-audio","切回对应歌曲","music",callbacks.toAudio),button("video-restore","返回视频页面","maximize",callbacks.restore),button("video-close","关闭视频并返回音乐","x",callbacks.close));
   const status=el("p",{id:"video-status",class:"video-status",role:"status"});
   const stage=el("div",{id:"video-stage",class:"video-stage",tabindex:0,"aria-label":"视频播放器"},canvas,head,status,tools,subtitles,display);
   function placeMenus(){

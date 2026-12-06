@@ -26,6 +26,7 @@ export const mediaView = {
       }finally{button.disabled=false;}
     };
     document.addEventListener("video-history-changed",()=>{if(store.activeView==="mv")mediaView.refresh();});
+    document.addEventListener("video-cover-changed",()=>{coverCache.clear();if(store.activeView==="mv")mediaView.refresh();});
     $("#mv-scan").onclick = async event => {
       const button = event.currentTarget; button.disabled = true;
       try {
@@ -177,7 +178,13 @@ async function drainCovers() {
     const video = node.videoEntry, key = `${video.path}:${video.modified_ms}`; coverBusy++;
     (async () => {
       try {
-        const cover = coverCache.get(key) || await api.videoThumbnail(video.path);
+        let cover = coverCache.get(key) || await api.videoThumbnail(video.path);
+        // MKV 等格式系统缩略图与 WebView 首帧都拿不到；绑定歌曲封面作为兜底，
+        // 与「最近播放」页保持一致，避免卡片只剩一块暗底。
+        if (!cover) {
+          const bound = (video.track_ids || []).map(id => store.trackMap?.get(id)).find(track => track?.cover_path);
+          if (bound) cover = bound.cover_path;
+        }
         if (!node.isConnected) return;
         if (cover) { coverCache.set(key, cover); node.replaceChildren(el("img", { src: convertFileSrc(cover), alt: `${video.title} 视频封面` }), icon("play", "mv-play")); }
         else {

@@ -52,7 +52,7 @@
 #video-mini-host .video-time{font-size:11px}
 #video-mini-host .icon-btn{width:28px;height:28px}
 #video-mini-host #video-to-audio{display:none}
-#video-host #video-restore{display:none}
+#video-host #video-restore,#video-host #video-pin{display:none}
 #recent-videos{min-height:100%}
 .recent-video-entry{display:flex;align-items:center;gap:16px;width:100%;text-align:left;padding:12px 8px;border:0;border-radius:6px;background:transparent;color:var(--text);cursor:pointer;min-width:0}
 .recent-video-entry:hover,.recent-video-entry:focus-visible{background:var(--bg-hover)}
@@ -71,4 +71,6 @@
 @media(max-width:1100px){.video-transport{gap:4px}.video-stage select{max-width:110px}}
 @media(prefers-reduced-motion:reduce){.video-overlay-head,.video-controls{transition:none}}
 
+.video-menu #video-set-cover,.video-menu #video-reset-cover{width:100%;justify-content:flex-start;gap:10px}
+.video-menu #video-set-cover .icon,.video-menu #video-reset-cover .icon{width:16px;height:16px}
 #video-mini-host #video-speed+.themed-select,#video-mini-host #video-audio-track+.themed-select{display:none}
