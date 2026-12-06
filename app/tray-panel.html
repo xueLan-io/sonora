@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>声屿 · 快捷控制</title>
+    <link rel="stylesheet" href="./tray-panel.css" />
+  </head>
+  <body>
+    <div class="panel">
+      <div class="song"><span data-icon="disc-3" class="song-icon"></span><span id="tp-title">暂无播放</span></div>
+      <div class="transport" role="group" aria-label="播放控制">
+        <button id="tp-prev" class="tp-icon" title="上一首" aria-label="上一首" data-icon="skip-back"></button>
+        <button id="tp-toggle" class="tp-icon primary" title="播放" aria-label="播放" data-icon="play"></button>
+        <button id="tp-next" class="tp-icon" title="下一首" aria-label="下一首" data-icon="skip-forward"></button>
+      </div>
+      <div class="system" role="group" aria-label="窗口操作">
+        <button id="tp-show"><span data-icon="house"></span><span>打开主窗</span></button>
+        <button id="tp-lyrics"><span data-icon="mouse-pointer-2"></span><span>恢复歌词点击</span></button>
+        <button id="tp-exit"><span data-icon="x"></span><span>退出</span></button>
+      </div>
+    </div>
+    <script type="module" src="./js/tray-panel.js"></script>
+  </body>
+</html>

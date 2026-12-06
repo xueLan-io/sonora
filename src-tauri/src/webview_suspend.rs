@@ -28,7 +28,8 @@ mod imp {
     use tauri::webview::PlatformWebview;
     use tauri::WebviewWindow;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_3, ICoreWebView2Controller, ICoreWebView2TrySuspendCompletedHandler,
+        ICoreWebView2, ICoreWebView2_19, ICoreWebView2_3, ICoreWebView2Controller, ICoreWebView2TrySuspendCompletedHandler,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
     };
     use windows_core::{implement, BOOL, HRESULT, Interface};
 
@@ -105,6 +106,20 @@ mod imp {
         });
     }
 
+    /// 内存使用目标（ICoreWebView2_19）。只有诊断价值，失败不打断挂起/恢复。
+    fn set_memory_target(webview: &ICoreWebView2, label: &str, level: COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL) {
+        unsafe {
+            match webview.cast::<ICoreWebView2_19>() {
+                Ok(webview) => {
+                    if let Err(error) = webview.SetMemoryUsageTargetLevel(level) {
+                        eprintln!("WebView 内存目标设置失败[{label}]：{error}");
+                    }
+                }
+                Err(error) => eprintln!("WebView 内存目标不可用[{label}] cast ICoreWebView2_19：{error}"),
+            }
+        }
+    }
+
     fn apply_controller(webview: PlatformWebview, label: &str, want_suspend: bool) {
         unsafe {
             let controller = webview.controller();
@@ -131,6 +146,9 @@ mod imp {
                 if suspended.as_bool() {
                     return;
                 }
+                // 内存目标降到“低”：WebView 会回收缓存、压缩堆（休眠标签页同款）。
+                // 挂起只冻结执行，驻留内存并不会自己变少；不支持的旧运行时忽略即可。
+                set_memory_target(&webview2, label, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
                 // WebView2 的约束：TrySuspend 要求 controller 自身不可见，否则
                 // 报 0x8007139F；且必须在宿主窗口仍可见时调用（见模块注释第 1 条）。
                 if let Err(error) = controller.SetIsVisible(false) {
@@ -149,7 +167,9 @@ mod imp {
                     eprintln!("WebView 挂起失败[{label}] TrySuspend：{error}");
                 }
             } else {
-                // 恢复：先让 controller 可见再 Resume；即使从未挂起也无副作用。
+                // 恢复：内存目标先回到“正常”，再让 controller 可见并 Resume；
+                // 即使从未挂起也无副作用。
+                set_memory_target(&webview2, label, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
                 if let Err(error) = controller.SetIsVisible(true) {
                     eprintln!("WebView 恢复失败[{label}] SetIsVisible(true)：{error}");
                 }

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tray-panel",
+  "description": "托盘快捷控制面板：订阅播放状态事件（无此能力集时 plugin:event 命令会被 ACL 拒绝，面板状态不再刷新）",
+  "windows": ["tray-panel"],
+  "permissions": ["core:event:default"]
+}

@@ -13,6 +13,7 @@ use windows::Win32::UI::Shell::{
     QUERY_USER_NOTIFICATION_STATE, QUNS_APP, QUNS_BUSY, QUNS_PRESENTATION_MODE,
     QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 /// 轮询间隔：进/出游戏模式的感知延迟上限。
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
@@ -32,6 +33,24 @@ fn state_is_fullscreen(state: QUERY_USER_NOTIFICATION_STATE) -> bool {
     )
 }
 
+/// 只把“别的程序”占满屏幕当成游戏模式。声屿自己的覆盖全屏/无边框全屏同样会让
+/// Windows 报 QUNS_BUSY，但那是用户在本程序里看歌词，不该触发降帧。
+fn game_mode_for(state: QUERY_USER_NOTIFICATION_STATE, own_foreground: bool) -> bool {
+    !own_foreground && state_is_fullscreen(state)
+}
+
+fn foreground_belongs_to_self() -> bool {
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        pid == std::process::id()
+    }
+}
+
 fn set_fullscreen(value: bool) {
     FULLSCREEN_FOREGROUND.store(value, Ordering::Release);
 }
@@ -46,7 +65,7 @@ pub fn start(app: tauri::AppHandle) {
             loop {
                 std::thread::sleep(POLL_INTERVAL);
                 let next = match unsafe { SHQueryUserNotificationState() } {
-                    Ok(state) => state_is_fullscreen(state),
+                    Ok(state) => game_mode_for(state, foreground_belongs_to_self()),
                     Err(error) => {
                         eprintln!("全屏前台检测失败：{error}");
                         continue;
@@ -85,6 +104,15 @@ mod tests {
         for value in [1, 5, 6, 0, 99] {
             assert!(!state_is_fullscreen(quns(value)), "QUNS {value} 不应视为全屏");
         }
+    }
+
+    #[test]
+    fn own_fullscreen_never_counts_as_game() {
+        // 声屿自己的覆盖全屏也会让系统报 QUNS_BUSY，必须排除，否则桌面歌词被降帧。
+        for value in [2, 3, 4, 7] {
+            assert!(!game_mode_for(quns(value), true), "QUNS {value} 属于本进程，不应进入游戏模式");
+        }
+        assert!(game_mode_for(quns(3), false));
     }
 
     #[test]

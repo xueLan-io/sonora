@@ -9,6 +9,15 @@ fn state(title: &str) -> TrayState {
 }
 
 #[test]
+fn tray_actions_only_map_known_transport_commands() {
+    assert!(matches!(tray_transport("prev"), Some(EngineCommand::Prev)));
+    assert!(matches!(tray_transport("toggle"), Some(EngineCommand::Toggle)));
+    assert!(matches!(tray_transport("next"), Some(EngineCommand::Next)));
+    assert!(tray_transport("show").is_none());
+    assert!(tray_transport("").is_none());
+}
+
+#[test]
 fn pending_updates_coalesce_and_track_structured_identity() {
     let mut updates = TrayUpdates::default();
     assert!(updates.submit(state("first")));

@@ -31,6 +31,13 @@ pub fn show_main(app: tauri::AppHandle) {
     show(&app);
     let _ = tauri::Emitter::emit(&app, "open-current-lyrics", ());
 }
+/// 托盘面板的「打开主窗」：只把主窗叫到前台。
+/// 不能复用 `show_main`——它额外广播 `open-current-lyrics`，主窗会直接进全屏听歌页；
+/// 那个副作用是桌面歌词窗「回到主窗」需要的，托盘要的是「打开窗口」本身。
+#[tauri::command]
+pub fn show_main_window(app: tauri::AppHandle) {
+    show(&app);
+}
 #[tauri::command]
 pub fn exit_app(app: tauri::AppHandle) {
     exit(&app);
@@ -91,71 +98,121 @@ impl TrayUpdates {
     }
 }
 
-fn setup_tray(app: &tauri::AppHandle) -> Result<(), String> {
-    use tauri::{
-        menu::{Menu, MenuItem, PredefinedMenuItem},
-        tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
+const PANEL_WIDTH: f64 = 236.0;
+const PANEL_HEIGHT: f64 = 224.0;
+
+// Windows native menus put every item on its own row, so a horizontal
+// transport row needs an owned frameless window. Right-clicking the tray icon
+// opens this panel just above the icon and hides it again on focus loss.
+// 右键是开关：面板开着时再点一次托盘就收起，避免"重摆一次位置"造成的
+// set_focus 无效 + 残留 blur 定时器把面板闪没。
+fn show_tray_panel(app: &tauri::AppHandle, rect: &tauri::Rect) {
+    if let Some(existing) = app.get_webview_window("tray-panel") {
+        if existing.is_visible().unwrap_or(false) {
+            crate::webview_suspend::hide_suspended(&existing);
+            return;
+        }
+    }
+    let window = match app.get_webview_window("tray-panel") {
+        Some(window) => window,
+        None => {
+            let built = tauri::WebviewWindowBuilder::new(
+                app,
+                "tray-panel",
+                tauri::WebviewUrl::App("tray-panel.html".into()),
+            )
+            .title("声屿 · 快捷控制")
+            .inner_size(PANEL_WIDTH, PANEL_HEIGHT)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .visible(false)
+            .additional_browser_args(crate::commands::desktop_lyrics::BROWSER_ARGS)
+            .build();
+            match built {
+                Ok(window) => window,
+                Err(_) => {
+                    show(app);
+                    return;
+                }
+            }
+        }
     };
-    let menu = Menu::new(app).map_err(|e| e.to_string())?;
-    let song = MenuItem::with_id(
-        app,
-        "now-playing",
-        "声屿 Sonora · 暂无播放",
-        false,
-        None::<&str>,
-    )
-    .map_err(|e| e.to_string())?;
-    let toggle =
-        MenuItem::with_id(app, "toggle", "播放", false, None::<&str>).map_err(|e| e.to_string())?;
-    let previous =
-        MenuItem::with_id(app, "prev", "上一首", false, None::<&str>).map_err(|e| e.to_string())?;
-    let next =
-        MenuItem::with_id(app, "next", "下一首", false, None::<&str>).map_err(|e| e.to_string())?;
-    menu.append(&song).map_err(|e| e.to_string())?;
-    menu.append(&PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    for item in [&previous, &toggle, &next] {
-        menu.append(item).map_err(|e| e.to_string())?;
+    // Tray rect is physical; the taskbar normally lives on the primary monitor.
+    let scale = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| monitor.scale_factor())
+        .unwrap_or(1.0);
+    let icon = rect.position.to_physical::<f64>(scale);
+    let icon_size = rect.size.to_physical::<f64>(scale);
+    let size = window
+        .inner_size()
+        .unwrap_or_else(|_| tauri::PhysicalSize::new(PANEL_WIDTH as u32, PANEL_HEIGHT as u32));
+    let mut x = icon.x + icon_size.width / 2.0 - size.width as f64 / 2.0;
+    let mut y = icon.y - size.height as f64 - 10.0;
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let area = monitor.work_area();
+        let right = area.position.x as f64 + area.size.width as f64 - size.width as f64;
+        let bottom = area.position.y as f64 + area.size.height as f64 - size.height as f64;
+        x = x.clamp(area.position.x as f64, right.max(area.position.x as f64));
+        y = y.clamp(area.position.y as f64, bottom.max(area.position.y as f64));
     }
-    menu.append(&PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    for (id, label) in [
-        ("show", "打开声屿"),
-        ("lyrics", "解除歌词穿透 / 解锁位置"),
-        ("exit", "退出声屿"),
-    ] {
-        menu.append(
-            &MenuItem::with_id(app, id, label, true, None::<&str>).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+    let _ = window.set_position(tauri::PhysicalPosition { x, y });
+    crate::webview_suspend::show_resumed(&window);
+    let _ = window.set_focus();
+}
+
+fn tray_transport(action: &str) -> Option<EngineCommand> {
+    match action {
+        "prev" => Some(EngineCommand::Prev),
+        "toggle" => Some(EngineCommand::Toggle),
+        "next" => Some(EngineCommand::Next),
+        _ => None,
     }
+}
+
+#[tauri::command]
+pub fn tray_action(app: tauri::AppHandle, action: String) {
+    if let Some(command) = tray_transport(&action) {
+        transport(&app, command);
+    }
+}
+
+#[tauri::command]
+pub fn tray_recover_lyrics(app: tauri::AppHandle) {
+    crate::commands::desktop_lyrics::recover_interaction(&app);
+}
+
+#[tauri::command]
+pub fn hide_tray_panel(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("tray-panel") {
+        crate::webview_suspend::hide_suspended(&window);
+    }
+}
+
+fn setup_tray(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
     let tray = TrayIconBuilder::with_id("playback")
         .icon(tray_image())
-        .tooltip("声屿 Sonora · 点击打开")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => show(app),
-            "prev" => transport(app, EngineCommand::Prev),
-            "toggle" => transport(app, EngineCommand::Toggle),
-            "next" => transport(app, EngineCommand::Next),
-            "exit" => exit(app),
-            "lyrics" => {
-                crate::commands::desktop_lyrics::recover_interaction(app);
-            }
+        .tooltip("声屿 Sonora · 点击打开 · 右键快捷控制")
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } => show(tray.app_handle()),
+            TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Up,
+                rect,
+                ..
+            } => show_tray_panel(tray.app_handle(), &rect),
             _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: tauri::tray::MouseButtonState::Up,
-                    ..
-                }
-            ) {
-                show(tray.app_handle());
-            }
         });
     let tray = tray.build(app).map_err(|e| e.to_string())?;
     let updates = std::sync::Arc::new(std::sync::Mutex::new(TrayUpdates::default()));
@@ -182,23 +239,12 @@ fn setup_tray(app: &tauri::AppHandle) -> Result<(), String> {
             return;
         }
         let pending = updates.clone();
-        let (song, toggle, previous, next, tray) = (
-            song.clone(),
-            toggle.clone(),
-            previous.clone(),
-            next.clone(),
-            tray.clone(),
-        );
-        // Native menu setters wait for the UI thread; never call them in the publisher.
+        let tray = tray.clone();
+        // Tooltip setters wait for the UI thread; never call them in the publisher.
         if ui
             .run_on_main_thread(move || {
                 let state = pending.lock().unwrap_or_else(|e| e.into_inner()).take();
                 let Some(state) = state else { return };
-                let _ = song.set_text(state.title.chars().take(60).collect::<String>());
-                let _ = toggle.set_text(if state.playing { "暂停" } else { "播放" });
-                for item in [&toggle, &previous, &next] {
-                    let _ = item.set_enabled(state.enabled);
-                }
                 let tooltip = format!(
                     "声屿 Sonora · {}\n{}",
                     if state.playing {
