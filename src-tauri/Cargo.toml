@@ -1,6 +1,6 @@
 [package]
 name = "sonora"
-version = "0.5.24"
+version = "0.6.0"
 description = "声屿 Sonora — 本地音乐播放器"
 authors = ["Sonora"]
 edition = "2021"
