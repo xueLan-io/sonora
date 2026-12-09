@@ -1,4 +1,4 @@
-// 生成「版本更新页」的三张实机截图。
+// 生成「版本更新页」的四张实机截图（曲库 / 听歌页 / 均衡器 / 托盘面板）。
 // 依赖：先启动 `node scripts/preview-server.mjs`（端口 47831），本机装有 Edge。
 // 用法：node scripts/capture-release-notes.mjs [输出目录] [背景模式=halo] [none=不用真实封面]
 // 通过 CDP 驱动无头 Edge 精确切换视图，截图写入 app/release-notes/。
@@ -82,9 +82,11 @@ try {
   await send("Runtime.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
 
-  console.log("1/4 曲库页");
+  console.log("1/4 曲库页（专辑卡片）");
   await load("?visual");
-  console.log("  active view:", await evaluate(`document.querySelector(".view.active")?.id`));
+  await evaluate(`document.querySelector('[data-tab="albums"]').click()`);
+  await sleep(900);
+  console.log("  active view:", await evaluate(`document.querySelector(".view.active")?.id`), "| tab:", await evaluate(`document.querySelector(".library-tabs .tab.active")?.dataset.tab`));
   await screenshot("library.png");
 
   console.log(`2/4 全屏听歌页（${SCENE}${REFERENCE ? " · 带真实封面" : ""}）`);
@@ -103,27 +105,25 @@ try {
   console.log("  active view:", await evaluate(`document.querySelector(".view.active")?.id`));
   await screenshot("equalizer.png");
 
-  console.log("4/4 右键菜单（新版短菜单，局部放大）");
-  await load("?visual");
-  const menuBox = await evaluate(`(() => {
-    const rows = document.querySelectorAll("#track-tbody tr");
-    const row = rows[Math.min(4, rows.length - 1)];
-    const rect = row.getBoundingClientRect();
-    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: rect.left + 340, clientY: rect.top + 24 }));
-    const box = document.querySelector("#context-menu").getBoundingClientRect();
-    return { x: box.left, y: box.top, width: box.width, height: box.height };
-  })()`);
-  await sleep(280);
-  // 菜单本身只有 200px 宽，整窗截图里小得看不清；裁一块 16:10 的局部并 2 倍采样。
-  const w = 720, h = 450;
-  const clip = {
-    x: Math.max(0, Math.min(menuBox.x - 262, 1600 - w)),
-    y: Math.max(0, Math.min(menuBox.y - 96, 1000 - h)),
-    width: w, height: h, scale: 2,
-  };
-  await screenshot("context-menu.png", clip);
-  console.log("  menu height:", Math.round(menuBox.height), "px");
-
+  console.log("4/4 托盘快捷面板（竖版轻面板，含省略号截断）");
+  // 托盘面板是独立页面，硬依赖 window.__TAURI__；preview-server 会注入 fixture shim
+  // 覆盖同名属性，这里用不可写属性先占住（内联脚本的非严格赋值会静默失败）。
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: `
+    const stub = { core: { invoke: (cmd) => {
+      if (cmd === "get_player_state") return Promise.resolve({
+        track: { title: "ひらひら", artist: "七音阿卡莉 (NANAOAKARI)" },
+        playing: true, queue: [1, 2, 3],
+      });
+      return Promise.resolve();
+    } }, event: { listen: () => Promise.resolve(() => {}) } };
+    Object.defineProperty(window, "__TAURI__", { configurable: false, writable: false, value: stub });
+  ` });
+  await send("Emulation.setDeviceMetricsOverride", { width: 168, height: 264, deviceScaleFactor: 2, mobile: false });
+  await send("Page.navigate", { url: BASE + "tray-panel.html" });
+  await until(() => evaluate(`document.readyState === "complete" && !!document.querySelector("#tp-title")`), "tray panel ready");
+  await sleep(900);
+  await screenshot("tray-panel.png", { x: 0, y: 0, width: 168, height: 264, scale: 2 });
+  await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
   console.log("DONE ->", OUT);
 } catch (err) {
   console.error("FAILED:", err.message);

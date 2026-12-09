@@ -16,14 +16,19 @@ HEVC、VP9、Opus 等采用内建解码，AV1 使用 dav1d，不为测试生成�
 
 ## 随包供源与打包门槛
 
-media/FFmpeg-corresponding-source.zip 保存三份完整源码、依赖、许可、无补丁声明、
+`FFmpeg-corresponding-source.zip` 保存三份完整源码、依赖、许可、无补丁声明、
 构建脚本、实际构建配置与日志、工具链版本/包清单、DLL 导入表、二进制哈希和固定测试数据。
 通用构建工具不嵌入源码 ZIP，版本、下载地址、运行时许可和 GCC 运行库例外均记录。
 工具下载需联网，媒体源码已经在包内。重建不承诺不同工具链下二进制逐字节一致。
 
+自 0.6 起的体积外置：这个 ZIP（以及 libmpv 的对应源码 ZIP）不再放进便携包，
+改由同版本发行附件 `Sonora-<版本>-ffmpeg-source.zip`、`Sonora-<版本>-libmpv-source.zip`
+提供，各自附 `.sha256`。包内以 media/SOURCES-EXTERNAL.md 指路，GPL/LGPL 的供源义务不变。
+
 scripts/verify-media.py 校验源码 ZIP 内每个文件、必要源码和构建材料，
 再核对其描述的二进制 SHA-256 与当前 ffmpeg.exe 相同。
-完整便携包和本地更新包从媒体清单复制，均携带同一源码 ZIP；缺失、过期或哈希不匹配即停止打包。
+打包前仍在 tools/media 上完整校验一次；缺失、过期或哈希不匹配即停止打包，
+但只有运行时文件进入包内 media 目录。
 旧 imageio/Gyan 原包仅作为历史构建输入保存在开发目录，不进入当前媒体分发清单。
 
 当前组合二进制按 GPL-3.0-or-later 分发；x264 原许可为 GPL-2.0-or-later，dav1d 为 BSD-2-Clause。

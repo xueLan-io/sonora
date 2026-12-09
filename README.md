@@ -9,7 +9,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-blue" alt="平台">
   <img src="https://img.shields.io/badge/stack-Tauri%202%20%2B%20Rust-24b47e" alt="技术栈">
-  <img src="https://img.shields.io/badge/version-0.6.0-blue" alt="版本">
+  <img src="https://img.shields.io/badge/version-0.7.0-blue" alt="版本">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="许可">
   <a href="https://github.com/xueLan-io/sonora-extras"><img src="https://img.shields.io/badge/components-sonora--extras-6f42c1" alt="外置组件"></a>
 </p>
@@ -48,7 +48,7 @@
 
 从 [Releases](https://github.com/xueLan-io/sonora/releases) 下载 Windows x64 便携包，解压后运行 `Sonora.exe`。同级放置 `portable.flag` 时，程序数据和 WebView 缓存写入同级 `data`；没有该文件时使用系统应用数据目录。
 
-0.5.0 起可在应用内导入 `.sonora-update.zip` 原地更新；更早版本需要完整便携包。从 0.6.0 起，升级后首次启动会打开版本更新页说明本版变化，之后可在 设置 → 格式与帮助 重看。
+0.5.0 起可在应用内导入 `.sonora-update.zip` 原地更新；更早版本需要完整便携包。从 0.6.0 起，升级后首次启动会打开版本更新页说明本版变化，之后可在 设置 → 格式与帮助 重看。升级路线、版本同步与禁止事项见 [升级流程规范](docs/升级流程规范.md)。
 
 ## 外置组件
 

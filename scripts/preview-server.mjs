@@ -14,7 +14,8 @@ const fixture = String.raw`
   const playlistSize=Number(new URL(location.href).searchParams.get('playlistSize'))||3;
   const uxDelay=Number(query.get('uxDelay'))||0, uxFail=query.get('uxFail');
   let tracks=Array.from({length:size},(_,i)=>({id:'t'+i,path:'C:/fixture/'+i+'.flac',title:i===0?'永远是深夜有多好 · 长歌词测试':i===1?'第二首 · 快速切歌验证':'歌曲 '+String(i).padStart(5,'0'),artist:'艺术家 '+i%7,album:'专辑 '+i%10,album_artist:'艺术家 '+i%7,genre:i%2?'Pop':'Rock',year:2020+i%6,track_no:Math.floor(i/10)+1,disc_no:1,duration_ms:280000,sample_rate:44100,channels:2,bit_depth:16,format:i%2?'MP3':'FLAC',cover_path:i%3===0?'fixture-cover':null,supported:true,date_added:1700000000+i}));
-  if(visual)tracks.forEach((t,i)=>Object.assign(t,{title:['潮汐来信','日落之前','没有封面的歌'][i%3],artist:'Sonora Ensemble',album:i%2?'AMBER / 暮色':'TIDELINES / 海岸',cover_path:query.get('cover')==='none'?null:query.get('cover')==='broken'?'broken-cover':i%3===0?'coast-cover':i%3===1?'amber-cover':null}));
+  if(visual)tracks.forEach((t,i)=>Object.assign(t,{title:['潮汐来信','日落之前','没有封面的歌'][i%3]+(i>3?' '+String(i).padStart(2,'0'):''),artist:'Sonora Ensemble',album:['TIDELINES / 海岸','AMBER / 暮色','夜間の想い','仕事の聴き','HARBOR LIGHTS / 灯塔','MIDNIGHT ECHO / 夜声'][i%6],cover_path:query.get('cover')==='none'?null:query.get('cover')==='broken'?'broken-cover':query.has('covers')?['coast-cover','amber-cover','reference-cover'][i%3]:i%3===0?'coast-cover':i%3===1?'amber-cover':null,path:i>=44?'D:/Backup/SONORA/已归档/无损合集 / 很 长 的 目 录 名 字 用 来 测 试 省 略 显 示/'+i+'.flac':t.path}));
+  if(query.has('artistNames')){const names=query.get('artistNames').split(',');tracks.forEach((t,i)=>t.artist=names[i%names.length]);}
   if(query.has('reference'))tracks.forEach(t=>Object.assign(t,{title:'お勉強しといてよ (得好好学习喔)',artist:'ずっと真夜中でいいのに。',cover_path:'reference-cover'}));
   if(query.has('unsupported'))tracks[0].supported=false;
   const stats={}, playlists=[{id:'p1',name:'夜间听歌',track_ids:['t0','t1','t2'],is_smart:false,created:1},{id:'p2',name:'工作时听',track_ids:['t3','t4'],is_smart:false,created:2}];
@@ -26,7 +27,11 @@ const fixture = String.raw`
     {id:'user:d:fixture-airpods',name:'AirPods Pro',scope:'device',source:'user',gains:[3,4,2,-1,0,1,2,3,2,1],device_kind:'earbuds',match_names:['airpods'],note:''}
   ];
   let settings={background_image:null,window_opacity:1,fullscreen_mode:'large',reduce_motion:false,lyric_mode:'original',word_mode:'auto',desktop_lyrics:{enabled:false,locked:false,click_through:false,x:null,y:null},theme:'dark',accent:'#6d5df6',dynamic_color:true,music_folders:[],volume:.5,muted:false,mode:'sequential',eq:[2,1,0,0,-1,0,1,2,2,1],eq_enabled:true,eq_profiles:fixtureEqProfiles,active_eq:'user:d:fixture-speaker',eq_auto_match:true,crossfade_ms:0,gapless:true,speed:1,viz_enabled:true,output_device:null};
-  if(visual)Object.assign(settings,{onboarding_done:true,fullscreen_mode:query.get('scene')||'letter',theme:query.get('theme')||'dark',lyric_mode:query.has('bilingual')?'bilingual':'original',reduce_motion:query.has('reduce'),viz_enabled:!query.has('noViz'),background_image:query.get('theme')==='custom'?'amber-cover':null});
+  if(visual)Object.assign(settings,{onboarding_done:true,fullscreen_mode:query.get('scene')||'letter',theme:query.get('theme')||'dark',lyric_mode:query.has('bilingual')?'bilingual':'original',reduce_motion:query.has('reduce'),viz_enabled:!query.has('noViz'),background_image:query.get('theme')==='custom'?'amber-cover':null,
+    wallpaper_enabled:true,wallpaper_blur:55,
+    wallpapers:[{id:'w-coast',kind:'picture',title:'潮汐 · 静态壁纸',media_path:'coast-cover',source_folder:'C:/fixture/coast',preview_path:'coast-cover'},{id:'w-amber',kind:'scene',title:'暮色 · 场景壁纸',media_path:'C:/fixture/amber.json',source_folder:'C:/fixture/amber',preview_path:'amber-cover'}],
+    wallpaper:{id:'w-coast',kind:'picture',title:'潮汐 · 静态壁纸',media_path:'coast-cover',source_folder:'C:/fixture/coast',preview_path:'coast-cover'},
+    music_folders:['C:/fixture','D:/Backup/SONORA/已归档/无损合集 / 很 长 的 目 录 名 字 用 来 测 试 省 略 显 示'],pluginDisabled:['Cover Art Bridge']});
   // ?eqDevice=<名字>：模拟指定的输出设备，用来预览“切到这台设备会自动套用哪条曲线”
   let state={track:null,playing:false,position_ms:0,duration_ms:0,queue:[],queue_keys:[],queue_index:0,output_device:query.get('eqDevice')||'Fixture speaker',volume:.5,muted:false,mode:'sequential',speed:1},calls={}, queueSerial=0;
   const syncKeys=()=>{if(state.queue_keys.length!==state.queue.length)state.queue_keys=state.queue.map(()=>String(++queueSerial));};
@@ -52,8 +57,36 @@ const fixture = String.raw`
     if(uxFail===cmd)throw '测试：操作失败，原有资料保留';
     switch(cmd){
       case 'integration_status':return {audio:!!settings.fixtureRegistered,video:!!settings.fixtureRegistered,exe:'D:/Sonora/Sonora.exe',portable:true};
+      case 'dlna_discover':return visual?[{id:'r1',name:'客厅电视 · Sony Bravia',location:'192.168.1.23:80'},{id:'r2',name:'书房音箱 · Sonos One',location:'192.168.1.41:1400'}]:[];
       case 'register_player':settings.fixtureRegistered=true;return null;
       case 'unregister_player':settings.fixtureRegistered=false;return null;
+      case 'data_package_info':return {
+        data_dir:'D:/Sonora/data',
+        rows:[
+          {name:'decrypted',bytes:1027604480,files:642,excluded:false},
+          {name:'scenes',bytes:647000000,files:88,excluded:false},
+          {name:'backgrounds',bytes:26214400,files:6,excluded:false},
+          {name:'covers',bytes:8388608,files:320,excluded:false},
+          {name:'library.redb',bytes:3985408,files:1,excluded:false},
+          {name:'lyrics',bytes:3145728,files:210,excluded:false},
+          {name:'library.stats.sqlite',bytes:1468006,files:1,excluded:false},
+          {name:'video-covers',bytes:1048576,files:4,excluded:false},
+          {name:'tidy-reports',bytes:204800,files:3,excluded:false},
+          {name:'decrypt-reports',bytes:112640,files:2,excluded:false},
+          {name:'metadata-batch-last.json',bytes:4096,files:1,excluded:false},
+          {name:'mounts',bytes:0,files:0,excluded:false},
+          {name:'webview',bytes:129000000,files:4000,excluded:true},
+          {name:'library.stats.sqlite-wal',bytes:983040,files:1,excluded:true}
+        ],
+        total_bytes:1719176742,
+        total_files:1278,
+        estimates:{core:44572262,with_scenes:691572262,with_decrypted:1072176742,all:1719176742},
+        estimate_seconds:{core:1,with_scenes:11,with_decrypted:17,all:28},
+        excluded:['data/webview','data/library.stats.sqlite-wal','data/library.stats.sqlite-shm'],
+        last_restore:{ok:true,at:'2026-12-06 22:41:03',before:'D:/Sonora/data.before-restore-20261206-224103',files:1042,bytes:1680000000,relocated:318},
+        pending:null
+      };
+      case 'data_package_progress':return {active:false,kind:'',phase:'done',done:0,total:0,bytes_done:0,bytes_total:0,current:'',cancelling:false,error:null,result:null};
       case 'open_default_apps':case 'clear_video_cache':case 'cancel_video_compat':return null;
       case 'format_capabilities':return {compat:true,audio:['mp3','flac','ape','wma','wv','tta','opus'],video:['mp4','mkv','avi','wmv','flv','ts','rmvb','mxf']};
       case 'local_update_status':return {version:'0.5.0',portable:true,directory:'D:/Sonora',result:null};
@@ -65,8 +98,8 @@ const fixture = String.raw`
       case 'metadata_batch_progress':return fixtureMetadata();
       case 'search_covers':return {candidates:Array.from({length:6},(_,i)=>({title:args.title,artist:args.artist,album:['TIDELINES / 海岸','AMBER / 暮色'][i%2],duration_ms:280000,provider:i%2?'Apple Music':'网易云',score:98-i*5,reason:'歌名、歌手和时长匹配',url:'/fixture-cover.svg?palette='+['coast-cover','amber-cover'][i%2]})),warnings:[]};
       // 插件管理 / 歌手简介 / 歌词版本（界面预览夹具）
-      case 'plugins_info':return {available:true,plugins:[{name:'sonora_plugins',version:'v1 经典包（兼容）',abi:1,capabilities:['lyrics_search','lyrics_fetch','cover_search','cover_fetch'],enabled:!(settings.pluginDisabled||[]).includes('sonora_plugins'),path:'D:/Sonora/plugins/sonora_plugins.dll'}],failed:[],dir:'D:/Sonora/plugins'};
-      case 'plugins_toggle':settings.pluginDisabled=args.enabled?[]:[args.name];return null;
+      case 'plugins_info':return {available:true,plugins:[{name:'sonora_plugins',version:'v1 经典包（兼容）',abi:1,capabilities:['lyrics_search','lyrics_fetch','cover_search','cover_fetch'],enabled:!(settings.pluginDisabled||[]).includes('sonora_plugins'),path:'D:/Sonora/plugins/sonora_plugins.dll'},{name:'Cover Art Bridge',version:'2.4.0',abi:2,capabilities:['cover_search','cover_fetch','artist_info'],enabled:!(settings.pluginDisabled||[]).includes('Cover Art Bridge'),path:'D:/Sonora/plugins/Cover Art Bridge.dll'}],failed:visual?[{path:'D:/Sonora/plugins/legacy_probe.dll',error:'ABI v9 高于本程序，已跳过'}]:[],dir:'D:/Sonora/plugins'};
+      case 'plugins_toggle':{const off=new Set(settings.pluginDisabled||[]);if(args.enabled)off.delete(args.name);else off.add(args.name);settings.pluginDisabled=[...off];return null;}
       case 'plugins_import':return null;
       case 'plugins_open_dir':return 'D:/Sonora/plugins';
       case 'get_artist_meta':{const bio=(settings.artistBios||{})[args.name];return bio?{bio,source:'手动编辑',updated_at:Date.now()}:null;}
@@ -78,6 +111,7 @@ const fixture = String.raw`
       case 'video_thumbnail':return 'fixture-cover';
       case 'set_video_thumbnail':return 'fixture-cover';
       case 'reset_video_thumbnail':return null;
+      case 'video_resolution':{const n=Number(String(args.path).match(/video(\d*)/)?.[1]||0);return [[3840,2160],[1920,1080],[2560,1440],[7680,4320],[1280,720]][n%5];}
       case 'video_history':return [
         {id:'v1',position_ms:42000,duration_ms:210000,completed:false,last_played:Math.floor(Date.now()/1000)-120,audio_track:0,subtitle_track:0,external_subtitle:null},
         {id:'v2',position_ms:180000,duration_ms:180000,completed:true,last_played:Math.floor(Date.now()/1000)-90000,audio_track:0,subtitle_track:0,external_subtitle:null},
