@@ -42,7 +42,7 @@ export function createVideoControls(callbacks){
     el("p",{class:"muted small"},"暂停到想要的画面，再点「用当前帧做封面」。"));
   const subtitleButton=button("video-subtitle-button","字幕设置","captions",()=>{});subtitleButton.setAttribute("popovertarget",subtitles.id);
   const displayButton=button("video-display-button","画面设置","sliders-horizontal",()=>{});displayButton.setAttribute("popovertarget",display.id);
-  const transport=el("div",{class:"video-transport"},button("video-toggle","播放视频","play",callbacks.toggle),el("span",{id:"video-time",class:"video-time"},"0:00 / 0:00"),el("span",{class:"video-control-spacer"}),volumeWrap,speed,audio,subtitleButton,displayButton,button("video-mini","应用内小窗","picture-in-picture-2",callbacks.mini),button("video-fullscreen","视频全屏","maximize",callbacks.fullscreen));
+  const transport=el("div",{class:"video-transport"},button("video-toggle","播放视频","play",callbacks.toggle),el("span",{id:"video-time",class:"video-time"},"0:00 / 0:00"),el("span",{class:"video-control-spacer"}),volumeWrap,speed,audio,subtitleButton,displayButton,button("video-detach","独立小窗（单独置顶）","external-link",callbacks.detach),button("video-mini","应用内小窗","picture-in-picture-2",callbacks.mini),button("video-fullscreen","视频全屏","maximize",callbacks.fullscreen));
   const tools=el("div",{class:"video-controls"},seek,transport);
   const title=el("span",{id:"video-title"});
   const head=el("div",{class:"video-overlay-head"},title,el("span",{class:"video-control-spacer"}),button("video-pin","图钉：小窗置顶","locate-fixed",callbacks.pin),button("video-to-audio","切回对应歌曲","music",callbacks.toAudio),button("video-restore","返回视频页面","maximize",callbacks.restore),button("video-close","关闭视频并返回音乐","x",callbacks.close));
@@ -87,6 +87,8 @@ export function createVideoControls(callbacks){
   document.addEventListener("keydown",event=>{if(callbacks.current()&&callbacks.isMain()&&!stage.contains(event.target)&&!event.target.closest("button,input,textarea,select,[role=slider],tr,[contenteditable=true]")&&!document.querySelector(":popover-open")&&$("#modal-mask").hidden){keyboard(event);}},true);
   document.addEventListener("pointerdown",event=>{if(!event.target.closest(".volume-control")){volumeWrap.classList.remove("volume-open");$("#video-mute",volumeWrap).setAttribute("aria-expanded","false");}});
   new ResizeObserver(()=>{
+    // 画面在独立小窗里时，surface 尺寸由小窗自己上报，主窗不要再抢着设。
+    if(callbacks.detached?.())return;
     const rect=stage.getBoundingClientRect();if(rect.width>0&&rect.height>0&&current())current().command("surface",{width:Math.round(Math.min(1920,rect.width*devicePixelRatio)),height:Math.round(Math.min(1080,rect.height*devicePixelRatio))}).catch(()=>{});
   }).observe(stage);
   function paint(){

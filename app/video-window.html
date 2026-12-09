@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>声屿 · MV 小窗</title>
+    <link rel="stylesheet" href="./video-window.css" />
+  </head>
+  <body>
+    <main id="vw" class="vw" aria-label="MV 独立小窗">
+      <canvas id="vw-canvas" aria-label="视频画面" role="img"></canvas>
+      <header class="vw-head" data-tauri-drag-region>
+        <span id="vw-title" class="vw-title" data-tauri-drag-region>MV</span>
+        <span class="vw-spacer" data-tauri-drag-region></span>
+        <button id="vw-pin" class="vw-btn" type="button" data-icon="locate-fixed" title="取消置顶" aria-label="取消置顶" aria-pressed="true"></button>
+        <button id="vw-return" class="vw-btn" type="button" data-icon="minimize" title="收回主窗" aria-label="收回主窗"></button>
+      </header>
+      <div class="vw-bar">
+        <button id="vw-toggle" class="vw-btn" type="button" data-icon="play" title="播放" aria-label="播放"></button>
+        <div id="vw-seek" class="vw-seek" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+          <i id="vw-fill"></i>
+          <span id="vw-thumb"></span>
+        </div>
+        <span id="vw-time" class="vw-time">0:00 / 0:00</span>
+        <input id="vw-volume" class="vw-volume" type="range" min="0" max="1" step="0.01" value="0.8" aria-label="音量" />
+        <select id="vw-speed" class="vw-speed" aria-label="播放速度"></select>
+      </div>
+      <p id="vw-status" class="vw-status" role="status"></p>
+    </main>
+    <script type="module" src="./js/video-window.js"></script>
+  </body>
+</html>

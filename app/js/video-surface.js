@@ -1,7 +1,7 @@
 import { convertFileSrc } from "./api.js";
 
 export function createVideoSurface(canvas) {
-  let session=null, frame=0, serial=0, inFlight=false, disposed=false, drawn=0, started=0,generation=0;
+  let session=null, frame=0, serial=0, inFlight=false, disposed=false, drawn=0, started=0,generation=0,paused=false;
   const gl=canvas.getContext("webgl",{alpha:false,antialias:false,depth:false,stencil:false,preserveDrawingBuffer:true});
   let texture, location;
   if(gl){
@@ -21,6 +21,8 @@ export function createVideoSurface(canvas) {
     if(epoch!==generation)return;
     frame=0;
     if(disposed || !session)return;
+    // 暂停时停循环，但"还没画过第一帧"要补一次——否则暂停状态打开的视频是黑屏。
+    if(paused && drawn)return;
     if(!document.hidden && !inFlight){
       inFlight=true;const owner=session;
       try{
@@ -38,14 +40,19 @@ export function createVideoSurface(canvas) {
           drawn++;canvas.dataset.frames=String(drawn);canvas.dataset.fps=(drawn/Math.max(.001,(performance.now()-started)/1000)).toFixed(1);
         }
       }catch(error){canvas.dataset.surfaceError=String(error);}
-      finally{inFlight=false;if(epoch===generation&&session&&!disposed)frame=requestAnimationFrame(()=>tick(epoch));}
+      finally{inFlight=false;if(epoch===generation&&session&&!disposed&&!paused)frame=requestAnimationFrame(()=>tick(epoch));}
       return;
     }
-    if(epoch===generation&&session&&!disposed)frame=requestAnimationFrame(()=>tick(epoch));
+    if(epoch===generation&&session&&!disposed&&!paused)frame=requestAnimationFrame(()=>tick(epoch));
   }
   return {
-    start(owner){const epoch=++generation;session=owner;serial=0;drawn=0;started=performance.now();cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>tick(epoch));},
-    stop(){++generation;session=null;cancelAnimationFrame(frame);if(gl){gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);}else context?.clearRect(0,0,canvas.width,canvas.height);},
-    dispose(){++generation;disposed=true;session=null;cancelAnimationFrame(frame);},
+    start(owner){const epoch=++generation;session=owner;serial=0;drawn=0;paused=false;started=performance.now();cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>tick(epoch));},
+    stop(){++generation;session=null;paused=false;cancelAnimationFrame(frame);if(gl){gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);}else context?.clearRect(0,0,canvas.width,canvas.height);},
+    // 暂停/隐藏时彻底停掉 rAF 与 fetch：画面停在最后一帧，不再每帧拉一次 204。
+    // 一帧都没画过时留出已排队的那个 tick，让它把静帧补上再停。
+    pause(){if(paused)return;paused=true;if(!drawn&&session)return;cancelAnimationFrame(frame);frame=0;},
+    resume(){if(!paused)return;paused=false;if(session&&!disposed&&!frame)frame=requestAnimationFrame(()=>tick(generation));},
+    get paused(){return paused;},
+    dispose(){++generation;disposed=true;session=null;paused=false;cancelAnimationFrame(frame);},
   };
 }

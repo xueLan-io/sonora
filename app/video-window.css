@@ -1,0 +1,248 @@
+/* 视频独立小窗：自带配色，不依赖主窗的 design-system 变量（独立文档）。 */
+:root {
+  color-scheme: dark;
+  --vw-fg: #f1efec;
+  --vw-muted: #a9a5ad;
+  --vw-line: rgba(255, 255, 255, 0.14);
+  --vw-accent: #c9a66f;
+  --vw-hover: rgba(255, 255, 255, 0.14);
+  --vw-grad-head: linear-gradient(rgba(0, 0, 0, 0.72), transparent);
+  --vw-grad-bar: linear-gradient(transparent, rgba(0, 0, 0, 0.82));
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #08090b;
+}
+body {
+  font: 12px/1.4 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  color: var(--vw-fg);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.vw {
+  position: relative;
+  height: 100vh;
+  overflow: hidden;
+  background: #08090b;
+}
+#vw-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #08090b;
+  cursor: pointer;
+}
+.vw-head,
+.vw-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  transition: opacity 0.18s ease;
+}
+.vw-head {
+  top: 0;
+  padding: 7px 7px 20px;
+  background: var(--vw-grad-head);
+  cursor: move;
+}
+.vw-bar {
+  bottom: 0;
+  padding: 18px 7px 5px;
+  background: var(--vw-grad-bar);
+}
+.vw.idle .vw-head,
+.vw.idle .vw-bar {
+  opacity: 0;
+  pointer-events: none;
+}
+.vw.vw-paused .vw-head,
+.vw.vw-paused .vw-bar {
+  opacity: 1;
+  pointer-events: auto;
+}
+.vw.idle #vw-canvas {
+  cursor: none;
+}
+.vw-title {
+  font-size: 12px;
+  font-weight: 550;
+  max-width: 58%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.vw-spacer {
+  flex: 1;
+  align-self: stretch;
+}
+.vw-btn {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #eee;
+  cursor: pointer;
+}
+.vw-btn:hover {
+  background: var(--vw-hover);
+  color: #fff;
+}
+.vw-btn:focus-visible {
+  outline: 2px solid var(--vw-accent);
+  outline-offset: 1px;
+}
+.vw-btn .icon {
+  width: 16px;
+  height: 16px;
+}
+#vw-pin[aria-pressed="false"] {
+  color: var(--vw-muted);
+}
+.vw-seek {
+  position: relative;
+  flex: 1;
+  min-width: 40px;
+  height: 14px;
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+}
+.vw-seek::before,
+#vw-fill {
+  content: "";
+  position: absolute;
+  top: 5px;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 4px;
+}
+.vw-seek::before {
+  background: rgba(255, 255, 255, 0.28);
+}
+#vw-fill {
+  right: auto;
+  width: 0;
+  background: var(--vw-accent);
+}
+#vw-thumb {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.25);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.vw-seek:hover #vw-thumb,
+.vw-seek:focus-visible #vw-thumb {
+  opacity: 1;
+}
+.vw-seek:focus-visible::before {
+  outline: 2px solid var(--vw-accent);
+  outline-offset: 3px;
+}
+.vw-time {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #e6e6ea;
+  white-space: nowrap;
+}
+.vw-volume {
+  flex-shrink: 0;
+  width: 56px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.vw-volume::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 3px;
+  background: linear-gradient(
+    to right,
+    var(--vw-accent) var(--fill, 80%),
+    rgba(255, 255, 255, 0.26) var(--fill, 80%)
+  );
+}
+.vw-volume::-webkit-slider-thumb {
+  appearance: none;
+  width: 9px;
+  height: 9px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: #fff;
+}
+.vw-volume:focus-visible {
+  outline: 2px solid var(--vw-accent);
+  outline-offset: 3px;
+}
+.vw-speed {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 2px;
+  border: 1px solid var(--vw-line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--vw-fg);
+  font-size: 11px;
+}
+.vw-status {
+  position: absolute;
+  top: 42%;
+  left: 12px;
+  right: 12px;
+  margin: 0;
+  text-align: center;
+  font-size: 12px;
+  color: #eee;
+  pointer-events: none;
+}
+.vw-status:empty {
+  display: none;
+}
+/* 待命态：小窗随应用启动常驻，但没有会话时收起传输控件，
+   只留拖动头与"收回主窗"，中间一行「等待播放视频」。 */
+.vw-standby .vw-bar {
+  opacity: 0;
+  pointer-events: none;
+}
+.vw-standby #vw-canvas {
+  cursor: default;
+}
+.vw-standby .vw-status {
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--vw-muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vw-head,
+  .vw-bar {
+    transition: none;
+  }
+}

@@ -162,6 +162,9 @@ pub fn start_video_compat(
     jobs: State<'_, VideoJobs>,
     path: String,
 ) -> AppResult<()> {
+    if let Err(message) = crate::data_package::ensure_not_packaging(&app) {
+        return Err(AppError::Invalid(message));
+    }
     let path = PathBuf::from(path).canonicalize()?;
     if !super::media::is_video(&path) || !path.is_file() {
         return Err(AppError::Invalid("请选择本地视频文件".into()));
@@ -224,7 +227,8 @@ pub fn clear_video_cache(state: State<'_, AppState>, jobs: State<'_, VideoJobs>)
     let dir = state.data_dir.join("video-cache");
     if dir.exists() {
         crate::local_update::no_links(&dir).map_err(AppError::Other)?;
-        std::fs::remove_dir_all(&dir)?;
+        // 与统一清理入口一致：进回收站（不可用时改放 data/.trash），不直接抹掉。
+        crate::util::discard(&state.data_dir, &dir).map_err(AppError::Other)?;
     }
     Ok(())
 }

@@ -93,25 +93,47 @@ pub fn bind_video_subtitle(
         .bind_video_subtitle(&video_id, &track_id, path.as_deref())
 }
 #[tauri::command]
-pub async fn pick_subtitle() -> AppResult<Option<String>> {
-    tauri::async_runtime::spawn_blocking(|| {
-        rfd::FileDialog::new()
+pub async fn pick_subtitle(
+    state: State<'_, AppState>,
+    purpose: Option<String>,
+) -> AppResult<Option<String>> {
+    let db = state.db.clone();
+    let purpose =
+        crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::VIDEO_SUBTITLE);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("选择视频字幕")
             .add_filter("字幕", &["srt", "ass"])
             .pick_file()
-            .map(|p| p.to_string_lossy().into_owned())
+        else {
+            return None;
+        };
+        crate::dialog_dirs::remember(&db, &purpose, &path);
+        Some(path.to_string_lossy().into_owned())
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))
 }
 #[tauri::command]
-pub async fn pick_video_files() -> AppResult<Vec<String>> {
-    tauri::async_runtime::spawn_blocking(|| {
-        rfd::FileDialog::new()
+pub async fn pick_video_files(
+    state: State<'_, AppState>,
+    purpose: Option<String>,
+) -> AppResult<Vec<String>> {
+    let db = state.db.clone();
+    let purpose =
+        crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::VIDEO_FILES);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(files) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("添加视频到媒体库")
             .add_filter("视频", super::media::VIDEO_EXTENSIONS)
             .pick_files()
-            .unwrap_or_default()
+        else {
+            return Vec::new();
+        };
+        if let Some(first) = files.first() {
+            crate::dialog_dirs::remember(&db, &purpose, first);
+        }
+        files
             .into_iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect()

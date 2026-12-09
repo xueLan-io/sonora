@@ -48,11 +48,14 @@
 #video-mini-host #video-title{font-size:12px;max-width:55%}
 #video-mini-host .video-controls{padding:25px 10px 5px}
 #video-mini-host .video-transport{gap:3px}
-#video-mini-host .video-transport>:is(#video-speed,#video-audio-track,#video-subtitle-button,#video-display-button,#video-mini){display:none}
+#video-mini-host .video-transport>:is(#video-speed,#video-audio-track,#video-subtitle-button,#video-display-button,#video-mini,#video-detach){display:none}
 #video-mini-host .video-time{font-size:11px}
 #video-mini-host .icon-btn{width:28px;height:28px}
 #video-mini-host #video-to-audio{display:none}
 #video-host #video-restore,#video-host #video-pin{display:none}
+/* 画面已交给独立小窗时的占位：主窗不再画帧，避免同一帧被拉两份。 */
+.video-detached-note{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:14px;min-height:220px;border:1px dashed var(--border);border-radius:var(--radius-l);color:var(--text-secondary);text-align:center;padding:24px}
+.video-detached-note p{margin:0;font-size:14px}
 #recent-videos{min-height:100%}
 .recent-video-entry{display:flex;align-items:center;gap:16px;width:100%;text-align:left;padding:12px 8px;border:0;border-radius:6px;background:transparent;color:var(--text);cursor:pointer;min-width:0}
 .recent-video-entry:hover,.recent-video-entry:focus-visible{background:var(--bg-hover)}

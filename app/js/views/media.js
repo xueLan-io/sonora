@@ -1,4 +1,4 @@
-import { api, call, convertFileSrc } from "../api.js";
+import { api, call, coverSrc, bindCoverFallback } from "../api.js";
 import { $, el, openModal, closeModal, toast, confirmDialog, fmtTime, showContextMenu, bindListSearch } from "../ui.js";
 import { matches, sortTracks } from "../library-data.js";
 import { captureListFocus, restoreListFocus } from "../list-state.js";
@@ -7,12 +7,15 @@ import { toolSection } from "../tool-ui.js";
 import { store } from "../store.js";
 import { icon } from "../icons.js";
 import { playVideo, setVideoQueue } from "../video-playback.js";
+import { mvCard, clearMvCoverCache, clearMvResolutionCache } from "./mv-card.js";
+import { MV_PAGE_SIZE, mvPager } from "../mv-pager.js";
+import { contentEntrance, stageShared } from "../motion.js";
 export { playVideo } from "../video-playback.js";
 
-let videos = [], refreshSequence = 0, videoProgress = new Map(), query = "";
+let videos = [], refreshSequence = 0, videoProgress = new Map(), query = "", mvPage = 0;
 export const mediaView = {
   init() {
-    bindListSearch($("#mv-search"), () => { query = $("#mv-search").value.trim().toLocaleLowerCase(); renderVideos(); });
+    bindListSearch($("#mv-search"), () => { query = $("#mv-search").value.trim().toLocaleLowerCase(); mvPage = 0; renderVideos(); });
     $("#mv-import-menu").onclick = event => { if (event.target.closest("button")) $("#mv-import-menu").hidePopover(); };
     $("#mv-add-files").onclick = async event => {
       const button=event.currentTarget;button.disabled=true;
@@ -26,11 +29,11 @@ export const mediaView = {
       }finally{button.disabled=false;}
     };
     document.addEventListener("video-history-changed",()=>{if(store.activeView==="mv")mediaView.refresh();});
-    document.addEventListener("video-cover-changed",()=>{coverCache.clear();if(store.activeView==="mv")mediaView.refresh();});
+    document.addEventListener("video-cover-changed",()=>{clearMvCoverCache();if(store.activeView==="mv")mediaView.refresh();});
     $("#mv-scan").onclick = async event => {
       const button = event.currentTarget; button.disabled = true;
       try {
-        const folder = await call(api.pickFolder); if (!folder) return;
+        const folder = await call(api.pickFolder, ["video-folder"]); if (!folder) return;
         $("#mv-status").hidden=false;
         $("#mv-status").textContent = "正在扫描视频…";
         const report = await call(api.scanVideos, [folder]); $("#mv-status").textContent = `扫描 ${report.scanned} 个，索引 ${report.indexed} 个${report.errors.length ? `，失败 ${report.errors.length} 个` : ""}`;
@@ -38,7 +41,7 @@ export const mediaView = {
         await mediaView.refresh();
       } finally { button.disabled = false; }
     };
-    $("#mv-refresh").onclick = () => mediaView.refresh();
+    $("#mv-refresh").onclick = () => { clearMvResolutionCache(); mediaView.refresh(); };
   },
   async refresh() {
     const sequence = ++refreshSequence;
@@ -51,16 +54,31 @@ export const mediaView = {
 
 function renderVideos() {
     const root = $("#mv-list");
-    coverObserver?.disconnect(); coverJobs.length = 0;
     root.querySelectorAll("video").forEach(video => { video.removeAttribute("src"); video.load(); });
     const visible = videos.filter(video => `${video.title} ${video.track_ids.map(id => { const track = store.trackMap.get(id); return `${track?.title || ""} ${track?.artist || ""}`; }).join(" ")}`.toLocaleLowerCase().includes(query));
     $("#mv-count").textContent = query ? `${visible.length} / ${videos.length} 个视频` : `${videos.length} 个视频`;
-    root.replaceChildren(...visible.map(video => el("article", { class: `mv-card${video.available ? "" : " unavailable"}` },
-      videoCover(video),
-      el("div", { class: "mv-card-heading" }, el("h3", { title: video.title }, video.title),
-        el("button", { class: "icon-btn", "aria-label": `${video.title} 的更多操作`, title: "绑定、文件详情与移除", onclick: event => videoMenu(video, event) }, icon("more-horizontal"))),
-      el("div", { class: "mv-card-meta", title: video.available ? video.track_ids.map(id => store.trackMap.get(id)?.title || "歌曲已移除").join("、") || "可从更多操作绑定歌曲" : "文件失效，绑定保留，重新扫描可恢复" }, icon(video.available ? "link" : "triangle-alert"), video.available ? video.track_ids.length ? `已绑定 ${video.track_ids.length} 首歌曲` : "尚未绑定歌曲" : "文件失效 · 可重新扫描"),
-      videoProgress.has(video.id) ? videoProgressRow(videoProgress.get(video.id)) : null)));
+    const pages = Math.max(1, Math.ceil(visible.length / MV_PAGE_SIZE));
+    mvPage = Math.max(0, Math.min(mvPage, pages - 1));
+    // 与「最近播放」共用分页器与每页条数；翻页只重建当前页的卡片。
+    const shown = visible.slice(mvPage * MV_PAGE_SIZE, (mvPage + 1) * MV_PAGE_SIZE);
+    root.replaceChildren(...shown.map(video => mvCard(video, {
+      progress: videoProgress.get(video.id),
+      status: !video.available ? "文件失效" : null,
+      footer: videoProgress.has(video.id) ? videoProgressRow(videoProgress.get(video.id)) : null,
+      onclick: (event) => {
+        // 点击瞬间量封面矩形（视图一旦切走就量不到了）；只飞封面，边框不飞。
+        stageShared(event?.currentTarget?.querySelector(".mv-card-cover img") ||
+          event?.currentTarget?.querySelector(".mv-card-art") || event?.currentTarget,
+          { kind: "video" });
+        playVideo(video.path, video.title, video.track_ids[0]);
+      },
+      onMenu: event => videoMenu(video, event),
+    })));
+    const pager = mvPager({ page: mvPage, pages, total: visible.length, noun: "个视频",
+      onPage: next => { mvPage = next; renderVideos(); } });
+    if (pager) root.append(pager);
+    // 首屏卡片交错入场由视图激活时的 CSS 编排承担；筛选 / 搜索 / 分页只淡入新增项。
+    contentEntrance([...root.children], root);
     if (!visible.length) root.append(el("div", { class: "empty-state show" }, icon("clapperboard"), el("p", {}, query ? "没有匹配的视频" : "还没有 MV"), el("p", { class: "muted" }, query ? "试试视频名称、歌名或歌手。" : "添加视频或扫描文件夹，之后可绑定歌曲。临时打开的视频不会加入这里。")));
 }
 function videoProgressRow(progress) {
@@ -150,7 +168,11 @@ export async function chooseMv(track) {
   const paint = () => { choices.replaceChildren(...videos.filter(v => v.title.toLocaleLowerCase().includes(query.value.toLocaleLowerCase())).map(v => {
     const thumb = el("span", { class: "mv-option-thumb", "aria-hidden": true }, icon("clapperboard"));
     if (v.available) api.videoThumbnail(v.path).then(cover => {
-      if (cover && thumb.isConnected) thumb.replaceChildren(el("img", { src: convertFileSrc(cover), alt: "" }));
+      if (cover && thumb.isConnected) {
+        const img = el("img", { src: coverSrc(cover, 96), alt: "", decoding: "async" });
+        bindCoverFallback(img, cover);
+        thumb.replaceChildren(img);
+      }
     }).catch(() => {});
     return el("button", { class: "btn", disabled: !v.available, onclick: async () => {
       const bind = async () => { await call(api.bindMv, [track.id, v.id]); closeModal(); toast(`已绑定「${v.title}」`); };
@@ -164,37 +186,3 @@ export async function chooseMv(track) {
   openModal(`MV · ${track.title}`, body);
 }
 
-let coverObserver, coverBusy = 0;
-const coverJobs = [], coverCache = new Map();
-function videoCover(video) {
-  const node = el("button", { class: "mv-card-icon mv-card-cover", disabled: !video.available, "aria-label": `播放 ${video.title}`, onclick: () => playVideo(video.path, video.title, video.track_ids[0]) }, icon("clapperboard"), icon("play", "mv-play"));
-  if (!video.available) return node;
-  coverObserver ||= new IntersectionObserver(entries => { for (const entry of entries) if (entry.isIntersecting) { coverObserver.unobserve(entry.target); coverJobs.push(entry.target); drainCovers(); } });
-  node.videoEntry = video; coverObserver.observe(node); return node;
-}
-async function drainCovers() {
-  while (coverBusy < 3 && coverJobs.length) {
-    const node = coverJobs.shift(); if (!node.isConnected) continue;
-    const video = node.videoEntry, key = `${video.path}:${video.modified_ms}`; coverBusy++;
-    (async () => {
-      try {
-        let cover = coverCache.get(key) || await api.videoThumbnail(video.path);
-        // MKV 等格式系统缩略图与 WebView 首帧都拿不到；绑定歌曲封面作为兜底，
-        // 与「最近播放」页保持一致，避免卡片只剩一块暗底。
-        if (!cover) {
-          const bound = (video.track_ids || []).map(id => store.trackMap?.get(id)).find(track => track?.cover_path);
-          if (bound) cover = bound.cover_path;
-        }
-        if (!node.isConnected) return;
-        if (cover) { coverCache.set(key, cover); node.replaceChildren(el("img", { src: convertFileSrc(cover), alt: `${video.title} 视频封面` }), icon("play", "mv-play")); }
-        else {
-          const path = await api.prepareVideo(video.path); if (!node.isConnected) return;
-          const preview = el("video", { preload: "metadata", src: convertFileSrc(path), "aria-hidden": true }); preview.muted = true;
-          preview.addEventListener("loadedmetadata", () => { if (Number.isFinite(preview.duration)) preview.currentTime = Math.min(1, preview.duration / 10); }, { once: true });
-          node.replaceChildren(preview, icon("play", "mv-play"));
-        }
-      } catch { /* The indexed path and binding remain usable even without a thumbnail. */ }
-      finally { coverBusy--; drainCovers(); }
-    })();
-  }
-}

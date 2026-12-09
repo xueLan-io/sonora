@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "video-window",
+  "description": "视频独立小窗：订阅 video-snapshot 事件、无边框窗拖动与置顶。缺此能力集时 plugin:event 命令会被 ACL 拒绝，小窗画面不刷新。",
+  "windows": ["video-window"],
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-close",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-start-dragging"
+  ]
+}

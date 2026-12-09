@@ -7,9 +7,13 @@ import { createVideoControls } from "./video-controls.js";
 import { createVideoSurface } from "./video-surface.js";
 import { nativeWindow } from "./window-chrome.js";
 import { VideoTransport } from "./video-transport.js";
+import { takeShared, sharedElement } from "./motion.js";
 
 let queue=[],sequence=0,owner=null,resumeAudio=null,controls,surface,miniHost,miniPinned=false;
 let lifecycle=Promise.resolve(),prefTimer,prefPatch={},pollTimer,historyTimer;
+// 独立小窗（video-window.html）交接：detached 为真时主窗不画画面，
+// 只有小窗报 ready 才停自己的渲染循环，只有小窗真的关掉才把画面接回来。
+let detached=false,detachReady=null,detachTimer=0,detachNote=null,detaching=false;
 const changed=()=>document.dispatchEvent(new CustomEvent("video-state-changed"));
 const run=task=>{const result=lifecycle.catch(()=>{}).then(task);lifecycle=result;return result;};
 const error=reason=>toast(reason?.message||String(reason),"error");
@@ -20,6 +24,7 @@ export function setVideoQueue(videos){queue=videos.filter(video=>video.available
 /** 用播放器当前帧覆盖 MV 封面；所有读 video_thumbnail 的界面自动跟上。 */
 export async function setVideoCover(){
   const current=store.videoPlayback;if(!current)return;
+  if(detached)throw Error("视频正在独立小窗播放，请先收回小窗再取当前帧");
   const data=controls.canvas.toDataURL("image/png").split(",")[1];
   if(!data)throw new Error("当前没有可保存的画面");
   const cover=await call(api.setVideoThumbnail,[current.path,data]);
@@ -49,7 +54,7 @@ export function initVideoPlayback(){
   miniHost=el("div",{id:"video-mini-host","aria-label":"应用内视频小窗"});document.body.append(miniHost);
   controls=createVideoControls({current:()=>store.videoPlayback,preferences:videoPreferences,preference:setVideoPreference,
     isMain:()=>store.activeView==="video",toggle:()=>videoAction("toggle"),mini:()=>navigate("mv"),restore:()=>navigate("video"),pin:()=>toggleMiniPin(),
-    fullscreen:toggleVideoFullscreen,close:()=>stopVideo(true).then(()=>navigate("mv")).catch(error),toAudio:()=>switchVideoToAudio().catch(error),pickSubtitle:associate=>pickVideoSubtitle(associate).catch(error),
+    fullscreen:toggleVideoFullscreen,detach:()=>detachVideo().catch(error),detached:()=>detached,close:()=>stopVideo(true).then(()=>navigate("mv")).catch(error),toAudio:()=>switchVideoToAudio().catch(error),pickSubtitle:associate=>pickVideoSubtitle(associate).catch(error),
     setCover:()=>setVideoCover().catch(error),resetCover:()=>resetVideoCover().catch(error)});
   $("#video-host").append(controls.stage);surface=createVideoSurface(controls.canvas);
   $("#video-back").onclick=()=>navigate("mv");
@@ -58,8 +63,13 @@ export function initVideoPlayback(){
   document.addEventListener("fullscreenchange",()=>{controls.fullscreen(document.fullscreenElement===controls.stage);});
   document.addEventListener("settings-restored",()=>{const video=store.videoPlayback;if(video)video.element.command("preferences",videoPreferences()).catch(()=>{});});
   window.__TAURI__.event.listen("video-snapshot",event=>{const current=store.videoPlayback;if(current)current.element.accept(event.payload);});
+  window.__TAURI__.event.listen("video-window-ready",()=>{detachReady?.(true);});
+  window.__TAURI__.event.listen("video-window-closed",restoreDetached);
+  // 关到托盘再回来时可能错过 closed 事件：窗口一拿回焦点就核对一次小窗是否还在。
+  window.addEventListener("focus",verifyDetached);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)verifyDetached();});
   async function poll(){try{if(store.videoPlayback){const s=await api.videoSnapshot();store.videoPlayback?.element.accept(s);}}catch{}finally{pollTimer=setTimeout(poll,document.hidden?1000:500);}}poll();
-  window.addEventListener("pagehide",()=>{clearTimeout(pollTimer);clearTimeout(prefTimer);surface.dispose();controls.stop();if(Object.keys(prefPatch).length)api.patchSettings({video:videoPreferences()}).catch(()=>{});});
+  window.addEventListener("pagehide",()=>{clearTimeout(pollTimer);clearTimeout(prefTimer);surface.dispose();controls.stop();if(detached)invoke("close_video_window").catch(()=>{});if(Object.keys(prefPatch).length)api.patchSettings({video:videoPreferences()}).catch(()=>{});});
   initMiniDrag();
   document.addEventListener("video-state-changed",paintAudioSwitch);
   document.addEventListener("playback-state",paintAudioSwitch);
@@ -99,6 +109,13 @@ export function playVideo(path,title,boundId=null,options={}){
       },setVideoPreference,error,api.controlVideo);
       store.videoPlayback={element:transport,path,title,boundId:snapshot.bound_id,id:snapshot.id,indexed:snapshot.indexed,cover:null};
       controls.stage.hidden=false;navigate("video");surface.start(snapshot.session);controls.start();changed();
+      // MV 卡片 → 视频页：封面飞进画面中央。快照 320ms 过期，openVideo 往返慢时直接跳过，
+      // 不拿陈旧矩形乱飞；目标不在视口内（滚出/隐藏）也由 sharedElement 自行放弃。
+      requestAnimationFrame(()=>{
+        if(store.activeView!=="video"||!controls.stage.getClientRects().length)return;
+        const from=takeShared({kind:"video"});
+        if(from)sharedElement(from,controls.stage,{duration:240,radius:"12px"});
+      });
       const rect=controls.stage.getBoundingClientRect();transport.command("surface",{width:Math.round(rect.width*devicePixelRatio),height:Math.round(rect.height*devicePixelRatio)}).catch(()=>{});
       api.videoThumbnail(path).then(cover=>{if(request===sequence&&store.videoPlayback){store.videoPlayback.cover=cover;changed();}}).catch(()=>{});
       clearTimeout(historyTimer);historyTimer=setTimeout(()=>document.dispatchEvent(new CustomEvent("video-history-changed")),2500);
@@ -110,6 +127,7 @@ async function stopCurrent(resume){
   const current=store.videoPlayback,context=resumeAudio;
   let failure;
   if(current){
+    if(detached){detached=false;clearDetachNote();invoke("close_video_window").catch(()=>{});}
     try{await api.controlVideo({session:current.element.state.session,action:"stop",value:null});}catch(reason){failure=reason;}
     current.element.dispose();store.videoPlayback=null;surface.stop();controls.stop();
     if(miniPinned)toggleMiniPin();
@@ -146,13 +164,70 @@ export async function loadVideoSubtitle(path,associate=false){
 }
 
 async function toggleVideoFullscreen(){
+  if(detached){toast("视频正在独立小窗播放，请先收回小窗");return;}
   try{if(document.fullscreenElement===controls.stage)await document.exitFullscreen();else{document.dispatchEvent(new CustomEvent("close-listening"));await controls.stage.requestFullscreen();}}
   catch(reason){error(reason);}
 }
-/** 小窗优先用独立 Tauri 窗口；只有收到小窗的 ready 事件才隐藏主窗画面，
- *  否则一律退回应用内小窗，绝不让视频"两边都不显示"。 */
+// ---- 独立小窗（video-window.html）----
+/** 把画面交给独立置顶小窗：窗口是 setup 预创建的，这里只 show 并等小窗回 ready。
+ *  没等到就收窗回退，绝不让视频"两边都不显示"。 */
+async function detachVideo(){
+  const current=store.videoPlayback;
+  // detaching：双击按钮会并发两次交接，后者覆盖 detachReady，前者超时后又把小窗关掉。
+  if(!current||detached||detaching)return;
+  detaching=true;
+  const ready=new Promise(resolve=>{detachReady=resolve;detachTimer=setTimeout(()=>resolve(false),4000);});
+  let ok=false;
+  try{
+    await invoke("open_video_window");
+    ok=await ready;
+  }catch(reason){clearTimeout(detachTimer);detachReady=null;detaching=false;throw reason;}
+  clearTimeout(detachTimer);detachReady=null;detaching=false;
+  if(!ok){await invoke("close_video_window").catch(()=>{});throw Error("独立小窗没有就绪，画面仍留在主窗");}
+  if(store.videoPlayback!==current){await invoke("close_video_window").catch(()=>{});return;}
+  detached=true;
+  surface.stop();controls.stop();
+  // 把隐藏的 stage 放回页面宿主并清掉应用内小窗的内联定位：
+  // 否则空的 #video-mini-host 仍是一个固定尺寸盒子，会挡住底下的点击。
+  $("#video-host").append(controls.stage);
+  miniHost.style.left="";miniHost.style.top="";miniHost.style.right="";miniHost.style.bottom="";
+  controls.stage.hidden=true;
+  if(miniPinned){try{await nativeWindow()?.setAlwaysOnTop?.(false);}catch{}}
+  showDetachNote();
+}
+/** 小窗关掉后把画面接回主窗：会话没变，不用重新 open 视频。 */
+function restoreDetached(){
+  if(!detached)return;
+  detached=false;clearDetachNote();
+  const current=store.videoPlayback;if(!current)return;
+  if(store.activeView==="video")$("#video-host").append(controls.stage);
+  else miniHost.append(controls.stage);
+  controls.stage.hidden=false;
+  surface.start(current.element.state.session);
+  controls.start();controls.reveal();
+  // 小窗把 surface 尺寸改成了自己的；接回来要按主窗当前尺寸重报一次。
+  const rect=controls.stage.getBoundingClientRect();
+  if(rect.width>0&&rect.height>0)current.element.command("surface",{width:Math.round(Math.min(1920,rect.width*devicePixelRatio)),height:Math.round(Math.min(1080,rect.height*devicePixelRatio))}).catch(()=>{});
+  if(store.activeView!=="video")applyMiniPin();
+  changed();
+}
+async function verifyDetached(){
+  if(!detached)return;
+  try{const open=await invoke("video_window_open");if(!open)restoreDetached();}catch{}
+}
+function showDetachNote(){
+  clearDetachNote();
+  detachNote=el("div",{class:"video-detached-note"},
+    el("p",{},"视频正在独立小窗里播放（单独置顶）。"),
+    el("button",{class:"btn",type:"button",onclick:()=>invoke("return_video_window").catch(error)},"收回小窗"));
+  $("#video-host").append(detachNote);
+}
+function clearDetachNote(){detachNote?.remove();detachNote=null;}
+
+/** 应用内小窗：同一个播放 surface 在页面内换宿主，换页不断播。
+ *  真正的"拖出主窗、单独置顶"走独立小窗（上面的 detachVideo）。 */
 export function setVideoMini(mini){
-  if(!store.videoPlayback)return;
+  if(!store.videoPlayback||detached)return;
   if(document.fullscreenElement===controls.stage){document.exitFullscreen().then(()=>setVideoMini(mini)).catch(error);return;}
   controls.stage.hidden=false;(mini?miniHost:$("#video-host")).append(controls.stage);controls.reveal();
   if(mini)applyMiniPin();

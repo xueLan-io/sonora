@@ -74,7 +74,9 @@ pub struct Control {
 
 #[derive(Default)]
 pub struct Surface {
-    pub bytes: Mutex<Vec<u8>>,
+    /// 最新一帧（16 字节头 + RGBA）。用 Arc 而不是裸 Vec：HTTP 处理器只复制 Arc，
+    /// 把整帧 memcpy 挪到锁外，渲染线程不会因为另一路消费者取帧而卡顿。
+    pub bytes: Mutex<std::sync::Arc<Vec<u8>>>,
     pub serial: AtomicU64,
     pub width: AtomicU32,
     pub height: AtomicU32,
@@ -82,7 +84,7 @@ pub struct Surface {
     pub stop: AtomicBool,
 }
 impl Surface {
-    pub fn frame(&self) -> Vec<u8> {
+    pub fn frame(&self) -> std::sync::Arc<Vec<u8>> {
         self.bytes.lock().map(|b| b.clone()).unwrap_or_default()
     }
 }
@@ -104,8 +106,11 @@ impl VideoEngine {
         let (sender, receiver) = mpsc::channel();
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
         let surface = Arc::new(Surface::default());
-        surface.width.store(1280, Ordering::Relaxed);
-        surface.height.store(720, Ordering::Relaxed);
+        // 初始尺寸取 480×270：所有消费者（主窗、独立小窗）起来后都会按实际画布
+        // 重报 surface 尺寸；这个默认值只覆盖"第一帧还没报到尺寸"的窗口，
+        // 1280×720 会在握手前多拷 7 倍的数据。
+        surface.width.store(480, Ordering::Relaxed);
+        surface.height.store(270, Ordering::Relaxed);
         let latest = Arc::new(AtomicU64::new(0));
         let (ready, wait) = mpsc::channel();
         let (state, frames, epoch) = (snapshot.clone(), surface.clone(), latest.clone());
@@ -189,7 +194,7 @@ impl VideoEngine {
                                 packet.extend_from_slice(&serial.to_le_bytes());
                                 packet.extend_from_slice(pixels);
                                 if let Ok(mut bytes) = output.bytes.lock() {
-                                    *bytes = packet;
+                                    *bytes = std::sync::Arc::new(packet);
                                 }
                             }
                         }
