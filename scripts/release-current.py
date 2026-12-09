@@ -23,7 +23,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_ROOT = ROOT.parent
 PATTERN = re.compile(r"Sonora-\d+\.\d+\.\d+(?:-[A-Za-z0-9]+)*-portable\Z")
-RUNTIME = {"Sonora.exe", "portable.flag", "qkkdecrypt", "qkkdecrypt-source.zip", "docs", "使用说明.txt", "release-manifest.json", "licenses", "media", "THIRD-PARTY-NOTICES.md"}
+RUNTIME = {"Sonora.exe", "portable.flag", "qkkdecrypt", "qkkdecrypt-source.zip", "docs", "使用说明.txt", "release-manifest.json", "licenses", "media", "THIRD-PARTY-NOTICES.md", "plugins"}
 # 历次手工替换留下的 Sonora.exe.bak-*（多为数 MB 到数十 MB 的旧二进制）既不是运行时
 # 也不是用户资料，迁移与备份时一律跳过，否则每次升级都会把它们整批搬进新版本目录。
 PERSONAL_SKIP = re.compile(r"Sonora\.exe\.bak-", re.I)
