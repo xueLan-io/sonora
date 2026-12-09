@@ -58,7 +58,8 @@ impl DeviceMemory {
             .is_some_and(|record| record.chosen)
     }
 
-    /// 读取单台设备的记忆条目（诊断/测试用）。
+    /// 读取单台设备的记忆条目（测试断言用）。
+    #[cfg(test)]
     pub fn record(&self, name: &str) -> Option<&DeviceRecord> {
         self.0.get(name)
     }

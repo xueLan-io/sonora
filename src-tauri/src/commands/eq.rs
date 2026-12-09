@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
+use tauri::State;
 
 use crate::eq_profiles::{
     infer_device_kind, legacy_id, EqProfile, EqScope, EqSource, MAX_PROFILE_NAME,
@@ -112,12 +113,18 @@ fn now_ms() -> u64 {
 }
 
 #[tauri::command]
-pub async fn export_eq_presets(profiles: Vec<EqProfile>) -> AppResult<Option<String>> {
+pub async fn export_eq_presets(
+    state: State<'_, crate::state::AppState>,
+    profiles: Vec<EqProfile>,
+    purpose: Option<String>,
+) -> AppResult<Option<String>> {
     let profiles = user_only(profiles);
     validate_profiles(&profiles)?;
     if profiles.is_empty() {
         return Err(AppError::Invalid("没有可导出的自定义曲线".into()));
     }
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::EQ_PRESETS);
     tauri::async_runtime::spawn_blocking(move || {
         let file = EqPresetFile {
             app: Some(APP_ID.into()),
@@ -129,7 +136,7 @@ pub async fn export_eq_presets(profiles: Vec<EqProfile>) -> AppResult<Option<Str
             exported_at: Some(now_ms()),
         };
         let bytes = serde_json::to_vec_pretty(&file).map_err(|e| AppError::Other(e.to_string()))?;
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("导出 EQ 曲线")
             .set_file_name("sonora-eq-profiles.json")
             .add_filter("EQ 曲线", &["json"])
@@ -138,6 +145,7 @@ pub async fn export_eq_presets(profiles: Vec<EqProfile>) -> AppResult<Option<Str
             return Ok(None);
         };
         std::fs::write(&path, bytes)?;
+        crate::dialog_dirs::remember(&db, &purpose, &path);
         Ok(Some(path.to_string_lossy().to_string()))
     })
     .await
@@ -145,15 +153,21 @@ pub async fn export_eq_presets(profiles: Vec<EqProfile>) -> AppResult<Option<Str
 }
 
 #[tauri::command]
-pub async fn import_eq_presets() -> AppResult<Option<ImportedEqPresets>> {
+pub async fn import_eq_presets(
+    state: State<'_, crate::state::AppState>,
+    purpose: Option<String>,
+) -> AppResult<Option<ImportedEqPresets>> {
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::EQ_PRESETS);
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("导入 EQ 曲线")
             .add_filter("EQ 曲线", &["json"])
             .pick_file()
         else {
             return Ok(None);
         };
+        crate::dialog_dirs::remember(&db, &purpose, &path);
         if std::fs::metadata(&path)?.len() > MAX_FILE_BYTES {
             return Err(AppError::Invalid("预设文件过大（最多 2 MB）".into()));
         }

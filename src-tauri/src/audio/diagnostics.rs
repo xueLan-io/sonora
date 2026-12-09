@@ -122,7 +122,7 @@ pub fn export(
         return Err("音频没有可分析的采样".into());
     }
     let mut output = Vec::new();
-    let output_error = match TrackPipeline::open(path, OUT_RATE, 1.0) {
+    let output_error = match TrackPipeline::open(path, OUT_RATE, 2, 1.0) {
         Ok(mut pipeline) => {
             while !pipeline.is_drained() && output.len() < (OUT_RATE as usize * 2 * 10) {
                 pipeline.pull(&mut output, 8192)?;

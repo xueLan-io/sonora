@@ -17,8 +17,10 @@ pub fn spawn_virtual_consumer(
     mut spectrum: Producer<f32>,
     shared: Arc<Shared>,
     out_rate: u32,
+    channels: usize,
     stop: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
+    let channels = channels.max(1);
     std::thread::spawn(move || {
         while !stop.load(Ordering::Acquire) {
             // 重置/排空请求（seek、切歌）——与真实回调保持同一语义
@@ -40,10 +42,11 @@ pub fn spawn_virtual_consumer(
                         let _ = spectrum.push(s);
                     }
                 }
+                let frames = n / channels;
                 shared
                     .consumed_frames
-                    .fetch_add((n / 2) as u64, Ordering::Relaxed);
-                let ms = ((n / 2) as u64) * 1000 / out_rate as u64;
+                    .fetch_add(frames as u64, Ordering::Relaxed);
+                let ms = (frames as u64) * 1000 / out_rate as u64;
                 std::thread::sleep(Duration::from_millis(ms.max(1)));
             } else {
                 std::thread::sleep(Duration::from_millis(4));

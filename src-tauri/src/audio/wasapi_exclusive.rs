@@ -3,6 +3,7 @@ use super::{
     ExclusiveOptions, OutputApartment, OutputError, OutputHandle, OutputStream, OUT_SAMPLE_RATE,
 };
 use crate::audio::{
+    format::SpeakerLayout,
     output_stats::OutputStats,
     pcm_format::{pack, PcmFormat},
 };
@@ -114,6 +115,7 @@ where
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     let worker_stats = stats.clone();
+    let layout = options.layout;
     let (ready, opened) = channel::<Result<u32, String>>();
     let worker = std::thread::Builder::new().name("wasapi-exclusive".into()).spawn(move || {
         let _apartment = OutputApartment::enter();
@@ -142,6 +144,7 @@ where
             stream: OutputStream::Exclusive(stream, stats.clone()),
             device_name: name,
             sample_rate: rate,
+            layout,
             stats,
         }),
         result => {
@@ -158,8 +161,8 @@ where
         }
     }
 }
-fn wave(format: PcmFormat, rate: u32) -> WAVEFORMATEXTENSIBLE {
-    let align = format.block_align() as u16;
+fn wave(format: PcmFormat, rate: u32, layout: SpeakerLayout) -> WAVEFORMATEXTENSIBLE {
+    let align = format.block_align(layout.channels()) as u16;
     WAVEFORMATEXTENSIBLE {
         Format: WAVEFORMATEX {
             wFormatTag: if format.extensible {
@@ -169,7 +172,7 @@ fn wave(format: PcmFormat, rate: u32) -> WAVEFORMATEXTENSIBLE {
             } else {
                 1
             },
-            nChannels: 2,
+            nChannels: layout.channels(),
             nSamplesPerSec: rate,
             nAvgBytesPerSec: rate * u32::from(align),
             nBlockAlign: align,
@@ -179,7 +182,7 @@ fn wave(format: PcmFormat, rate: u32) -> WAVEFORMATEXTENSIBLE {
         Samples: WAVEFORMATEXTENSIBLE_0 {
             wValidBitsPerSample: format.valid_bits,
         },
-        dwChannelMask: 3,
+        dwChannelMask: if format.extensible { layout.mask() } else { 0 },
         SubFormat: if format.float { FLOAT } else { PCM },
     }
 }
@@ -257,6 +260,16 @@ fn plan(
 /// 设备是否接受某个采样率（任一候选 PCM 布局）。用于开场前选择会话采样率；
 /// 调用线程必须已进入 COM MTA。
 pub(super) fn rate_supported(endpoint: &str, rate: u32) -> bool {
+    format_supported(endpoint, rate, SpeakerLayout::Stereo)
+}
+
+/// 设备是否接受「该采样率 + 该声道布局」的独占格式。多声道直达在开场前必须
+/// 先探这一下：不可用时直接退回立体声，而不是开流失败后再重试。
+pub(super) fn layout_supported(endpoint: &str, rate: u32, layout: SpeakerLayout) -> bool {
+    format_supported(endpoint, rate, layout)
+}
+
+fn format_supported(endpoint: &str, rate: u32, layout: SpeakerLayout) -> bool {
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
@@ -272,13 +285,13 @@ pub(super) fn rate_supported(endpoint: &str, rate: u32) -> bool {
         };
         // 只探前两种格式：设备当前混音格式 + 一种通用格式。蓝牙驱动每次
         // IsFormatSupported 都可能很慢，全组合串行探测会叠加到 8 秒超时。
-        candidate_formats(device_format(&device))
+        candidate_formats(device_format(&device).map(|f| f.pcm))
             .iter()
             .take(2)
             .any(|format| {
                 client.IsFormatSupported(
                     AUDCLNT_SHAREMODE_EXCLUSIVE,
-                    &wave(*format, rate).Format,
+                    &wave(*format, rate, layout).Format,
                     None,
                 ) == S_OK
             })
@@ -299,7 +312,13 @@ fn failure_reason(code: windows::core::HRESULT) -> String {
         format!("驱动拒绝该独占格式（0x{:08X}）", code.0 as u32)
     }
 }
-unsafe fn device_format(device: &IMMDevice) -> Option<PcmFormat> {
+/// 设备混音格式：位深布局 + 声道布局。两者一起读，避免重复打开属性存储。
+#[derive(Clone, Copy)]
+struct DeviceFormat {
+    pcm: PcmFormat,
+    layout: SpeakerLayout,
+}
+unsafe fn device_format(device: &IMMDevice) -> Option<DeviceFormat> {
     let properties = device.OpenPropertyStore(STGM_READ).ok()?;
     let mut value = properties.GetValue(&PKEY_AudioEngine_DeviceFormat).ok()?;
     let mut format = WAVEFORMATEXTENSIBLE::default();
@@ -330,11 +349,18 @@ unsafe fn device_format(device: &IMMDevice) -> Option<PcmFormat> {
     {
         return None;
     }
-    Some(PcmFormat {
-        float,
-        container_bits: bits,
-        valid_bits: valid,
-        extensible: extended,
+    // 掩码优先（它能区分 5.1 与 7.1）；掩码缺省时退回通道数，再退回立体声。
+    let layout = SpeakerLayout::from_mask(format.dwChannelMask)
+        .or_else(|| SpeakerLayout::from_channels(header.nChannels))
+        .unwrap_or(SpeakerLayout::Stereo);
+    Some(DeviceFormat {
+        pcm: PcmFormat {
+            float,
+            container_bits: bits,
+            valid_bits: valid,
+            extensible: extended,
+        },
+        layout,
     })
 }
 fn terminal(code: windows::core::HRESULT) -> bool {
@@ -364,18 +390,24 @@ unsafe fn negotiate(
     }
     let transport = super::device_transport(device);
     stats.update(serde_json::json!({"device_transport":transport}));
-    let layout = device_format(device);
+    let native = device_format(device);
+    let layout = options.layout;
+    stats.update(serde_json::json!({
+        "requested_layout":layout.label(),
+        "requested_channels":layout.channels(),
+        "device_native_layout":native.map(|n| n.layout.label()),
+    }));
     let mut attempts = Vec::new();
-    for (rate, format) in plan(options.format, layout, options.preferred_rate) {
+    for (rate, format) in plan(options.format, native.map(|n| n.pcm), options.preferred_rate) {
         if stop.load(Ordering::Acquire) {
             return Err("初始化已取消".into());
         }
         let mut client: IAudioClient = device
             .Activate(CLSCTX_ALL, None)
             .map_err(|e| e.to_string())?;
-        let header = wave(format, rate);
+        let header = wave(format, rate, layout);
         let support = client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &header.Format, None);
-        let mut attempt = format.description();
+        let mut attempt = format.description(layout);
         attempt["sample_rate"] = serde_json::json!(rate);
         attempt["support_hresult"] = serde_json::json!(format!("0x{:08X}", support.0 as u32));
         if support != S_OK {
@@ -428,7 +460,7 @@ unsafe fn negotiate(
         stats.update(serde_json::json!({"format_attempts":attempts}));
         match initialized {
             Ok(()) => {
-                let mut chosen = format.description();
+                let mut chosen = format.description(layout);
                 chosen["sample_rate"] = serde_json::json!(rate);
                 stats.update(serde_json::json!({"format":chosen,"requested_period_100ns":requested,"initialized_period_100ns":period,"sample_rate":rate}));
                 return Ok((client, format, rate));
@@ -454,10 +486,13 @@ struct RateAdapter {
     source_rate: u32,
     pos: f64,
     history: usize,
+    /// 交错帧的声道数；插值按帧整体推进，各声道互不影响。
+    channels: usize,
     combined: Vec<f32>,
 }
 impl RateAdapter {
-    fn new(rate: u32, out_frames: usize, source_rate: u32) -> Self {
+    fn new(rate: u32, out_frames: usize, source_rate: u32, channels: usize) -> Self {
+        let channels = channels.max(1);
         let step = f64::from(source_rate) / f64::from(rate);
         let capacity = (out_frames as f64 * step).ceil() as usize + 8;
         Self {
@@ -465,7 +500,8 @@ impl RateAdapter {
             source_rate,
             pos: 0.0,
             history: 0,
-            combined: vec![0.0; capacity * 2],
+            channels,
+            combined: vec![0.0; capacity * channels],
         }
     }
     fn step(&self) -> f64 {
@@ -478,26 +514,28 @@ impl RateAdapter {
     }
     /// 用渲染回调填充新源样本，再产出 out_frames 个设备采样率的帧。
     fn render_and_adapt(&mut self, out: &mut [f32], render: &mut dyn FnMut(&mut [f32])) {
-        let out_frames = out.len() / 2;
+        let ch = self.channels;
+        let out_frames = out.len() / ch;
         let new_frames = self.source_frames(out_frames);
         let total = self.history + new_frames;
         {
-            let (_, tail) = self.combined.split_at_mut(self.history * 2);
-            render(&mut tail[..new_frames * 2]);
+            let (_, tail) = self.combined.split_at_mut(self.history * ch);
+            render(&mut tail[..new_frames * ch]);
         }
         let step = self.step();
-        for (i, frame) in out.chunks_exact_mut(2).enumerate() {
+        for (i, frame) in out.chunks_exact_mut(ch).enumerate() {
             let t = self.pos + i as f64 * step;
             let index = (t.floor() as usize).min(total.saturating_sub(2));
             let frac = (t - index as f64).clamp(0.0, 1.0) as f32;
-            let base = &self.combined[index * 2..index * 2 + 4];
-            frame[0] = base[0] + (base[2] - base[0]) * frac;
-            frame[1] = base[1] + (base[3] - base[1]) * frac;
+            let base = &self.combined[index * ch..index * ch + ch * 2];
+            for (c, sample) in frame.iter_mut().enumerate() {
+                *sample = base[c] + (base[ch + c] - base[c]) * frac;
+            }
         }
         let consumed = ((self.pos + out_frames as f64 * step) as usize).min(total.saturating_sub(1));
         self.pos += out_frames as f64 * step - consumed as f64;
-        let end = total * 2;
-        self.combined.copy_within(consumed * 2..end, 0);
+        let end = total * ch;
+        self.combined.copy_within(consumed * ch..end, 0);
         self.history = total - consumed;
     }
 }
@@ -633,11 +671,14 @@ where
     let period_us = u64::from(frames) * 1_000_000 / u64::from(rate);
     stats.update(serde_json::json!({"buffer_frames":frames,"buffer_period_us":period_us,"sample_rate":rate}));
     let renderer: IAudioRenderClient = client.GetService().map_err(|e| e.to_string())?;
-    let bytes = format.block_align() * frames as usize;
+    let layout = options.layout;
+    let channels = layout.channels() as usize;
+    let bytes = format.block_align(layout.channels()) * frames as usize;
     // 引擎管线按会话采样率供数；协商结果不同时经 RateAdapter 转换后再打包。
     let source_rate = options.source_rate.max(8_000);
-    let mut adapter = (rate != source_rate).then(|| RateAdapter::new(rate, frames as usize, source_rate));
-    let mut samples = vec![0.; frames as usize * 2];
+    let mut adapter =
+        (rate != source_rate).then(|| RateAdapter::new(rate, frames as usize, source_rate, channels));
+    let mut samples = vec![0.; frames as usize * channels];
     let mut packed = vec![0; bytes];
     let _mmcss = if options.mmcss {
         let mut index = 0;
@@ -803,7 +844,7 @@ mod tests {
     #[test]
     fn rate_adapter_keeps_constant_signal_constant_across_events() {
         for rate in [44_100u32, 96_000] {
-            let mut adapter = RateAdapter::new(rate, 441, OUT_SAMPLE_RATE);
+            let mut adapter = RateAdapter::new(rate, 441, OUT_SAMPLE_RATE, 2);
             let mut render = |data: &mut [f32]| data.fill(0.5);
             let mut out = vec![0f32; 882];
             for _ in 0..50 {
@@ -816,7 +857,7 @@ mod tests {
     #[test]
     fn rate_adapter_resamples_ramp_without_seams_or_drift() {
         for rate in [44_100u32, 88_200u32, 96_000u32, 192_000u32] {
-            let mut adapter = RateAdapter::new(rate, 1024, OUT_SAMPLE_RATE);
+            let mut adapter = RateAdapter::new(rate, 1024, OUT_SAMPLE_RATE, 2);
             let mut source = 0.0f32;
             let mut rendered = 0usize;
             let mut render = |data: &mut [f32]| {
@@ -849,6 +890,35 @@ mod tests {
                 "源帧消耗偏离采样率换算：{rendered} vs {expected}"
             );
         }
+    }
+
+    #[test]
+    fn rate_adapter_keeps_surround_channels_independent() {
+        // 六声道：每声道送一个不同的常数，插值后仍应各自保持不变，不能串到邻道。
+        let channels = 6;
+        let mut adapter = RateAdapter::new(96_000, 960, OUT_SAMPLE_RATE, channels);
+        // 每帧按声道填常数：历史帧对齐不会影响结果，能真正暴露串道
+        let mut render = |data: &mut [f32]| {
+            for frame in data.chunks_exact_mut(channels) {
+                for (c, sample) in frame.iter_mut().enumerate() {
+                    *sample = c as f32 * 0.1;
+                }
+            }
+        };
+        let mut out = vec![0f32; 960 * channels];
+        for _ in 0..20 {
+            adapter.render_and_adapt(&mut out, &mut render);
+            for frame in out.chunks_exact(channels) {
+                for (c, sample) in frame.iter().enumerate() {
+                    assert!(
+                        (sample - c as f32 * 0.1).abs() < 1e-6,
+                        "声道 {c} 串到 {}",
+                        sample
+                    );
+                }
+            }
+        }
+        assert!(adapter.history <= 2);
     }
 
     #[test]

@@ -1,4 +1,9 @@
 //! Transport format and sample packing, independent of the Windows driver.
+//!
+//! 一帧的字节数与通道掩码都取决于声道布局，所以这两个量由调用方把
+//! [`SpeakerLayout`] 传进来，不再假设立体声。
+use crate::audio::format::SpeakerLayout;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PcmFormat {
     pub float: bool,
@@ -15,13 +20,14 @@ impl PcmFormat {
             extensible,
         }
     }
-    pub fn block_align(self) -> usize {
-        self.container_bits as usize / 8 * 2
+    /// 一帧（所有声道）占多少字节。`channels` 必须与开流时的 `nChannels` 一致。
+    pub fn block_align(self, channels: u16) -> usize {
+        self.container_bits as usize / 8 * channels.max(1) as usize
     }
-    pub fn description(self) -> serde_json::Value {
+    pub fn description(self, layout: SpeakerLayout) -> serde_json::Value {
         serde_json::json!({"encoding":if self.float {"float"} else {"pcm"},"container_bits":self.container_bits,
             "valid_bits":self.valid_bits,"descriptor":if self.extensible {"WAVEFORMATEXTENSIBLE"} else {"WAVEFORMATEX"},
-            "block_align":self.block_align(),"channel_mask":if self.extensible {Some(3)} else {None}})
+            "block_align":self.block_align(layout.channels()),"channel_mask":if self.extensible {Some(layout.mask())} else {None}})
     }
 }
 pub fn pack(samples: &[f32], output: &mut [u8], format: PcmFormat) {
@@ -47,6 +53,21 @@ pub fn pack(samples: &[f32], output: &mut [u8], format: PcmFormat) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_align_and_channel_mask_follow_the_speaker_layout() {
+        let pcm16 = PcmFormat::pcm(16, 16, true);
+        assert_eq!(pcm16.block_align(2), 4);
+        assert_eq!(pcm16.block_align(6), 12);
+        assert_eq!(pcm16.block_align(8), 16);
+        let six = pcm16.description(SpeakerLayout::Surround51);
+        assert_eq!(six["channel_mask"], serde_json::json!(0x3f));
+        assert_eq!(six["block_align"], serde_json::json!(12));
+        // WAVEFORMATEX 没有掩码字段：非扩展结构不应写出掩码
+        let plain = PcmFormat::pcm(16, 16, false).description(SpeakerLayout::Surround51);
+        assert!(plain["channel_mask"].is_null());
+    }
+
     #[test]
     fn independent_decode_preserves_stereo_and_valid_bit_alignment() {
         for f in [

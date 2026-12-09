@@ -31,8 +31,23 @@ pub trait CallbackIo {
     fn data_frames(&self, requested: usize) -> u64 {
         requested as u64
     }
-    /// 取一帧立体声样本
+    /// 交错帧的声道数（环形缓冲里一帧占多少 f32）
+    fn channels(&self) -> usize {
+        2
+    }
+    /// 取一帧立体声样本。仅用于立体声会话；多声道请走 [`CallbackIo::next_frame_into`]。
     fn next_frame(&mut self) -> (f32, f32);
+    /// 取一帧到 `frame`（长度等于 [`CallbackIo::channels`]）。
+    /// 数据不足时整帧补零并计入欠载，绝不留半个帧在缓冲里。
+    fn next_frame_into(&mut self, frame: &mut [f32]) {
+        let (l, r) = self.next_frame();
+        if frame.len() == 2 {
+            frame[0] = l;
+            frame[1] = r;
+        } else {
+            frame.fill(0.0);
+        }
+    }
     /// 排空待播数据（seek/切歌时）
     fn drain(&mut self);
     /// 送一帧单声道样本到频谱缓冲
@@ -79,6 +94,7 @@ pub struct RingIo {
     block_read: u64,
     block_expected: bool,
     rate: u32,
+    channels: usize,
 }
 
 impl RingIo {
@@ -95,11 +111,17 @@ impl RingIo {
             block_read: 0,
             block_expected: false,
             rate: OUT_RATE,
+            channels: 2,
         }
     }
     /// 本次输出会话的实际采样率（独占可跟随源采样率）。
     pub fn with_rate(mut self, rate: u32) -> Self {
         self.rate = rate.max(8_000);
+        self
+    }
+    /// 本次输出会话的交错声道数（必须与开流时的布局一致）。
+    pub fn with_channels(mut self, channels: usize) -> Self {
+        self.channels = channels.max(1);
         self
     }
     pub fn with_stats(mut self, stats: Arc<super::output_stats::OutputStats>) -> Self {
@@ -113,7 +135,7 @@ impl CallbackIo for RingIo {
         self.block_missing = 0;
         self.block_read = 0;
         self.block_expected = self.shared.audio_expected.load(Ordering::Acquire);
-        let available = self.consumer.slots() / 2;
+        let available = self.consumer.slots() / self.channels;
         // Startup/seek needs one complete callback of data, or a short EOF tail.
         if !self.armed {
             if available < frames && (self.block_expected || available == 0) {
@@ -146,16 +168,31 @@ impl CallbackIo for RingIo {
     fn data_frames(&self, _requested: usize) -> u64 {
         self.block_read
     }
+    fn channels(&self) -> usize {
+        self.channels
+    }
+
     #[inline]
     fn next_frame(&mut self) -> (f32, f32) {
-        if self.consumer.slots() < 2 {
+        debug_assert_eq!(self.channels, 2, "多声道会话必须使用 next_frame_into");
+        let mut frame = [0.0f32; 2];
+        self.next_frame_into(&mut frame);
+        (frame[0], frame[1])
+    }
+
+    #[inline]
+    fn next_frame_into(&mut self, frame: &mut [f32]) {
+        let channels = self.channels;
+        if frame.len() < channels || self.consumer.slots() < channels {
             self.block_missing += 1;
-            return (0., 0.);
+            frame.fill(0.0);
+            return;
         }
-        let l = self.consumer.pop().unwrap();
-        let r = self.consumer.pop().unwrap();
+        for sample in frame.iter_mut().take(channels) {
+            // 上面已核对可用样本数，pop 必定成功
+            *sample = self.consumer.pop().unwrap_or(0.0);
+        }
         self.block_read += 1;
-        (l, r)
     }
 
     fn drain(&mut self) {

@@ -1,5 +1,8 @@
 //! Bounded outgoing/incoming mixing and the audible track handoff.
 use super::*;
+use std::path::PathBuf;
+use crate::audio::pipeline::TrackPipeline;
+use std::sync::atomic::Ordering;
 
 impl Engine {
     pub(super) fn fill_ring(&mut self) {
@@ -10,7 +13,7 @@ impl Engine {
             self.shared.audio_expected.store(false, Ordering::Release);
             return;
         }
-        let free_frames = self.producer.slots() / 2;
+        let free_frames = self.producer.slots() / self.out_channels();
         if free_frames < 1024 {
             return;
         }
@@ -38,11 +41,17 @@ impl Engine {
                         want = want.min((remaining - fade_frames) as usize);
                     } else if remaining > 0 {
                         if let Some(track) = self.track_by_id(&self.queue[next_idx]) {
-                            if let Ok(p) = TrackPipeline::open(
+                            if let Ok(mut p) = TrackPipeline::open(
                                 &PathBuf::from(&track.path),
                                 self.out_rate,
+                                self.out_channels(),
                                 self.speed,
                             ) {
+                                // 交叉淡入的下一首同样要过卷积校正
+                                let coefficients = self.fir_for_session();
+                                if let Err(error) = p.set_fir(coefficients) {
+                                    self.notice = Some(format!("卷积校正未生效：{error}"));
+                                }
                                 self.fade_total = remaining.min(fade_frames);
                                 self.fade_done = 0;
                                 self.experience.incoming_key =
@@ -57,7 +66,8 @@ impl Engine {
             }
         }
 
-        let mut buf: Vec<f32> = Vec::with_capacity(want * 2);
+        let channels = self.out_channels();
+        let mut buf: Vec<f32> = Vec::with_capacity(want * channels);
         let Some(pipeline) = self.pipeline.as_mut() else {
             return;
         };
@@ -81,19 +91,19 @@ impl Engine {
         // 交叉淡入混音
         if let Some((_, inc)) = self.incoming.as_mut() {
             let mut buf2: Vec<f32> = Vec::with_capacity(buf.len());
-            if let Err(error) = inc.pull(&mut buf2, buf.len() / 2) {
+            if let Err(error) = inc.pull(&mut buf2, buf.len() / channels) {
                 self.notice = Some(error);
                 self.state_dirty = true;
             }
-            self.experience.incoming_frames += (buf2.len() / 2) as u64;
+            self.experience.incoming_frames += (buf2.len() / channels) as u64;
             let n = buf.len().min(buf2.len());
             for i in 0..n {
-                let frame = (i / 2) as u64;
+                let frame = (i / channels) as u64;
                 let p = ((self.fade_done + frame) as f32 / self.fade_total as f32).clamp(0.0, 1.0);
                 buf[i] = buf[i] * (1.0 - p) + buf2[i] * p;
             }
-            incoming_audible = n > 2 || (n > 0 && self.fade_done > 0);
-            self.fade_done += (n / 2) as u64;
+            incoming_audible = n > channels || (n > 0 && self.fade_done > 0);
+            self.fade_done += (n / channels) as u64;
         }
 
         // 写入环形缓冲
@@ -104,7 +114,7 @@ impl Engine {
             }
             pushed += 1;
         }
-        self.frames_played += (pushed / 2) as u64;
+        self.frames_played += (pushed / channels) as u64;
         self.shared.audio_expected.store(
             self.pipeline.as_ref().is_some_and(|p| !p.is_drained()),
             Ordering::Release,

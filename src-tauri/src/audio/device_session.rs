@@ -1,4 +1,5 @@
 //! Each device connection owns its rings and workers, which stop before replacement.
+use super::format::{target_layout, MappingPolicy, SpeakerLayout};
 use super::{build_renderer, make_rings, output, workers, RingIo, Shared, OUT_RATE};
 use rtrb::Producer;
 use std::sync::{
@@ -29,6 +30,24 @@ pub(super) fn choose_session_rate(
         .unwrap_or(OUT_RATE)
 }
 
+/// 本次会话的目标声道布局。
+///
+/// - 共享模式一律立体声：Windows 混音器会按端点混音格式重排，多声道直达在
+///   共享通道下没有意义，送六声道只会让混音器多做一次折叠。
+/// - 独占模式按策略推导：`auto` 取「设备原生布局」与「源布局」中较少的那个
+///   （不做上混），`stereo` 一律折到立体声。
+pub(super) fn select_layout(
+    exclusive: bool,
+    policy: MappingPolicy,
+    source: SpeakerLayout,
+    device: SpeakerLayout,
+) -> SpeakerLayout {
+    if !exclusive {
+        return SpeakerLayout::Stereo;
+    }
+    target_layout(source, device, policy)
+}
+
 pub(super) struct DeviceSession {
     stream: Option<output::OutputStream>,
     stop: Arc<AtomicBool>,
@@ -41,6 +60,10 @@ pub(super) struct DeviceSession {
     pub other_streams: bool,
     /// 本会话环形缓冲与回调使用的采样率（独占可等于源采样率）。
     pub rate: u32,
+    /// 本会话环形缓冲与回调使用的声道布局（环形缓冲的帧长由它决定）。
+    pub layout: SpeakerLayout,
+    /// 设备原生声道布局（多声道直达的上限；共享模式也会记录，供引擎判断）。
+    pub device_layout: SpeakerLayout,
     /// 打开本会话时请求的采样率。设备回退后，相同请求无需再次重开会话。
     pub requested_rate: u32,
     /// 独占协商结果与引擎供数采样率一致：无二次重采样。
@@ -56,7 +79,8 @@ impl DeviceSession {
         other_streams: bool,
         rate: u32,
     ) -> (Producer<f32>, Self, Option<String>) {
-        let (producer, _, _, _) = make_rings(rate);
+        let layout = SpeakerLayout::Stereo;
+        let (producer, _, _, _) = make_rings(rate, layout.channels() as usize);
         let stats = super::output_stats::OutputStats::new(
             resolved.filter(|_| !exclusive),
             exclusive,
@@ -91,6 +115,8 @@ impl DeviceSession {
                 bluetooth,
                 other_streams,
                 rate,
+                layout,
+                device_layout: layout,
                 requested_rate: rate,
                 bit_perfect: false,
                 stats,
@@ -106,6 +132,7 @@ impl DeviceSession {
         errors: Sender<output::OutputError>,
         desired_rate: u32,
         exclude: Option<&str>,
+        source_layout: SpeakerLayout,
     ) -> (Producer<f32>, Self, Option<String>) {
         let resolved = output::resolve_device_excluding(preferred, exclude);
         // 独占先探测设备接受哪些采样率：源采样率可用则整个会话（环形/回调/管线）
@@ -116,7 +143,28 @@ impl DeviceSession {
                 .as_ref()
                 .is_some_and(|(device, _)| output::exclusive_rate_supported(device, rate))
         });
-        let (mut producer, consumer, spectrum, mut receiver) = make_rings(rate);
+        let policy = MappingPolicy::from_u8(shared.channel_mapping.load(std::sync::atomic::Ordering::Relaxed));
+        let device_layout = resolved
+            .as_ref()
+            .map(|(device, _)| output::native_layout(device))
+            .unwrap_or(SpeakerLayout::Stereo);
+        let mut layout = select_layout(exclusive, policy, source_layout, device_layout);
+        let mut layout_fallback = None;
+        if layout != SpeakerLayout::Stereo
+            && exclusive
+            && !resolved
+                .as_ref()
+                .is_some_and(|(device, _)| output::exclusive_layout_supported(device, rate, layout))
+        {
+            // 设备不接受该环绕格式：退回立体声，宁可听感降级也不要整段没有输出。
+            layout_fallback = Some(format!(
+                "设备不接受 {} 独占格式，已退回立体声",
+                layout.label()
+            ));
+            layout = SpeakerLayout::Stereo;
+        }
+        let channels = layout.channels() as usize;
+        let (mut producer, consumer, spectrum, mut receiver) = make_rings(rate, channels);
         let mut rings = Some((consumer, spectrum));
         let mut notice = None;
         let mut negotiated_rate = None;
@@ -141,6 +189,10 @@ impl DeviceSession {
             "endpoint_id":endpoint_id,
             "device_transport":if bluetooth {"bluetooth"} else {"other"},
             "sample_rate":rate,
+            "layout":layout.label(),
+            "channels":layout.channels(),
+            "device_native_layout":device_layout.label(),
+            "layout_fallback":layout_fallback,
             "bit_perfect":exclusive,
         }));
         let stream = resolved.and_then(|(device, device_name)| {
@@ -148,6 +200,7 @@ impl DeviceSession {
             let callback = build_renderer(Box::new(
                 RingIo::new(consumer, spectrum, shared.clone())
                     .with_rate(rate)
+                    .with_channels(channels)
                     .with_stats(stats.clone()),
             ));
             match output::open_render_stream_tracked(
@@ -158,6 +211,7 @@ impl DeviceSession {
                 errors,
                 stats.clone(),
                 Some(rate),
+                layout,
             ) {
                 Ok(handle) => {
                     negotiated_rate = Some(handle.sample_rate);
@@ -179,7 +233,7 @@ impl DeviceSession {
             stats.fail(notice.as_deref().unwrap_or("所选输出设备不可用"));
             name = None;
             if rings.is_none() {
-                let (p, consumer, spectrum, spectrum_receiver) = make_rings(rate);
+                let (p, consumer, spectrum, spectrum_receiver) = make_rings(rate, channels);
                 producer = p;
                 receiver = spectrum_receiver;
                 rings = Some((consumer, spectrum));
@@ -190,6 +244,7 @@ impl DeviceSession {
                     spectrum,
                     shared.clone(),
                     rate,
+                    channels,
                     stop.clone(),
                 ));
             }
@@ -200,6 +255,10 @@ impl DeviceSession {
             shared,
             stop.clone(),
         ));
+        // 布局退回立体声不是错误，但要让用户知道环绕没有生效。
+        if notice.is_none() {
+            notice = layout_fallback;
+        }
         let bit_perfect = exclusive && stream.is_some() && negotiated_rate == Some(rate);
         (
             producer,
@@ -212,6 +271,8 @@ impl DeviceSession {
                 bluetooth,
                 other_streams,
                 rate,
+                layout,
+                device_layout,
                 requested_rate: desired_rate,
                 bit_perfect,
                 stats,
@@ -283,5 +344,54 @@ mod tests {
         assert!(error.is_some());
         assert_eq!(session.rate, 44_100);
         assert!(!session.bit_perfect);
+    }
+
+    #[test]
+    fn shared_sessions_always_ask_for_stereo() {
+        // 共享通道由 Windows 混音器重排，多声道送进去只会被折回来。
+        for policy in [MappingPolicy::Auto, MappingPolicy::Stereo] {
+            assert_eq!(
+                select_layout(false, policy, SpeakerLayout::Surround71, SpeakerLayout::Surround71),
+                SpeakerLayout::Stereo
+            );
+        }
+    }
+
+    #[test]
+    fn auto_layout_matches_the_smaller_of_source_and_device() {
+        assert_eq!(
+            select_layout(true, MappingPolicy::Auto, SpeakerLayout::Surround51, SpeakerLayout::Surround51),
+            SpeakerLayout::Surround51,
+            "同布局应逐声道直通"
+        );
+        assert_eq!(
+            select_layout(true, MappingPolicy::Auto, SpeakerLayout::Surround51, SpeakerLayout::Stereo),
+            SpeakerLayout::Stereo,
+            "设备只有两只音箱时下混"
+        );
+        assert_eq!(
+            select_layout(true, MappingPolicy::Auto, SpeakerLayout::Stereo, SpeakerLayout::Surround71),
+            SpeakerLayout::Stereo,
+            "不做上混：立体声源留在立体声"
+        );
+        assert_eq!(
+            select_layout(true, MappingPolicy::Auto, SpeakerLayout::Mono, SpeakerLayout::Surround51),
+            SpeakerLayout::Mono,
+            "单声道源复制到全部声道，但布局仍是源布局"
+        );
+    }
+
+    #[test]
+    fn stereo_policy_never_opens_surround() {
+        for (source, device) in [
+            (SpeakerLayout::Surround51, SpeakerLayout::Surround51),
+            (SpeakerLayout::Surround71, SpeakerLayout::Surround51),
+            (SpeakerLayout::Stereo, SpeakerLayout::Surround71),
+        ] {
+            assert_eq!(
+                select_layout(true, MappingPolicy::Stereo, source, device),
+                SpeakerLayout::Stereo
+            );
+        }
     }
 }

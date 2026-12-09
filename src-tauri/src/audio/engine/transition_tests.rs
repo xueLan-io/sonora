@@ -1,9 +1,11 @@
 //! Drive actual decoding and the output callback without a wall-clock wait/device.
 use super::*;
+use crate::audio::io_bridge::RingIo;
+use super::render::build_renderer;
 
 fn play_chain(crossfade_ms: u32, rounds: usize) -> (Vec<String>, Vec<u64>, Vec<u64>) {
-    let mut engine = engine_tests::engine();
-    let (producer, consumer, spectrum, _spectrum_consumer) = make_rings(OUT_RATE);
+    let mut engine = super::tests::engine();
+    let (producer, consumer, spectrum, _spectrum_consumer) = make_rings(OUT_RATE, 2);
     engine.producer = producer;
     let mut render = build_renderer(Box::new(RingIo::new(
         consumer,
@@ -11,7 +13,7 @@ fn play_chain(crossfade_ms: u32, rounds: usize) -> (Vec<String>, Vec<u64>, Vec<u
         engine.shared.clone(),
     )));
     let tracks: Vec<_> = (0..4)
-        .map(|i| engine_tests::playable_wav_duration(&format!("chain-{i}"), 9000 + i * 1000))
+        .map(|i| super::tests::playable_wav_duration(&format!("chain-{i}"), 9000 + i * 1000))
         .collect();
     for track in &tracks {
         engine.db.upsert_track(track).unwrap();

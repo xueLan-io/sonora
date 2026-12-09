@@ -1,12 +1,14 @@
 //! 输出设备枚举与流创建。
 //!
-//! 引擎固定为立体声 / 48 kHz。共享模式由 Windows 转换，独占模式显式协商
-//! 设备格式并转换 PCM 容器。失败返回错误，由引擎恢复原配置或暂停保留位置。
+//! 输出形状（声道布局 / 采样率 / 容器）由 [`OutputPlan`] 决定：共享模式固定
+//! 立体声 48 kHz 交给 Windows 混音器；独占模式按计划里的布局协商设备格式并
+//! 转换 PCM 容器。失败返回错误，由引擎恢复原配置或暂停保留位置。
 
 // device_name/sample_rate 字段预留给设置页展示
 #![allow(dead_code)]
 
 pub use super::output_stats::OutputError;
+use super::format::{OutputPlan, SpeakerLayout};
 use super::output_stats::OutputStats;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Stream, StreamConfig};
@@ -42,6 +44,8 @@ pub struct OutputHandle {
     pub stream: OutputStream,
     pub device_name: String,
     pub sample_rate: u32,
+    /// 本会话实际使用的声道布局；引擎据此核对环形缓冲的帧长。
+    pub layout: SpeakerLayout,
     pub stats: Arc<OutputStats>,
 }
 
@@ -70,6 +74,8 @@ pub struct ExclusiveOptions {
     pub source_rate: u32,
     /// 优先协商的目标采样率（Bit-Perfect：通常等于源采样率）。
     pub preferred_rate: Option<u32>,
+    /// 本次会话引擎供数的声道布局；独占必须在设备上按同一布局开流。
+    pub layout: SpeakerLayout,
 }
 impl Default for ExclusiveOptions {
     fn default() -> Self {
@@ -79,6 +85,7 @@ impl Default for ExclusiveOptions {
             format: None,
             source_rate: OUT_SAMPLE_RATE,
             preferred_rate: None,
+            layout: SpeakerLayout::Stereo,
         }
     }
 }
@@ -114,9 +121,19 @@ where
 {
     let stats = OutputStats::new(Some(name), exclusive);
     stats.publish();
-    open_render_stream_tracked(device, name, exclusive, render, errors, stats, None)
+    open_render_stream_tracked(
+        device,
+        name,
+        exclusive,
+        render,
+        errors,
+        stats,
+        None,
+        SpeakerLayout::Stereo,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn open_render_stream_tracked<F>(
     device: &Device,
     name: &str,
@@ -125,6 +142,7 @@ pub(super) fn open_render_stream_tracked<F>(
     errors: std::sync::mpsc::Sender<OutputError>,
     stats: Arc<OutputStats>,
     preferred_rate: Option<u32>,
+    layout: SpeakerLayout,
 ) -> Result<OutputHandle, String>
 where
     F: FnMut(&mut [f32]) + Send + 'static,
@@ -136,6 +154,7 @@ where
             let options = ExclusiveOptions {
                 source_rate: preferred_rate.unwrap_or(OUT_SAMPLE_RATE),
                 preferred_rate,
+                layout,
                 ..ExclusiveOptions::default()
             };
             return exclusive::open_with_options(endpoint, name.to_string(), render, errors, stats, options);
@@ -143,7 +162,7 @@ where
         #[cfg(not(windows))]
         return Err("WASAPI 独占仅支持 Windows".into());
     }
-    open_shared_tracked(device, name, move |data, _| render(data), errors, stats)
+    open_shared_tracked(device, name, move |data, _| render(data), errors, stats, layout)
 }
 
 /// 独占设备是否接受给定采样率（任一 PCM 容器布局），供引擎在开场前选择
@@ -163,8 +182,35 @@ pub fn exclusive_rate_supported(_device: &Device, _rate: u32) -> bool {
     false
 }
 
-/// 固定输出格式：立体声 48 kHz
-const OUT_CHANNELS: u16 = 2;
+/// 独占设备是否接受「该采样率 + 该声道布局」。调用线程需已进入 COM MTA；
+/// 非 Windows 恒为 false（多声道直达仅 WASAPI 独占可用）。
+#[cfg(windows)]
+pub fn exclusive_layout_supported(device: &Device, rate: u32, layout: SpeakerLayout) -> bool {
+    if !(8_000..=768_000).contains(&rate) {
+        return false;
+    }
+    let Ok(endpoint) = device.id() else {
+        return false;
+    };
+    exclusive::layout_supported(&endpoint.id().to_string(), rate, layout)
+}
+#[cfg(not(windows))]
+pub fn exclusive_layout_supported(_device: &Device, _rate: u32, _layout: SpeakerLayout) -> bool {
+    false
+}
+
+/// 设备原生声道布局（端点混音格式）：多声道直达的上限。
+/// 无法读取时按立体声处理，绝不假设设备能放环绕。
+pub fn native_layout(device: &Device) -> SpeakerLayout {
+    device
+        .default_output_config()
+        .ok()
+        .map(|config| config.channels())
+        .and_then(SpeakerLayout::from_channels)
+        .unwrap_or(SpeakerLayout::Stereo)
+}
+
+/// 共享模式的默认输出采样率。声道数不再固定：由传入的 [`OutputPlan`] 布局决定。
 const OUT_SAMPLE_RATE: u32 = 48000;
 
 pub fn diagnostics() -> serde_json::Value {
@@ -456,7 +502,7 @@ fn device_name(device: &Device) -> String {
         .unwrap_or_else(|_| format!("{device}"))
 }
 
-/// 在指定设备上打开立体声输出流；`callback` 由调用方构造（捕获播放环形缓冲等）。
+/// 在指定设备上打开输出流；`callback` 由调用方构造（捕获播放环形缓冲等）。
 /// 失败返回 None。
 pub fn open_stream<F>(
     device: &Device,
@@ -469,7 +515,14 @@ where
 {
     let stats = OutputStats::new(Some(device_name), false);
     stats.publish();
-    open_shared_tracked(device, device_name, callback, errors, stats)
+    open_shared_tracked(
+        device,
+        device_name,
+        callback,
+        errors,
+        stats,
+        SpeakerLayout::Stereo,
+    )
 }
 fn open_shared_tracked<F>(
     device: &Device,
@@ -477,14 +530,18 @@ fn open_shared_tracked<F>(
     mut callback: F,
     errors: std::sync::mpsc::Sender<OutputError>,
     stats: Arc<OutputStats>,
+    layout: SpeakerLayout,
 ) -> Result<OutputHandle, String>
 where
     F: FnMut(&mut [f32], &cpal::OutputCallbackInfo) + Send + 'static,
 {
     let render_stats = stats.clone();
     let error_stats = stats.clone();
+    let plan = OutputPlan::shared_stereo(OUT_SAMPLE_RATE);
+    let plan = OutputPlan { layout, ..plan };
+    let channels = plan.channels() as usize;
     let config = StreamConfig {
-        channels: OUT_CHANNELS,
+        channels: plan.channels(),
         sample_rate: OUT_SAMPLE_RATE,
         buffer_size: cpal::BufferSize::Default,
     };
@@ -494,9 +551,9 @@ where
             let start = Instant::now();
             callback(data, info);
             render_stats.callback(
-                data.len() / 2,
+                data.len() / channels,
                 start.elapsed().as_micros() as u64,
-                data.len() as u64 * 1_000_000 / 2 / OUT_SAMPLE_RATE as u64,
+                data.len() as u64 * 1_000_000 / channels as u64 / OUT_SAMPLE_RATE as u64,
             );
         },
         move |e| {
@@ -515,11 +572,12 @@ where
                 stats.fail(&message);
                 message
             })?;
-            stats.update(serde_json::json!({"state":"connected","mode":"shared","format":{"encoding":"float","container_bits":32,"valid_bits":32,"descriptor":"cpal"}}));
+            stats.update(serde_json::json!({"state":"connected","mode":"shared","format":plan.describe()}));
             Ok(OutputHandle {
                 stream: OutputStream::Shared(stream, stats.clone()),
                 device_name: device_name.to_string(),
                 sample_rate: OUT_SAMPLE_RATE,
+                layout: plan.layout,
                 stats,
             })
         }
