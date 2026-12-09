@@ -59,3 +59,36 @@ export function qualityBadge(t, size = 18) {
     height: size,
   });
 }
+
+// 画质档位按短边高度划分：720p=HD / 1080p=FHD / 1440p=2K / 2160p=4K / 4320p=8K。
+// 取短边而非宽像素，避免超宽视频被误判为更高档。
+export const VIDEO_TIERS = [
+  { min: 4320, file: "video-8k.svg", label: "8K" },
+  { min: 2160, file: "video-4k.svg", label: "4K" },
+  { min: 1440, file: "video-2k.svg", label: "2K" },
+  { min: 1080, file: "video-fhd.svg", label: "FHD" },
+  { min: 720, file: "video-hd.svg", label: "HD" },
+];
+
+/** 分辨率 → 档位（按短边）。@returns {object|null} */
+export function videoQualityTier(width, height) {
+  if (!width || !height) return null;
+  const shortEdge = Math.min(width, height);
+  return VIDEO_TIERS.find((tier) => shortEdge >= tier.min) || null;
+}
+
+/** 画质徽标。res 为 [width, height] 或 {width, height}。@returns {HTMLImageElement|null} */
+export function videoQualityBadge(res, size = 22) {
+  const width = Array.isArray(res) ? res[0] : res?.width;
+  const height = Array.isArray(res) ? res[1] : res?.height;
+  const tier = videoQualityTier(width, height);
+  if (!tier) return null;
+  return el("img", {
+    src: `./icons/quality/video/${tier.file}`,
+    class: "quality-badge video-quality-badge",
+    alt: tier.label,
+    title: `${tier.label} · ${width}×${height}`,
+    width: size,
+    height: size,
+  });
+}

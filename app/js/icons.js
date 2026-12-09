@@ -1,4 +1,4 @@
-import { motionAllowed, EASE_OUT } from "./motion.js";
+import { motionAllowed, EASE_ENTER, DUR_MICRO } from "./motion.js";
 
 const NS = "http://www.w3.org/2000/svg";
 export function icon(name, className = "") {
@@ -26,10 +26,11 @@ export function setIcon(node, name, { silent = false } = {}) {
   node.replaceChildren(icon(name));
   node.dataset.icon = name;
   const glyph = node.firstElementChild;
+  // 图标交叉淡入（播放/暂停、音量/静音、模式等）：140ms，只用 opacity + transform。
   if (!silent && glyph && motionAllowed())
     glyph.animate(
-      [{ opacity: 0, transform: "scale(.6)" }, { opacity: 1, transform: "scale(1)" }],
-      { duration: 200, easing: EASE_OUT },
+      [{ opacity: 0, transform: "scale(.9)" }, { opacity: 1, transform: "none" }],
+      { duration: DUR_MICRO, easing: EASE_ENTER },
     );
 }
 export function initIcons(root = document) {

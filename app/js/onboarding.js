@@ -8,7 +8,7 @@ import { icon } from "./icons.js";
 import { motionAllowed } from "./motion.js";
 import { updateSettings } from "./settings-state.js";
 import { store } from "./store.js";
-import { api, call, convertFileSrc } from "./api.js";
+import { api, call, coverSrc, bindCoverFallback } from "./api.js";
 
 const APP_ICON = "./icons/sonora-app.png";
 const reduced = () => !motionAllowed();
@@ -48,14 +48,17 @@ export function startOnboarding() {
   const shelf = el("div", { class: "ob-shelf", "aria-hidden": "true" },
     ...Array.from({ length: 9 }, (_, i) => {
       const [x, y, r] = SCATTER[i];
+      const cover = covers[i];
+      const picture = cover
+        ? el("img", { src: coverSrc(cover.cover_path, 320), alt: "", loading: "lazy", decoding: "async" })
+        : null;
+      if (picture) bindCoverFallback(picture, cover.cover_path);
       const card = el("div", {
         class: `ob-card tone-${TONES[i]}`,
         style: `--sx:${x}px;--sy:${y}px;--sr:${r}deg;--i:${i}`,
       },
         el("div", { class: "ob-card-inner" },
-          covers[i]
-            ? el("img", { src: convertFileSrc(covers[i].cover_path), alt: "", loading: "lazy", onerror: e => e.currentTarget.remove() })
-            : el("span", { class: "ob-card-glyph" }, icon("disc-3"))));
+          picture || el("span", { class: "ob-card-glyph" }, icon("disc-3"))));
       return card;
     }));
 

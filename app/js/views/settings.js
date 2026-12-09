@@ -1,13 +1,16 @@
 // 设置视图：深浅模式 / 输出设备 / 音乐文件夹
 
-import { api, call, convertFileSrc } from "../api.js";
-import { $, $$, el, toast, applyTheme, openModal, closeModal, confirmDialog } from "../ui.js";
+import { api, call, coverSrc, bindCoverFallback } from "../api.js";
+import { $, $$, el, toast, fmtTime, applyTheme, openModal, closeModal, confirmDialog } from "../ui.js";
+import { icon } from "../icons.js";
 import { store } from "../store.js";
 import { dynamicTheme } from "../theme.js";
 import { updateSettings, updateFolders } from "../settings-state.js";
+import { songsInFolder, containedFolders } from "../folder-scope.js";
 import { restoreAppearance, opacityForStrength, strengthForOpacity } from "../appearance.js";
 import { configureDesktop } from "../desktop-controls.js";
 import { initSettingsLayout } from "../settings-layout.js";
+import { initWallpaperSettings } from "../wallpaper-settings.js";
 import { initSystemExperience } from "../system-experience.js";
 import { initPluginsSettings } from "../plugins-settings.js";
 import { getPlaybackSyncReport } from "../main.js";
@@ -26,6 +29,8 @@ export const settingsView = {
       $("#set-device").value = s.output_device || "";
       const policySel = $("#set-device-policy");
       if (policySel && !policySel.disabled) policySel.value = s.device_switch_policy || "smart";
+      const mappingSel = $("#set-channel-mapping");
+      if (mappingSel && !mappingSel.disabled) mappingSel.value = s.channel_mapping || "auto";
       restoreAppearance();
       dynamicTheme.reapply();
       document.dispatchEvent(new CustomEvent("player-render"));
@@ -82,7 +87,15 @@ export const settingsView = {
       const failure = output.exclusive_failure_reason || output.exclusive_recovery_state?.reason;
       const failureHint = failure ? ` · 独占不可用：${failure}` : "";
       const activity = output.state !== "connected" ? "" : !store.player?.playing ? " · 已暂停" : output.callback_recent ? " · 输出正常" : "";
-      $("#device-status").textContent = `当前输出：${stateLabel}${modeLabel}${preferred && actual !== preferred && output.state !== "suspended" ? ` · 期望：${preferred}` : ""}${output.error ? ` · ${output.error}` : activity}${transportHint}${failureHint}`;
+      const statusNode = $("#device-status");
+      statusNode.textContent = `当前输出：${stateLabel}${modeLabel}${preferred && actual !== preferred && output.state !== "suspended" ? ` · 期望：${preferred}` : ""}${output.error ? ` · ${output.error}` : activity}${transportHint}${failureHint}`;
+      const strip = statusNode.closest(".signal-strip");
+      if (strip) {
+        strip.dataset.state = output.state;
+        strip.dataset.mode = output.mode === "wasapi-exclusive" ? "exclusive" : "shared";
+        const live = strip.querySelector(".signal-live");
+        if (live) live.textContent = output.sample_rate ? `${(output.sample_rate / 1000).toFixed(1)} kHz` : output.state === "connected" ? "LIVE" : "—";
+      }
     };
     const deviceTimer = setInterval(() => refreshDevices().catch(() => {}), 2000);
     window.addEventListener("pagehide", () => clearInterval(deviceTimer), { once: true });
@@ -118,13 +131,72 @@ export const settingsView = {
       });
     }
 
-    // 音乐文件夹
-    $("#btn-add-folder").addEventListener("click", async () => {
-      const picked = await api.pickFolder();
-      if (!picked) return;
-      await updateFolders(picked);
-      await loadFolders();
-    });
+    // 声道映射：auto = 独占下按设备布局逐声道直通/下混，stereo = 一律折立体声。
+    // 改动会触发输出重连（布局只在开会话时协商）。
+    const channelSel = $("#set-channel-mapping");
+    if (channelSel) {
+      channelSel.value = store.settings.channel_mapping || "auto";
+      channelSel.addEventListener("change", async () => {
+        channelSel.disabled = true;
+        $("#device-status").textContent = "正在按新的声道映射重连输出…";
+        try { await updateSettings({ channel_mapping: channelSel.value }); }
+        catch (error) { if (!error.reported) toast(String(error), "error"); }
+        finally {
+          channelSel.disabled = false;
+          channelSel.value = store.settings.channel_mapping || "auto";
+          setTimeout(() => refreshDevices().catch(() => {}), 500);
+        }
+      });
+    }
+
+    // 卷积校正：选择 WAV 脉冲响应后引擎立即重建管线；状态取自播放状态广播。
+    const firStatus = $("#set-fir-status");
+    let firSummary = null;
+    const renderFir = () => {
+      if (!firStatus) return;
+      const summary = store.player?.fir || firSummary;
+      const path = store.settings?.fir_path || "";
+      if (summary) {
+        // 归一增益小于 1 说明频响峰值超过 0 dBFS，引擎已整体收敛
+        const cut = summary.applied_gain < 0.999
+          ? `，已收 ${(20 * Math.log10(summary.applied_gain)).toFixed(1)} dB 防削波`
+          : "";
+        firStatus.textContent = `${summary.name}：${summary.taps} 抽头 / ${summary.rate} Hz / ${summary.channels} 声道 · 延迟 ${summary.latency_ms.toFixed(0)} ms${cut}`;
+        return;
+      }
+      if (path && store.settings?.fir_enabled) {
+        firStatus.textContent = `${path.split(/[\\/]/).pop()}（未生效，点“重新应用”）`;
+        return;
+      }
+      firStatus.textContent = "未启用";
+    };
+    if ($("#set-fir-pick")) {
+      $("#set-fir-pick").addEventListener("click", async () => {
+        firStatus.textContent = "正在读取脉冲响应…";
+        try {
+          const summary = await call(api.pickFirCorrection, [], null);
+          if (summary) { firSummary = summary; toast("卷积校正已启用"); }
+        } catch (error) { if (!error.reported) toast(String(error), "error"); }
+        renderFir();
+      });
+      $("#set-fir-apply").addEventListener("click", async () => {
+        const path = store.settings?.fir_path;
+        if (!path) { toast("还没有选择脉冲响应", "error"); return; }
+        firStatus.textContent = "正在应用卷积校正…";
+        try { firSummary = await call(api.applyFirCorrection, [path], null); }
+        catch (error) { if (!error.reported) toast(String(error), "error"); }
+        renderFir();
+      });
+      $("#set-fir-clear").addEventListener("click", async () => {
+        try { await call(api.clearFirCorrection, [], null); firSummary = null; }
+        catch (error) { if (!error.reported) toast(String(error), "error"); }
+        renderFir();
+      });
+      call(api.firCorrectionStatus, [], () => null).then(summary => { firSummary = summary; renderFir(); });
+      document.addEventListener("player-render", renderFir);
+      document.addEventListener("settings-changed", renderFir);
+      renderFir();
+    }
 
     // 关于
     const info = await call(api.engineInfo, [], () => null);
@@ -135,6 +207,7 @@ export const settingsView = {
     }
 
     document.addEventListener("folders-changed", loadFolders);
+    document.addEventListener("library-refreshed", loadFolders);
     await loadFolders();
   },
 };
@@ -148,93 +221,7 @@ function initAppearanceControls() {
     await updateSettings({ theme: "custom", background_image: path }); $("#set-theme").value = "custom"; backgroundStatus(); await restoreAppearance();
   };
   $("#set-background-clear").onclick = async () => { await updateSettings({ background_image: null, theme: "dark" }); $("#set-theme").value = "dark"; backgroundStatus(); await restoreAppearance(); };
-  const wallpaperStatus = () => {
-    const wallpaper = store.settings?.wallpaper;
-    const kindLabel = wallpaper?.kind === "video" ? "视频" : wallpaper?.kind === "scene" ? "场景" : "图片";
-    $("#set-wallpaper-status").textContent = wallpaper?.title
-      ? `${wallpaper.title}（${kindLabel}）`
-      : "尚未导入";
-    $("#set-wallpaper-clear").disabled = !wallpaper;
-  };
-  wallpaperStatus();
-  document.addEventListener("settings-restored", wallpaperStatus);
-  document.addEventListener("settings-changed", wallpaperStatus);
-  $("#set-wallpaper-import").onclick = async () => {
-    const button = $("#set-wallpaper-import");
-    button.disabled = true;
-    try {
-      const root = await call(api.pickFolder);
-      if (!root) return;
-      const candidates = await call(api.scanWallpapers, [root]);
-      if (!candidates?.length) {
-        toast("这个文件夹里没有找到 Wallpaper Engine 壁纸（需包含 project.json）", "error");
-        return;
-      }
-      const rows = candidates.map(candidate => {
-        const preview = el("img", { class: "wallpaper-option-preview", alt: "" });
-        if (candidate.preview) api.coverDataUrl(candidate.preview).then(url => { preview.src = url; }).catch(() => { preview.remove(); });
-        const kindLabel = candidate.kind === "video" ? "视频 · 应用内静音循环"
-          : candidate.kind === "scene" ? "场景 · 实时渲染（复杂效果部分还原）"
-          : "图片 · 静态背景";
-        const note = candidate.supported
-          ? el("small", { class: "muted" }, kindLabel)
-          : el("small", { class: "muted" }, candidate.reason || "暂不支持");
-        const use = el("button", { class: "btn primary", disabled: !candidate.supported, onclick: async () => {
-          try {
-            let wallpaperSettings;
-            if (candidate.kind === "scene") {
-              const manifest = await call(api.prepareScene, [candidate.folder]);
-              // scene 的 media_path 指向解包出来的 manifest.json（含相对 textures 目录）。
-              wallpaperSettings = {
-                kind: "scene",
-                title: manifest.title || candidate.title,
-                media_path: manifest.manifestPath || manifest.manifest_path || "",
-                source_folder: candidate.folder,
-              };
-            } else {
-              const imported = await call(api.importWallpaper, [candidate.folder]);
-              wallpaperSettings = {
-                kind: imported.kind,
-                title: imported.title,
-                media_path: imported.mediaPath,
-                source_folder: candidate.folder,
-              };
-            }
-            if (!wallpaperSettings.media_path) throw new Error("壁纸资源路径为空");
-            const patch = {
-              wallpaper: wallpaperSettings,
-              theme: "custom",
-              background_image: wallpaperSettings.kind === "picture" ? wallpaperSettings.media_path : null,
-            };
-            await updateSettings(patch);
-            $("#set-theme").value = "custom";
-            backgroundStatus();
-            await restoreAppearance();
-            wallpaperStatus();
-            toast(`已导入壁纸：${wallpaperSettings.title}`, "info", 5000);
-            closeModal();
-          } catch { /* call / updateSettings 已经提示 */ }
-        } }, "使用这张");
-        return el("div", { class: "wallpaper-option" },
-          candidate.preview ? preview : el("span", { class: "wallpaper-option-empty" }, "无预览"),
-          el("div", { class: "wallpaper-option-meta" }, el("strong", {}, candidate.title), note),
-          use);
-      });
-      openModal("选择动态壁纸", el("div", { class: "wallpaper-picker" }, ...rows));
-    } catch { /* call 已经提示 */ }
-    finally { button.disabled = false; }
-  };
-  $("#set-wallpaper-clear").onclick = async () => {
-    const previous = store.settings?.wallpaper;
-    const patch = { wallpaper: null };
-    if (previous?.kind === "picture") { patch.background_image = null; patch.theme = "dark"; }
-    await updateSettings(patch);
-    $("#set-theme").value = store.settings.theme;
-    backgroundStatus();
-    await restoreAppearance();
-    wallpaperStatus();
-    toast("已清除动态壁纸");
-  };
+  initWallpaperSettings();
   const opacity = $("#set-opacity"); opacity.value = strengthForOpacity(s.window_opacity ?? 1);
   const opacityLabel = () => { $("#set-opacity-value").textContent = `${opacity.value}%`; };
   opacityLabel();
@@ -249,6 +236,24 @@ function initAppearanceControls() {
     await preview;
     try{if(previewFailure)throw previewFailure;await updateSettings({ window_opacity:opacityForStrength(opacity.value) });}
     catch(error){opacity.value=strengthForOpacity(s.window_opacity??1);opacityLabel();await api.setWindowOpacity(s.window_opacity??1).catch(()=>{});if(!error.reported)toast(`透明度未应用：${error.message||error}`,"error");}
+  };
+  const blur = $("#set-wallpaper-blur");
+  const blurValue = $("#set-wallpaper-blur-value");
+  const syncBlur = () => {
+    const value = Number(store.settings.wallpaper_blur ?? 55);
+    blur.value = value;
+    blurValue.textContent = `${value}%`;
+    document.documentElement.style.setProperty("--wallpaper-glass-alpha", `${value}%`);
+  };
+  syncBlur();
+  document.addEventListener("settings-restored", syncBlur);
+  blur.oninput = () => {
+    blurValue.textContent = `${blur.value}%`;
+    document.documentElement.style.setProperty("--wallpaper-glass-alpha", `${blur.value}%`);
+  };
+  blur.onchange = async () => {
+    try { await updateSettings({ wallpaper_blur: Number(blur.value) }); }
+    catch { syncBlur(); }
   };
   $("#set-reduce-motion").checked = !!s.reduce_motion;
   $("#set-reduce-motion").onchange = async event => { const reduce_motion = event.target.checked; document.documentElement.classList.toggle("reduce-motion", reduce_motion); await updateSettings({ reduce_motion }); document.dispatchEvent(new CustomEvent("lyrics-display-changed")); };
@@ -305,7 +310,7 @@ function initAppearanceControls() {
   } }, store.settings.wasapi_exclusive ? "立即切换为共享输出" : "立即切换为独占输出");
   document.addEventListener("settings-changed", syncModeButton);
   document.addEventListener("settings-restored", syncModeButton);
-  $("#sound-output").parentElement.append(diagnostic, modeButton);
+  ($("#exclusive-actions") || $("#sound-output").parentElement).append(diagnostic, modeButton);
   [["#sound-output", "sound"], ["#sound-mono", "mono"], ["#sound-enhancements", "enhancements"]].forEach(([id, page]) => $(id).onclick = () => call(api.openSoundSettings, [page]));
   document.addEventListener("settings-restored", () => {
     opacity.value = strengthForOpacity(s.window_opacity ?? 1); opacityLabel(); api.setWindowOpacity(s.window_opacity ?? 1).catch(() => {});
@@ -313,54 +318,151 @@ function initAppearanceControls() {
   });
 }
 
-async function loadFolders() {
-  const wrap = $("#folder-list");
-  wrap.innerHTML = "";
-  const folders = store.settings?.music_folders ?? [];
-  if (!folders.length) {
-    wrap.append(el("p", { class: "muted small" }, "尚未添加监控文件夹"));
+// 同一路径在不同来源里可能是 / 或 \，统一成小写 / 结尾，避免误判归属。
+const folderName = path => String(path).replace(/\\/g, "/").replace(/\/+$/, "").split("/").at(-1) || path;
+
+// 文件管理器式音乐库：左侧竖排文件夹卡，右侧滚动曲目列表。选中项跨刷新保留。
+let selectedFolder = null;
+const MAX_FOLDER_TRACKS = 60; // 列表只渲染前若干首，避免长目录把面板拉得过长。
+
+function trackCover(track) {
+  const box = el("span", { class: "ft-cover" }, el("span", { class: "cover-fallback" }, icon("disc-3")));
+  if (track?.cover_path) {
+    const img = el("img", { src: coverSrc(track.cover_path, 320), alt: "", loading: "lazy", decoding: "async" });
+    bindCoverFallback(img, track.cover_path);
+    box.append(img);
+  }
+  return box;
+}
+
+function renderFolderTracks(folder) {
+  const panel = $("#folder-track-panel");
+  if (!panel) return;
+  panel.innerHTML = "";
+  if (!folder) {
+    panel.append(el("div", { class: "folder-track-empty" }, icon("folder-open"),
+      el("strong", {}, "选择一个文件夹"),
+      el("span", { class: "muted small" }, "左侧点选监控目录，这里列出它包含的曲目。")));
     return;
   }
-  folders.forEach((f) => {
-    wrap.append(
-      el(
-        "div",
-        { class: "folder-item" },
-        el("span", { class: "f-path" }, f),
-        el(
-          "button",
-          {
-            class: "btn",
-            onclick: async () => {
-              const result = await call(api.scanFolder, [f], (m) =>
-                toast(m, "error"),
-              );
+  const songs = songsInFolder(store.tracks || [], folder);
+  panel.append(
+    el("div", { class: "folder-detail-head" },
+      el("span", { class: "folder-id" },
+        el("strong", { class: "folder-name", title: folder }, folderName(folder)),
+        el("span", { class: "folder-path", title: folder }, folder)),
+      el("span", { class: "folder-count" }, `${songs.length} 首`),
+      el("div", { class: "folder-detail-actions" },
+        el("button", {
+          class: "btn",
+          onclick: async (event) => {
+            const button = event.currentTarget; button.disabled = true;
+            try {
+              const result = await call(api.scanFolder, [folder], (m) => toast(m, "error"));
               if (result) {
                 toast(`扫描完成：新增 ${result.added}，更新 ${result.updated}`);
                 const { refreshLibrary } = await import("../main.js");
                 await refreshLibrary();
               }
-            },
+            } finally { button.disabled = false; }
           },
-          "重新扫描",
-        ),
-        el(
-          "button",
-          {
-            class: "btn danger",
-            onclick: () =>
-              confirmDialog(
-                "移除文件夹",
-                `停止监控「${f}」？（资料库中的曲目记录保留）`,
-                async () => {
-                  await updateFolders(f, true);
-                  await loadFolders();
-                },
-              ),
-          },
-          "移除",
-        ),
-      ),
-    );
+        }, icon("refresh-cw"), "重新扫描"),
+        el("button", {
+          class: "btn danger",
+          onclick: () => confirmDialog("移除文件夹", `停止监控「${folder}」？（资料库中的曲目记录保留）`, async () => {
+            if (selectedFolder === folder) selectedFolder = null;
+            await updateFolders(folder, true);
+            await loadFolders();
+          }),
+        }, icon("trash-2"), "移除"))),
+  );
+  if (!songs.length) {
+    panel.append(el("p", { class: "cast-empty" }, "这个文件夹还没有扫到曲目，点上方「重新扫描」即可入库。"));
+    return;
+  }
+  const list = el("div", { class: "folder-track-list" });
+  songs.slice(0, MAX_FOLDER_TRACKS).forEach((track) => list.append(
+    el("div", { class: "folder-track" },
+      trackCover(track),
+      el("span", { class: "ft-info" },
+        el("strong", { title: track.title || track.path }, track.title || folderName(track.path || "")),
+        el("small", {}, track.artist || "")),
+      el("span", { class: "ft-time" }, fmtTime(track.duration_ms)))));
+  if (songs.length > MAX_FOLDER_TRACKS) {
+    list.append(el("div", { class: "folder-track-more" }, `仅显示前 ${MAX_FOLDER_TRACKS} 首，共 ${songs.length} 首`));
+  }
+  panel.append(list);
+}
+
+async function loadFolders() {
+  const wrap = $("#folder-list");
+  wrap.innerHTML = "";
+  wrap.className = "folder-explorer";
+  const folders = store.settings?.music_folders ?? [];
+  if (!folders.length) {
+    selectedFolder = null;
+    wrap.append(el("p", { class: "cast-empty" }, "尚未添加监控文件夹。添加后会自动扫描，曲目会列在右侧。"));
+  }
+
+  const rail = el("div", { class: "folder-rail" });
+  folders.forEach((f) => {
+    const count = songsInFolder(store.tracks || [], f).length;
+    const item = el("button", {
+      type: "button",
+      class: `folder-item${f === selectedFolder ? " active" : ""}`,
+      title: f,
+      onclick: () => {
+        selectedFolder = f;
+        rail.querySelectorAll(".folder-item").forEach((n) => n.classList.toggle("active", n.dataset.folder === f));
+        renderFolderTracks(f);
+      },
+      dataset: { folder: f },
+    },
+      el("span", { class: "folder-icon" }, icon("folder-open")),
+      el("span", { class: "folder-id" },
+        el("strong", { class: "folder-name" }, folderName(f)),
+        el("span", { class: "folder-path" }, f)),
+      el("span", { class: "folder-count" }, `${count} 首`));
+    rail.append(item);
   });
+  const add = el("button", { class: "folder-add", id: "btn-add-folder", onclick: async () => {
+    const picked = await api.pickFolder("music-folder");
+    if (!picked) return;
+    await updateFolders(picked);
+    await loadFolders();
+  } }, icon("folder-plus"), "添加文件夹");
+  rail.append(add);
+  wrap.append(rail, el("div", { class: "folder-detail", id: "folder-track-panel" }));
+  // 嵌套监控只是重复扫描：内层目录的曲目外层已经全收，提示停掉内层。
+  // 提示放在双栏资源管理器之外（网格只有两格，塞进去会挤掉高度）。
+  wrap.parentElement?.querySelector(".folder-scope-hints")?.remove();
+  const hints = containedFolders(folders, store.tracks || []);
+  if (hints.length) {
+    const host = el("div", { class: "folder-scope-hints" }, ...hints.map(({ inner, outer, count }) =>
+      el("div", { class: "folder-scope-hint" },
+        icon("folder-search"),
+        el("span", { class: "folder-scope-text" },
+          el("strong", {}, `「${folderName(inner)}」已完全包含在「${folderName(outer)}」中`),
+          el("small", { class: "muted" }, `${count} 首曲目外层已经全部收录，可以停止监控内层；曲目记录与收藏不受影响。`)),
+        el("button", {
+          class: "btn",
+          onclick: async (event) => {
+            const button = event.currentTarget;
+            button.disabled = true;
+            try {
+              if (selectedFolder === inner) selectedFolder = outer;
+              await updateFolders(inner, true);
+              await loadFolders();
+              toast(`已停止监控「${folderName(inner)}」`);
+            } catch { button.disabled = false; }
+          },
+        }, "停止监控内层"))));
+    wrap.before(host);
+  }
+
+  if (folders.length) {
+    if (selectedFolder === null || !folders.includes(selectedFolder)) selectedFolder = folders[0];
+    rail.querySelectorAll(".folder-item").forEach((n) => n.classList.toggle("active", n.dataset.folder === selectedFolder));
+    renderFolderTracks(selectedFolder);
+  }
 }

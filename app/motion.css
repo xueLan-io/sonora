@@ -39,7 +39,9 @@
     color var(--motion-fast) var(--ease-out),
     border-color var(--motion-fast) var(--ease-out);
 }
-.track-table tbody tr, .shared-song-row {
+/* 行背景过渡已移到 td::before 的 opacity（见文件末尾），不参与动画的属性只有 opacity。
+   保留 .shared-song-row 的既有 hover 反馈，避免影响其他列表。 */
+.shared-song-row {
   transition: background-color var(--motion-fast) var(--ease-out);
 }
 
@@ -59,7 +61,98 @@
   pointer-events: none;
 }
 
-/* ---------- 主视图切换：硬切（navigate 内同步换 active），不做整页过渡 ---------- */
+/* ---------- 主视图切换：单层落定 ----------
+   任意时刻只有一个 .view.active 参与绘制（旧版 .view-exiting 覆盖层已移除）。
+   两页背景都是透明的（壁纸从 body 透上来），结构差异大的页面并排会互相透出内容，
+   观感就是"过渡叠在一起"。因此旧视图同一帧退出绘制，动效只发生在新视图内部。
+   这里不留任何视图级 transition，否则会和 WAAPI 争夺 opacity / clip-path 通道。 */
+
+/* ---------- 内容编排层（2026-12-08 动效体系）----------
+   契约：JS 只在 .view 上挂/摘 .choreo 一个 class，绝不逐元素写 style。
+   批次、delay、位移全部由 CSS 决定；编排 class 在动画周期结束后由 JS 摘除，
+   因此筛选 / 搜索 / 分页重建的 DOM 不会重跑入场动画。
+   只用 opacity / transform 两个属性；reduce-motion 降级为直接出现。 */
+@keyframes choreo-head { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes choreo-tools { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes choreo-row { from { opacity: 0; transform: translateY(var(--dy-m)); } }
+@keyframes choreo-add { from { opacity: 0; } }
+
+/* 批次 1：标题 + 右上角操作区 */
+.view.choreo > .view-header,
+.view.choreo > .playlist-page-top {
+  animation: choreo-head var(--dur-micro) var(--ease-enter) both;
+}
+/* 批次 2：标签页 + 工具条（40ms 后） */
+.view.choreo > .tabs,
+.view.choreo > .library-toolbar,
+.view.choreo > .collection-toolbar {
+  animation: choreo-tools var(--dur-micro) var(--ease-enter) 40ms both;
+}
+/* #settings-nav 与 .view 平级（在 #main 下），不是视图子节点，
+   且 main.js 已有 arrive(settingsNav) 入场，这里不重复编排。 */
+/* 批次 3：首屏 ≤12 行 / 卡，80ms 起、步进 10ms。
+   列表容器按已知 ID 精确列举，详情页头图 .entity-art 不在其中——FLIP 目标天然排除，
+   避免编排 transform 与飞行 transform 打架。 */
+.view.choreo :is(
+  #track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list
+) > :nth-child(-n+12):not(.entity-art):not([data-flip-target]) {
+  animation: choreo-row var(--dur-enter) var(--ease-enter) both;
+  animation-delay: calc(80ms + var(--choreo-i, 0) * 10ms);
+}
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(1) { --choreo-i: 0; }
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(2) { --choreo-i: 1; }
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(3) { --choreo-i: 2; }
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(4) { --choreo-i: 3; }
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(5) { --choreo-i: 4; }
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(6) { --choreo-i: 5; }
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(7) { --choreo-i: 6; }
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(8) { --choreo-i: 7; }
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(9) { --choreo-i: 8; }
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(10) { --choreo-i: 9; }
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(11) { --choreo-i: 10; }
+.view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+  #mv-list, #ranking-list, #repair-report, #playlist-detail,
+  #video-host, .entity-songs, .entity-albums, .choreo-list) > :nth-child(12) { --choreo-i: 11; }
+
+/* 数据变化带来的新增项：只淡入，不做位移、不重跑整屏 stagger */
+.choreo-add { animation: choreo-add var(--dur-micro) var(--ease-enter) both; }
+
+/* 编排降级：系统偏好与 html.reduce-motion 双通道（后者在 design-system.css 全局兜底） */
+@media (prefers-reduced-motion: reduce) {
+  .view.choreo > .view-header,
+  .view.choreo > .playlist-page-top,
+  .view.choreo > .tabs,
+  .view.choreo > .library-toolbar,
+  .view.choreo > .collection-toolbar,
+  .view.choreo :is(#track-tbody, #album-grid, #artist-list, #recent-videos,
+    #mv-list, #ranking-list, #repair-report, #playlist-detail,
+    #video-host, .entity-songs, .entity-albums, .choreo-list) > *,
+  .choreo-add { animation: none; }
+}
 
 /* ---------- 全屏听歌页：标题栏淡出 ---------- */
 .app-titlebar { transition: opacity 260ms var(--ease-out), visibility 0s; }
@@ -104,6 +197,113 @@ body.listening-open .app-titlebar { opacity: 0; visibility: hidden; transition: 
 
 /* 中键拖拽平移：接管后给出抓手光标，替代 Chromium 自动滚动的双箭头。 */
 body.middle-panning,body.middle-panning * { cursor: grabbing !important; }
+
+/* ---------- 侧栏选中滑块（常驻外壳层）----------
+   单个容器级元素，只动 transform；歌单区在独立滚动容器里，保留原 .active 背景。 */
+#sidebar { position: relative; }
+#nav-slider {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: 0;
+  height: 42px;
+  border-radius: var(--radius-s);
+  background: var(--bg-active);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 0;
+  transform: translateY(0);
+  transition: transform 200ms var(--ease-slide), opacity var(--dur-micro) var(--ease-enter);
+}
+#nav-slider.on { opacity: 1; }
+#nav-slider.no-transition { transition: none; }
+#nav-slider.moving { will-change: transform; }
+#sidebar:has(#nav-slider.on) > #nav > .nav-item.active,
+#sidebar:has(#nav-slider.on) > .sidebar-collection > .nav-item.active,
+#sidebar:has(#nav-slider.on) > #sidebar-footer > .nav-item.active {
+  /* 滑块就位后由它承担底色，避免与原 background 叠成两层深色；
+     未就位时（首帧）保留原 .active 背景，不会闪。 */
+  background: transparent;
+}
+#sidebar > #nav, #sidebar > .sidebar-collection, #sidebar > #sidebar-footer { position: relative; z-index: 1; }
+
+/* ---------- 标签页下划线：位置 + 宽度都用 transform ----------
+   基准宽度 100px，scaleX = 目标宽度 / 100；不动画 width / left。 */
+.tabs { position: relative; }
+.tab-underline {
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  width: 100px;
+  height: 2px;
+  background: var(--text);
+  border-radius: 2px;
+  transform-origin: left center;
+  /* JS 只在容器上写两个变量，不逐元素操作 style */
+  transform: translateX(var(--tab-x, 0px)) scaleX(var(--tab-scale, .4));
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 180ms var(--ease-slide), opacity var(--dur-micro) var(--ease-enter);
+}
+.tab-underline.on { opacity: 1; }
+.tab-underline.no-transition { transition: none; }
+.tabs.has-underline .tab.active { border-bottom-color: transparent; }
+
+/* ---------- 行 hover / 点击：背景放在 td 的 ::before 上，只动 opacity ----------
+   直接改 tr 的 opacity 会把整行文字一起淡掉；用伪元素承载背景色。 */
+.track-table tbody td { position: relative; z-index: 0; }
+.track-table tbody td::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--bg-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms var(--ease-enter);
+}
+.track-table tbody tr:hover > td::before { opacity: 1; }
+.track-table tbody tr:active > td::before { opacity: 1; background: var(--bg-active); transition-duration: 100ms; }
+.track-table tbody tr.selected > td::before { opacity: 1; background: var(--bg-active); }
+/* 行尾操作按钮：沿用 layout-space.css 的 opacity 显隐（那里的 .is-favorite 常显不能被覆盖），
+   这里只补 4px 轻推；表格行不用 scale，会变形。 */
+.track-table tbody tr .col-actions .icon-btn {
+  transform: translateX(4px);
+  transition: transform 120ms var(--ease-enter), opacity 120ms var(--ease-enter);
+}
+.track-table tbody tr:hover .col-actions .icon-btn,
+.track-table tbody tr:focus-within .col-actions .icon-btn,
+.track-table tbody tr.selected .col-actions .icon-btn { transform: none; }
+@media (hover: none) {
+  .track-table tbody tr .col-actions .icon-btn { transform: none; }
+}
+
+/* ---------- 播放条微动效 ---------- */
+/* 进度条逐帧写 transform: scaleX，不挂任何过渡（逐帧本身就平滑，加过渡只会滞后）。
+   拖动时同样无过渡，避免指针位置与填充位置脱节。 */
+.seek-fill { transition: none; }
+/* 已缓冲部分：有内容时淡入（音频本地播放通常为空，视频轨道各自有实现）。 */
+.seek-buffer { opacity: 0; transition: opacity 300ms var(--ease-enter); }
+.seek-buffer:not(:empty) { opacity: 1; }
+/* 播放/暂停、音量/静音图标交叉淡入由 setIcon 的 WAAPI 承担（icons.js，140ms），
+   封面 / 歌名切换由 swapCover + swapText 承担（motion.js，200ms）——不在 CSS 上重复挂动画。
+   收藏心形同理：.is-favorite 是常驻状态，挂动画会随每次列表重绘反复播放，
+   弹性反馈只在 toggleFavorite 的点击目标上播一次。 */
+/* 表格列头排序箭头 */
+.sort-arrow { transition: transform 180ms var(--ease-slide); }
+.sort-arrow.desc { transform: rotate(180deg); }
+/* 导入音乐下拉 */
+#import-popover, .import-popover { transform-origin: top center; }
+.import-popover:popover-open { animation: import-menu-in 160ms var(--ease-enter) both; }
+@keyframes import-menu-in { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
+/* 播放中行的 3 根等化器竖线沿用 styles.css 的 @keyframes eq-badge（含 stagger delay
+   与 .paused 冻结），这里只补「窗口失焦/最小化时停动画省电」。
+   复用 appearance.js 已有的 html.app-in-background，不新增一套状态。 */
+html.app-in-background .eq-badge i { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  #nav-slider, .tab-underline, .seek-buffer, .sort-arrow,
+  .track-table tbody td::before, .track-table tbody tr .col-actions .icon-btn { transition: none; }
+}
 
 /* ---------- 队列变更反馈：告知“已安排”，落点脉冲 ---------- */
 .queue-flight {

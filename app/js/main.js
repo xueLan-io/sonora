@@ -34,7 +34,10 @@ import { repairView } from "./views/repair.js";
 import { initVideoPlayback, playVideo, loadVideoSubtitle } from "./video-playback.js";
 import { mediaKind } from "./video-math.js";
 import { initVideoHistory } from "./video-history-ui.js";
-import { arrive, setHiddenFade } from "./motion.js";
+import {
+  arrive, setHiddenFade, viewTransition, clearViewLayer, discardShared,
+  runChoreography, clearChoreography,
+} from "./motion.js";
 import { initMiddleScroll } from "./middle-scroll.js";
 
 window.addEventListener("unhandledrejection", (event) => {
@@ -139,12 +142,88 @@ document.addEventListener("settings-changed", syncSidebarItems);
 
 let settingsReturn = "library";
 export function returnFromSettings() { navigate(settingsReturn); }
+
+// 视图深度只决定"前进还是返回"，不参与渲染：main.js 仍是唯一导航真源。
+// 同深度＝平级切换（replace 交叉溶解），变深＝push，变浅＝pop。
+const VIEW_DEPTH = {
+  library: 0, ranking: 0, mv: 0, playlists: 0,
+  album: 1, artist: 1, playlist: 1, video: 1, repair: 1,
+  equalizer: 2, cast: 2, "eq-devices": 3,
+};
+// 设置族不是「进入下一层内容」，而是一次模式切换：整页位移既慢又没有方向意义，
+// 还会让 settings-open 的布局翻转和退场动画叠在一起。进出与内部一律交叉淡入。
+const SETTINGS_VIEWS = ["settings", "equalizer", "eq-devices", "cast"];
+// 层级推进（歌曲行 → 详情、MV 卡片 → 视频页、歌单 → 详情）走重档：inset 擦入 + FLIP。
+// 平级导航（音乐库 ↔ 收听排行 ↔ MV ↔ 我喜欢）走轻档：只靠内容编排出节奏。
+const DETAIL_VIEWS = ["album", "artist", "playlist", "video"];
+function transitionMode(from, to) {
+  if (SETTINGS_VIEWS.includes(from) || SETTINGS_VIEWS.includes(to)) return "replace";
+  const before = VIEW_DEPTH[from] ?? 0;
+  const after = VIEW_DEPTH[to] ?? 0;
+  if (after > before) return "push";
+  if (after < before) return "pop";
+  return "replace";
+}
+function transitionTier(from, to) {
+  return DETAIL_VIEWS.includes(to) || DETAIL_VIEWS.includes(from) ? "heavy" : "light";
+}
+
+// ---------- 侧栏选中滑块 ----------
+// 滑块是 #sidebar 容器级的单个绝对定位元素，只覆盖常驻主导航（音乐库/收听排行/MV/
+// 我喜欢/最近播放/设置）。歌单区在独立滚动容器里，保留原有的 .nav-item.active 背景，
+// 避免滑块跟着滚动坐标漂移。首帧用现有背景兜底（slider 初始 opacity 0），不会闪。
+let sliderFrame = 0, sliderTimer = 0;
+export function syncNavSlider() {
+  const sidebar = $("#sidebar"), slider = $("#nav-slider");
+  if (!sidebar || !slider) return;
+  const target = $$("#sidebar > #nav > .nav-item.active, #sidebar > .sidebar-collection > .nav-item.active, #sidebar > #sidebar-footer > .nav-item.active")[0];
+  // 歌单详情页高亮的是滚动区里的 .sidebar-playlist，此时不显示滑块。
+  if (!target) { slider.classList.remove("on"); return; }
+  const box = target.getBoundingClientRect();
+  const base = sidebar.getBoundingClientRect();
+  const y = box.top - base.top;
+  if (!(box.height >= 8) || !Number.isFinite(y)) { slider.classList.remove("on"); return; }
+  if (!slider.classList.contains("on")) {
+    // 首次就位不做动画：否则滑块会从侧栏顶端滑下来。下一帧起才允许过渡。
+    slider.classList.add("no-transition", "on", "moving");
+    slider.style.transform = `translateY(${Math.round(y)}px)`;
+    setSliderHeight(slider, box);
+    cancelAnimationFrame(sliderFrame);
+    sliderFrame = requestAnimationFrame(() => {
+      slider.classList.remove("no-transition", "moving");
+    });
+    return;
+  }
+  // 动画期间才挂 will-change，transitionend 后移除，避免常驻合成层。
+  slider.classList.add("moving");
+  slider.style.transform = `translateY(${Math.round(y)}px)`;
+  setSliderHeight(slider, box);
+  clearTimeout(sliderTimer);
+  const clear = () => slider.classList.remove("moving");
+  slider.addEventListener("transitionend", clear, { once: true });
+  sliderTimer = setTimeout(clear, 260);
+}
+/** height 是滑块的静态尺寸（CSS 只过渡 transform / opacity），不参与动画；相同就不写，
+ *  避免每次导航都触发一次无谓的布局。 */
+function setSliderHeight(slider, box) {
+  const height = `${Math.round(box.height)}px`;
+  if (slider.style.height !== height) slider.style.height = height;
+}
 export function navigate(view = "library") {
-  const settingsViews = ["settings", "equalizer", "eq-devices", "cast"];
-  const wasSettings = settingsViews.includes(store.activeView);
-  if (!wasSettings && settingsViews.includes(view)) settingsReturn = store.activeView || "library";
+  const settingsViews = SETTINGS_VIEWS;
+  const previousView = store.activeView;
+  const wasSettings = settingsViews.includes(previousView);
+  if (!wasSettings && settingsViews.includes(view)) settingsReturn = previousView || "library";
   store.activeView = view;
-  // 整页切换一律硬切：交叉淡出会让新旧两页短暂同屏，不同版式叠加必然重影
+  const targetView = $(`#view-${view}`);
+  const previousRoot = previousView && previousView !== view ? $(`#view-${previousView}`) : null;
+  // 共享元素只在「卡片 → 详情」这一跳成立；切到列表/收藏/设置时把残留快照丢掉，
+  // 否则下一次进歌单会拿旧卡片的矩形往右上角飞。
+  if (!["album", "artist", "playlist", "video"].includes(view)) discardShared();
+  // 单层落定没有整页位移，也就不需要在改布局类之前冻结旧视图矩形——
+  // 留着那段只会多做一次强制同步布局，拖慢点击响应。
+  // 整页切换：旧视图同一帧退出绘制，新视图只做 110ms 的纯 opacity 落定。
+  // 结构差异大的两页（音乐库 / 收听排行 / MV）再也不会并排绘制，从根上没有"叠在一起"。
   const settings = settingsViews.includes(view);
   document.body.classList.toggle("settings-open", settings);
   $$(".sidebar-playlist").forEach((b) => {
@@ -173,7 +252,21 @@ export function navigate(view = "library") {
       b.dataset.settingsView === activeSettingsView ? "page" : "false",
     );
   });
-  $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
+  // 单层落定：任意时刻 DOM 里只有一个 .view.active 参与绘制，没有覆盖层、没有双层溶解。
+  // 上一轮可能留下内联坐标（旧版本写入），先统一清干净；deactivate 时同时摘掉编排 class。
+  for (const node of $$(".view")) {
+    if (node !== targetView) { clearViewLayer(node); clearChoreography(node); }
+  }
+  if (!targetView) { /* 未知视图：保持侧栏状态，不切页 */ }
+  else if (!viewTransition(transitionMode(previousView, view), previousRoot, targetView, {
+    // 设置族内部换面板与平级导航一样走轻档；只有层级推进才擦入。
+    tier: transitionTier(previousView, view),
+  })) {
+    $$(".view").forEach((v) => v.classList.toggle("active", v === targetView));
+  }
+  // 编排只在视图激活时跑一次：render/refresh 由各视图自己负责，筛选/搜索/分页不重跑。
+  if (targetView) runChoreography(targetView);
+  syncNavSlider();
   if (view === "equalizer") requestAnimationFrame(() => equalizerView.refresh());
   if (view === "eq-devices") requestAnimationFrame(() => eqDevicesView.refresh());
   if (view === "ranking") rankingView.refresh();
@@ -182,6 +275,10 @@ export function navigate(view = "library") {
   document.dispatchEvent(new CustomEvent("view-changed", { detail: view }));
 }
 function initRouter() {
+  // 侧栏高度/可见项变化后滑块要重新量一次（窗口缩放、侧栏项开关、歌单列表增删）。
+  window.addEventListener("resize", () => syncNavSlider(), { passive: true });
+  document.addEventListener("settings-changed", () => requestAnimationFrame(syncNavSlider));
+  document.addEventListener("playlists-changed", () => requestAnimationFrame(syncNavSlider));
   $$("[data-settings-view]").forEach((b) =>
     b.addEventListener("click", () => navigate(b.dataset.settingsView)),
   );
@@ -278,6 +375,18 @@ function startPollers() {
     .then(dispose => window.addEventListener("pagehide", dispose, { once: true }))
     .catch(error => console.error("全屏检测事件连接失败", error));
   invoke("get_fullscreen_game").then(setFullscreenGame).catch(() => {});
+  // 前台覆盖：别的程序铺满屏幕时暂停/延时卸载动态壁纸（透明主窗的遮挡
+  // Chromium 自己判不出来，由 Rust 侧按前台窗口覆盖率给出信号）。
+  const setForegroundCover = value => {
+    value = !!value;
+    if (value === store.foreground_cover) return;
+    store.foreground_cover = value;
+    document.dispatchEvent(new CustomEvent("foreground-cover-changed", { detail: value }));
+  };
+  window.__TAURI__.event.listen("foreground-cover", event => setForegroundCover(event.payload))
+    .then(dispose => window.addEventListener("pagehide", dispose, { once: true }))
+    .catch(error => console.error("前台覆盖检测事件连接失败", error));
+  invoke("get_foreground_cover").then(setForegroundCover).catch(() => {});
   const readState = async () => {
       try {
         await sync.poll();
@@ -431,6 +540,8 @@ export async function refreshLibrary() {
   libraryView.refresh();
   equalizerView.refresh();
   await playlistsView.refresh();
+  // 音乐库设置里的文件夹卡片需要曲目数与前几首预览，曲目是异步载入的。
+  document.dispatchEvent(new CustomEvent("library-refreshed"));
 }
 main().catch((error) => {
   const panel = el(

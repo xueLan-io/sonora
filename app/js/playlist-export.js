@@ -115,14 +115,8 @@ function drawCover(ctx, image, x, y, size, radius = 16) {
   ctx.restore();
 }
 
-function brand(ctx, x, y, accent) {
-  ctx.textAlign = "right";
-  ctx.fillStyle = `rgba(${accent.join(",")},.85)`;
-  ctx.font = "600 13px system-ui, sans-serif";
-  ctx.fillText("SONORA", x, y);
-  ctx.textAlign = "left";
-}
-
+// 品牌字样只在右下角 watermark 出现一次，且由同一个开关控制；
+// 预览与导出共用下面的绘制函数，关掉开关后画布上没有任何品牌/水印文字。
 function watermark(ctx, x, y, show) {
   if (!show) return;
   ctx.save();
@@ -175,7 +169,6 @@ async function playlistImageOf(playlist, tracks, coverPath, withWatermark) {
   backdrop(ctx, WIDTH, height, accent);
   contentCard(ctx, WIDTH, height);
   drawCover(ctx, cover, coverX, coverY, coverSize);
-  brand(ctx, rightX, PAD + 42, accent);
 
   ctx.fillStyle = "#ffffff";
   ctx.font = "600 38px 'Microsoft YaHei', system-ui, sans-serif";
@@ -232,7 +225,6 @@ export async function playCountImageOf(track, count, withWatermark, meta = "") {
   const [ar, ag, ab] = accent;
   backdrop(ctx, WIDTH, height, accent);
   contentCard(ctx, WIDTH, height);
-  brand(ctx, WIDTH - PAD - 32, PAD + 42, accent);
 
   ctx.textAlign = "center";
   ctx.fillStyle = "rgba(255,255,255,.55)";
@@ -280,7 +272,6 @@ export async function rankingImageOf(rows, periodLabel, withWatermark) {
 
   backdrop(ctx, WIDTH, height, accent);
   contentCard(ctx, WIDTH, height);
-  brand(ctx, rightX, PAD + 42, accent);
   ctx.fillStyle = "#ffffff";
   ctx.font = "600 46px 'Microsoft YaHei', system-ui, sans-serif";
   ctx.fillText("收听排行榜", PAD + 40, 150);
@@ -325,12 +316,15 @@ export async function rankingImageOf(rows, periodLabel, withWatermark) {
 
 /** 通用分享弹窗：统一预览、水印开关与导出动作。 */
 function openShareExport({ title, filename, image, text, primary = "导出图片" }) {
-  const watermark = el("input", { type: "checkbox", "aria-label": "分享图片带应用水印" });
+  const watermark = el("input", { type: "checkbox", id: "export-watermark", "aria-label": "分享图片带应用水印" });
   watermark.checked = true;
   const preview = el("img", { class: "export-preview", alt: "分享图预览" });
   const body = el("div", { class: "export-share" },
-    el("div", { class: "export-preview-wrap" }, preview, el("span", { class: "muted small" }, "分享图预览 · 仅内容区域")),
-    el("label", { class: "setting-row" }, el("span", {}, "分享图片带水印"), watermark),
+    el("div", { class: "export-preview-wrap" },
+      el("div", { class: "export-preview-frame" },
+        preview,
+        el("label", { class: "export-watermark-toggle", title: "关闭后导出的图片不带水印" }, watermark, "水印")),
+      el("span", { class: "muted small" }, "分享图预览 · 仅内容区域")),
     el("div", { class: "export-share-actions" },
       ...(text ? [el("button", { class: "btn", onclick: () => run("text") }, icon("file-text"), "导出文本")] : []),
       el("button", { class: "btn primary", onclick: () => run("image") }, icon("image"), primary)));

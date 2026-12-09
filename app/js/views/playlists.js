@@ -5,9 +5,10 @@ import { pickTracks } from "./track-picker.js";
 import { toggleFavorite } from "./library-browser.js";
 import { openRatingDialog } from "../song-actions.js";
 import { artistCreditNodes } from "../artist-credits.js";
+import { stageShared, takeShared, sharedElement, discardShared } from "../motion.js";
 // 歌单是独立详情页；所有歌单导航只在应用左侧出现一次。
 import { icon, setIcon } from "../icons.js";
-import { api, call, convertFileSrc } from "../api.js";
+import { api, call, coverSrc, bindCoverFallback } from "../api.js";
 import { $, $$, el, toast, fmtTime, showContextMenu, confirmDialog,
   promptDialog, openModal, closeModal, formDirtyCheck, bindSingleLineSubmit, bindListSearch, flashOnArrive } from "../ui.js";
 import { store, trackById, tracksByIds } from "../store.js";
@@ -22,7 +23,7 @@ import { openLosslessCheck } from "./spectrum-report.js";
 import { openPlaylistExport } from "../playlist-export.js";
 // 上次写进歌单行的播放标记（曲目 + 播放态），用于跳过无变化的刷新。
 let playlistPlayerMarks = "";
-import { openCoverEditor } from "../covers.js";
+import { openCoverEditor, openPlaylistCoverEditor } from "../covers.js";
 
 let search = "", sort = "order", selectionVersion = 0;
 const ROW_HEIGHT = 64;
@@ -55,10 +56,7 @@ export const playlistsView = {
       if (store.activePlaylistId) selectPlaylist(store.activePlaylistId);
     });
     document.addEventListener("favorite-changed", updateFavoriteButtons);
-    document.addEventListener("playlist-cover-changed", () => {
-      renderSidebar();
-      if (store.activePlaylistId) selectPlaylist(store.activePlaylistId);
-    });
+    document.addEventListener("playlist-cover-changed", () => playlistsView.refresh());
     renderSidebar();
   },
   async refresh() {
@@ -126,17 +124,28 @@ function createPlaylist() {
     store.playlists.push(pl); showPlaylist(pl.id);
   });
 }
+// 歌单独立封面优先；未设置时仍用第一首有封面的曲目，老歌单观感不变。
+function playlistCoverPath(pl) {
+  // 优先级：独立封面 > 指定的那首歌 > 第一首有封面的曲目。
+  const picked = pl.cover_track_id ? store.trackMap?.get(pl.cover_track_id)?.cover_path : "";
+  return pl.cover_path || picked || tracksByIds(pl.track_ids).find(t => t.cover_path)?.cover_path || "";
+}
 function artwork(pl, className) {
-  const track = tracksByIds(pl.track_ids).find(t => t.cover_path);
+  const coverPath = playlistCoverPath(pl);
   const node = el("div", {class:`playlist-art ${className}`, "aria-hidden":"true"}, icon(pl.is_smart ? "sparkles" : "list-music"));
-  if (track) node.append(el("img", {src:convertFileSrc(track.cover_path), alt:"", loading:"lazy", onerror:e=>{ e.currentTarget.hidden = true; }}));
+  if (coverPath) {
+    const img = el("img", { src: coverSrc(coverPath, 320), alt: "", loading: "lazy", decoding: "async" });
+    bindCoverFallback(img, coverPath, () => { img.hidden = true; });
+    node.append(img);
+  }
   return node;
 }
 function renderSidebar() {
   $("#sidebar-playlists").replaceChildren(...store.playlists.map(pl => {
     const active = pl.id === store.activePlaylistId && store.activeView === "playlist";
     return el("button", {class:`sidebar-playlist ${active ? "active" : ""}`, dataset:{id:pl.id},
-      "aria-current":active ? "page" : "false", title:pl.name, onclick:()=>showPlaylist(pl.id),
+      "aria-current":active ? "page" : "false", title:pl.name,
+      onclick:event => { stageShared(event.currentTarget.querySelector(".playlist-thumb"), { kind: "playlist" }); showPlaylist(pl.id); },
       oncontextmenu:e=>{ e.preventDefault(); playlistMenu(pl, e.clientX, e.clientY); }},
       artwork(pl, "playlist-thumb"), el("span", {class:"playlist-name"}, pl.name),
       el("span", {class:"muted small"}, String(pl.track_ids.length)));
@@ -145,6 +154,7 @@ function renderSidebar() {
 function playlistMenu(pl, x, y) {
   showContextMenu(x, y, [
     {label:"重命名歌单", action:()=>renamePlaylist(pl)},
+    {label:"更换歌单封面…", action:()=>openPlaylistCoverEditor(pl)},
     ...(pl.is_smart ? [{label:"刷新智能歌单", action:()=>refreshSmart(pl)}] : [{label:"清空歌单…", danger:true,
       action:()=>confirmDialog("清空歌单", `确定清空「${pl.name}」吗？音乐文件保留。`, async()=>{
         await call(api.clearPlaylist,[pl.id]); await playlistsView.refresh();
@@ -188,7 +198,12 @@ async function selectPlaylist(id, { initialScroll } = {}) {
   const rule = pl.rule ? await call(api.describeSmartRule,[pl.rule]) : "";
   if (version !== selectionVersion) return;
   const reorderable = !pl.is_smart && !search && sort === "order";
-  detail.append(el("header", {class:"playlist-hero"}, artwork(pl, "playlist-cover"),
+  const coverButton = el("button", {class:"playlist-cover-button", type:"button",
+    title:"更换歌单封面", "aria-label":`更换「${pl.name}」的封面`,
+    onclick:()=>openPlaylistCoverEditor(pl),
+    oncontextmenu:e=>{e.preventDefault();playlistMenu(pl,e.clientX,e.clientY);}},
+    artwork(pl, "playlist-cover"), el("span", {class:"playlist-cover-edit"}, icon("image")));
+  detail.append(el("header", {class:"playlist-hero"}, coverButton,
     el("div", {class:"playlist-summary"},
       el("span", {class:"playlist-kind"}, pl.is_smart ? "智能歌单" : "我的歌单"),
       el("h1", {title:pl.name}, pl.name),
@@ -201,7 +216,7 @@ async function selectPlaylist(id, { initialScroll } = {}) {
         el("button", {class:"btn", onclick:()=>pickTracks(`添加到「${pl.name}」`, async ids=>{
           await call(api.addToPlaylist,[pl.id,ids]); await playlistsView.refresh();
         }, pl.track_ids)}, icon("plus"), "添加歌曲"),
-        el("button", {class:"btn", title:"导出歌单（文本 / 图片）", "aria-label":"导出歌单", onclick:()=>openPlaylistExport(pl, allTracks, allTracks.find(t => t.cover_path)?.cover_path || "")}, icon("download"), "导出"),
+        el("button", {class:"btn", title:"导出歌单（文本 / 图片）", "aria-label":"导出歌单", onclick:()=>openPlaylistExport(pl, allTracks, playlistCoverPath(pl))}, icon("download"), "导出"),
         el("button", {class:"btn playlist-edit-square", "aria-label":"编辑歌单", title:"编辑歌单", onclick:()=>editPlaylist(pl)}, icon("square-pen"))))));
   const list = el("div", {class:"playlist-tracks", role:"list", tabindex: -1, "aria-label":"歌单歌曲"});
   const locateButton = el("button",{class:"icon-btn","aria-label":"定位当前歌曲",title:"定位当前歌曲"},icon("locate-fixed"));
@@ -254,7 +269,11 @@ async function selectPlaylist(id, { initialScroll } = {}) {
           playlistSubmenu([t.id]),
           {label: store.stats.get(t.id)?.favorite ? "取消收藏" : "收藏", action: () => toggleFavorite(t.id)},
           {label:"评分…",action:()=>openRatingDialog(t)},
-          {label:"更换封面…",action:()=>openCoverEditor(t, {playlistId: pl.id})}, "-",
+          {label:"更换歌曲封面…",action:()=>openCoverEditor(t, {playlistId: pl.id})},
+          {label:"用作歌单封面",action:async()=>{
+            try { await call(api.setPlaylistCoverFromTrack,[pl.id,t.id]); await playlistsView.refresh(); toast(`歌单封面已改为《${t.title}》`); }
+            catch (error) { if (!error.reported) toast(String(error?.message || error), "error"); }
+          }}, "-",
           ...fileActions(t),
           {label:"导出音频诊断…",action:async()=>{const directory=await call(api.exportAudioDiagnostics,[t.id]);if(directory)toast(`诊断已导出到 ${directory}`,"info",6000);}},
           {label:"频谱 / 假无损检测…",action:()=>openLosslessCheck(t)},
@@ -320,6 +339,15 @@ async function selectPlaylist(id, { initialScroll } = {}) {
   let frame=0;
   detail.onscroll=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;if(list.isConnected)renderTracks();});};
   detail.scrollTop = previousScroll;
+  // 共享元素：侧栏歌单缩略图长成详情页封面（侧栏本身不动，只飞幽灵层）。
+  // 必须放在滚动落位之后量：头图矩形要反映最终滚动位置，否则"上一个歌单滚到中段"
+  // 的位置会被当成目标。歌单会记住上次的滚动位置，滑到中段再切回来时头图已经滚出
+  // 视口——这时再飞就是朝屏幕外的右上角飞，直接放弃并把快照丢掉，免得留给下一次。
+  if (previousScroll > 44) discardShared();
+  else {
+    const stagedCover = takeShared({ kind: "playlist" });
+    if (stagedCover) sharedElement(stagedCover, coverButton.querySelector(".playlist-cover"), { duration: 260 });
+  }
   restoreListFocus(list, previousFocus);
   if (toolbarKey) {
     const again = detail.querySelector(`[aria-label="${CSS.escape(toolbarKey)}"], #${CSS.escape(toolbarKey)}`);

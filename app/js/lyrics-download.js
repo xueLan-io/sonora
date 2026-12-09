@@ -41,13 +41,37 @@ export async function openLyricsDownload(track) {
         await refreshCurrent();
       } catch (err) { toast(String(err?.message || err), "error"); e.currentTarget.disabled = false; }
     };
+    // 版本删除走行内二次确认（再点一次才算确认）：这里已经在一个模态框里，
+    // 再套 confirmDialog 会把整个歌词工作台顶掉。
+    const removeVersion = (v, wasActive) => {
+      let armed = false;
+      const button = el("button", { class: "btn danger", title: "删除这个歌词版本", onclick: async e => {
+        if (!armed) {
+          armed = true;
+          button.textContent = "确认删除";
+          button.classList.add("is-armed");
+          return;
+        }
+        button.disabled = true;
+        try {
+          const next = await api.deleteLyricsVersion(track.id, v.key);
+          document.dispatchEvent(new CustomEvent("lyrics-changed", { detail: track.id }));
+          await refreshCurrent();
+          toast(next
+            ? "已删除该版本，已切换到剩余的最新版本"
+            : (wasActive ? "已删除最后一个版本；当前显示的歌词仍保留在本机缓存里" : "已删除该歌词版本"), "info", 5000);
+        } catch (err) { toast(String(err?.message || err), "error"); button.disabled = false; }
+      } }, "删除");
+      return button;
+    };
     for (const v of info.versions) {
       const active = info.active_key === v.key;
       rows.push(el("div", { class:"lyrics-version-row" },
         el("span", { class:"lyrics-version-label" }, v.label),
         el("small", { class:"muted" }, v.saved_at_ms ? new Date(v.saved_at_ms).toLocaleString() : ""),
         active ? el("span", { class:"badge" }, "使用中")
-          : el("button", { class:"btn", onclick: switchTo(`version:${v.key}`) }, "使用")));
+          : el("button", { class:"btn", onclick: switchTo(`version:${v.key}`) }, "使用"),
+        removeVersion(v, active)));
     }
     if (info.local_sources.length) {
       const active = info.active_key === "local";

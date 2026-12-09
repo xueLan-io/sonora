@@ -18,8 +18,8 @@ Sonora 原创代码与界面采用 MIT 许可（Copyright © 2026 雪岚 / xueLa
 * rusqlite / SQLite：MIT / 公有领域，播放统计。
 * Lucide 图标：ISC，部分图标继承原 Feather MIT 许可。
 * 音质标识图标（`app/icons/quality/`）：Sonora 原创绘制，MIT 许可，见该目录 `LICENSE.txt`；24×24 网格与圆角徽章规范参考 MIT 许可的 Tabler Icons，未复制其图形。
-* FFmpeg 8.1.3（独立可执行程序）：Sonora 受控构建，组合二进制按 GPL-3.0-or-later 分发；外部媒体库为 x264（GPL-2.0-or-later）和 dav1d 1.5.4（BSD-2-Clause）。完整对应源码原包、固定版本、无补丁声明、重建脚本、工具链及构建记录随 media/FFmpeg-corresponding-source.zip 提供，许可文本和二进制哈希也在 media 目录。当前运行组件不再来自 imageio/Gyan 预编译包。
-* libmpv 视频内核（独立、可替换 DLL）：Sonora 受控 LGPL-2.1-or-later 构建，关闭 mpv GPL 代码以及 FFmpeg GPL、nonfree、version3 代码。静态依赖为 FFmpeg 8.1.3、dav1d 1.5.4、libplacebo 7.360.1（LGPL-2.1-or-later）、libass 0.17.4（ISC）、FreeType 2.14.1（FreeType License）、HarfBuzz 12.0.0（MIT 类许可）、FriBidi 1.0.16（LGPL-2.1-or-later）和 libiconv 1.18（库部分 LGPL-2.1-or-later）；GCC 运行时适用运行时例外。完整源码原包、原许可、固定哈希、构建脚本与实际配置随 media/Video-corresponding-source.zip 提供。可更换 ABI 兼容的 media/libmpv-2.dll，允许为调试该库修改而进行必要的逆向工程；详见 media/VIDEO-SOURCE-AVAILABILITY.md。
+* FFmpeg 8.1.3（独立可执行程序）：Sonora 受控构建，组合二进制按 GPL-3.0-or-later 分发；外部媒体库为 x264（GPL-2.0-or-later）和 dav1d 1.5.4（BSD-2-Clause）。完整对应源码原包、固定版本、无补丁声明、重建脚本、工具链及构建记录随同版本发行附件 `Sonora-<版本>-ffmpeg-source.zip` 提供（校验值同目录 `.sha256`），许可文本和二进制哈希在 media 目录，获取方式见 media/SOURCE-AVAILABILITY.md 与 media/SOURCES-EXTERNAL.md。当前运行组件不再来自 imageio/Gyan 预编译包。
+* libmpv 视频内核（独立、可替换 DLL）：Sonora 受控 LGPL-2.1-or-later 构建，关闭 mpv GPL 代码以及 FFmpeg GPL、nonfree、version3 代码。静态依赖为 FFmpeg 8.1.3、dav1d 1.5.4、libplacebo 7.360.1（LGPL-2.1-or-later）、libass 0.17.4（ISC）、FreeType 2.14.1（FreeType License）、HarfBuzz 12.0.0（MIT 类许可）、FriBidi 1.0.16（LGPL-2.1-or-later）和 libiconv 1.18（库部分 LGPL-2.1-or-later）；GCC 运行时适用运行时例外。完整源码原包、原许可、固定哈希、构建脚本与实际配置随同版本发行附件 `Sonora-<版本>-libmpv-source.zip` 提供（校验值同目录 `.sha256`）。可更换 ABI 兼容的 media/libmpv-2.dll，允许为调试该库修改而进行必要的逆向工程；详见 media/VIDEO-SOURCE-AVAILABILITY.md。
 * QQKWK 本地解密后台（可选外置组件）：GPLv3，及其 Python/第三方依赖各自许可证。该组件不在核心仓库内，仅随含解密功能的发行版提供；代码和构建脚本随 qkkdecrypt-source.zip 提供，许可证见 qkkdecrypt/LICENSE-GPLv3.txt、qkkdecrypt/licenses 和 NOTICE.md。发行版未包含 qkkdecrypt 目录时，上述文件不存在，解密入口会自动降级提示。
 
 Wallpaper Engine 壁纸导入功能只读取用户本地壁纸目录中的 `project.json` 与入口文件，未复制或链接任何第三方项目源码。设计边界参考了 MIT 许可的 WallForge、paperforge、rpaper 与 MIT/Apache-2.0 双许可的 Diorama；GPL-3.0 的 linux-wallpaperengine、open-wallpaper-engine、pkg_parser 等实现被主动规避，未引入分发。详见 `docs/硬件加速与动态壁纸决策记录.md`。
@@ -28,7 +28,7 @@ Wallpaper Engine 壁纸导入功能只读取用户本地壁纸目录中的 `proj
 
 ## 许可文本与源码来源
 
-第三方许可证中的版权、授权、免责声明和源代码义务继续有效。完整文本优先于这里的中文说明。FFmpeg 对应源代码和构建材料随包提供，读取及重建方式见 media/SOURCE-AVAILABILITY.md；完整便携包和本地更新包都保留它。此供源材料只覆盖该 FFmpeg 组合构建，不代表整个 Sonora 或其他组件的许可审计已完成。再次分发或修改第三方组件时应继续遵守其适用条款。
+第三方许可证中的版权、授权、免责声明和源代码义务继续有效。完整文本优先于这里的中文说明。FFmpeg 与 libmpv 的对应源代码和构建材料随同版本发行附件（`Sonora-<版本>-ffmpeg-source.zip` / `Sonora-<版本>-libmpv-source.zip`）提供，读取及重建方式见 media/SOURCE-AVAILABILITY.md、media/VIDEO-SOURCE-AVAILABILITY.md 和 media/SOURCES-EXTERNAL.md；完整便携包与本地更新包都保留这些说明文件。此供源材料只覆盖该 FFmpeg 组合构建与 libmpv 构建，不代表整个 Sonora 或其他组件的许可审计已完成。再次分发或修改第三方组件时应继续遵守其适用条款。
 
 视频 DLL 的供源材料与独立 FFmpeg 程序分别对应；上游原型 SDK 不进入正式便携包。FreeType 版权：Copyright © 1996–2025 The FreeType Project (www.freetype.org)，保留完整 FreeType License。其余组件版权和完整条款保留于对应源码原包。构建期 Python/Jinja 和 Vulkan 头文件仅用于生成代码或接口声明，构建工具版本见视频源码包中的 toolchain.txt。
 

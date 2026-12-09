@@ -12,7 +12,8 @@ export async function restoreAppearance() {
   const version = ++imageVersion;
   document.documentElement.style.removeProperty("--custom-background");
   document.documentElement.classList.remove("has-custom-background");
-  if (settings.theme === "custom" && settings.background_image) {
+  const pictureWallpaperPaused = settings.wallpaper?.kind === "picture" && settings.wallpaper_enabled === false;
+  if (settings.theme === "custom" && settings.background_image && !pictureWallpaperPaused) {
     const image = new Image();
     const src = convertFileSrc(settings.background_image);
     try {

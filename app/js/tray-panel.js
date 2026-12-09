@@ -6,12 +6,15 @@ const hide = () => invoke("hide_tray_panel").catch(() => {});
 initIcons();
 
 const paint = (state = {}) => {
-  const title = state.track
-    ? `${state.track.title} · ${state.track.artist}`
-    : "暂无播放";
-  const label = $(`tp-title`);
+  const track = state.track;
+  const title = track?.title || "暂无播放";
+  const artist = track ? track.artist || "未知歌手" : "右键托盘图标打开";
+  const label = $("tp-title");
   label.textContent = title;
-  label.title = title;
+  label.title = track ? `${title} · ${artist}` : title;
+  const credit = $("tp-artist");
+  credit.textContent = artist;
+  credit.title = artist;
   const enabled = !state.control_owner && (!!state.track || !!state.queue?.length);
   for (const id of ["tp-prev", "tp-toggle", "tp-next"]) $(id).disabled = !enabled;
   setIcon($("tp-toggle"), state.playing ? "pause" : "play", { silent: true });

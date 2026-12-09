@@ -4,7 +4,7 @@ import { icon, setIcon } from "../icons.js";
 import { eqBadge, syncEqBadges } from "../eq-badge.js";
 import { qualityBadge } from "../quality-badge.js";
 import { pickTracks } from "./track-picker.js";
-import { api, call, convertFileSrc } from "../api.js";
+import { api, call, coverSrc, bindCoverFallback, fadeInCover } from "../api.js";
 import {
   $,
   $$,
@@ -36,7 +36,7 @@ import { captureListFocus, restoreListFocus } from "../list-state.js";
 import { createSelection } from "../list-selection.js";
 import { openDecrypt, isEncryptedPath } from "../decrypt.js";
 import { renderRecentVideos } from "../video-history-ui.js";
-import { arrive, stagger } from "../motion.js";
+import { stageShared, markAdded, contentEntrance, EASE_SPRING } from "../motion.js";
 
 let shownLibraryTab = "";
 // 上次写进列表行的播放标记（曲目 + 播放态），用于跳过无变化的刷新。
@@ -113,6 +113,8 @@ export const browsing = {
     });
     $("#library-search").addEventListener("keydown", event => { if (event.key === "Escape") { searchControl.classList.remove("search-open"); searchToggle.setAttribute("aria-expanded", "false"); searchToggle.focus(); } });
     new ResizeObserver(() => { if ($("#view-library").classList.contains("active") && !$("#track-table").hidden) renderRows(true); }).observe($("#library-body"));
+    initSelectionDrag();
+    window.addEventListener("resize", syncTabUnderline, { passive: true });
     $("#library-sort").addEventListener("change", (e) => {
       sort = e.target.value;
       collectionSorts[store.libraryFilter] = sort;
@@ -298,11 +300,31 @@ function updateSortLabel() {
   select.title = text;
   select.setAttribute("aria-label", `歌曲${text}`);
   select.closest("label").title = text;
+  // 排序方向箭头：从「默认/升序」切到「从多到少 / 从高到低」时转 180°，只动 transform。
+  const arrow = select.closest("label").querySelector(".icon-btn");
+  if (arrow) {
+    arrow.classList.add("sort-arrow");
+    // duration_ms/title/album/default 是升序，play_count/rating/quality 是降序。
+    arrow.classList.toggle("desc", ["play_count", "rating", "quality"].includes(sort));
+  }
 }
 // F06 定位当前歌曲：歌曲库滚动到播放中的行；被过滤或不在分类时说明原因。
 function locateCurrentSong() {
   const track = store.player?.track;
   if (!track) { toast("当前没有播放中的歌曲"); return; }
+  // 在专辑/歌手分页定位：先进入当前歌曲所属的那张专辑或那位歌手，再定位到歌曲行。
+  if (store.libraryTab === "albums") {
+    const album = store.albums.find(a => a.track_ids.includes(track.id));
+    if (!album) { toast("当前歌曲不在音乐库的专辑列表中"); return; }
+    openAlbum(album.album, album.artist);
+    return;
+  }
+  if (store.libraryTab === "artists") {
+    const artist = store.artists.find(a => a.track_ids.includes(track.id));
+    if (!artist) { toast("当前歌曲不在音乐库的歌手列表中"); return; }
+    openArtist(artist.artist);
+    return;
+  }
   if (store.libraryTab !== "songs") { store.libraryTab = "songs"; render(); }
   const index = listed.findIndex((t) => t.id === track.id);
   if (index < 0) {
@@ -333,6 +355,25 @@ function empty(title, hint) {
   $("#library-empty-hint").textContent = hint;
   $("#library-empty").classList.add("show");
 }
+/** 标签页下划线：只在容器上写两个 CSS 变量，位置与宽度全走 transform。
+ *  首帧不做过渡（否则下划线从最左侧滑过来）。 */
+function syncTabUnderline() {
+  const tabs = $("#library-tabs"), line = tabs?.querySelector(".tab-underline");
+  if (!tabs || !line) return;
+  const active = tabs.querySelector(".tab.active:not([hidden])");
+  if (!active || !active.getClientRects().length) { line.classList.remove("on"); return; }
+  const box = active.getBoundingClientRect(), base = tabs.getBoundingClientRect();
+  const x = box.left - base.left, scale = box.width / 100;
+  if (!Number.isFinite(x) || !(scale > 0)) { line.classList.remove("on"); return; }
+  tabs.classList.add("has-underline");
+  const first = !line.classList.contains("on");
+  if (first) line.classList.add("no-transition");
+  tabs.style.setProperty("--tab-x", `${Math.round(x)}px`);
+  tabs.style.setProperty("--tab-scale", String(scale));
+  line.classList.add("on");
+  if (first) requestAnimationFrame(() => line.classList.remove("no-transition"));
+}
+
 function render() {
   if ($("#library-body").scrollTop < 8) $("#view-library").classList.remove("header-collapsed");
   $("#library-tabs").hidden = false;
@@ -358,6 +399,7 @@ function render() {
     t.classList.toggle("active", t.dataset.tab === store.libraryTab);
     t.setAttribute("aria-selected", String(t.dataset.tab === store.libraryTab));
   });
+  syncTabUnderline();
   $("#library-body").hidden = false;
   $(".library-toolbar").hidden = false;
   $("#library-empty").classList.remove("show");
@@ -369,7 +411,8 @@ function render() {
     const shown = videos ? $("#recent-videos")
       : store.libraryTab === "songs" ? $("#track-table")
         : store.libraryTab === "albums" ? $("#album-grid") : $("#artist-list");
-    arrive(shown, { duration: 240, dy: 8 });
+    // 标签页切换属于数据变化：只淡入新出现的容器，不重跑整屏编排。
+    markAdded([shown]);
   }
   if (videos) {
     $("#track-table").hidden = true;
@@ -385,6 +428,7 @@ function render() {
   $("#album-grid").hidden = table || store.libraryTab !== "albums";
   $("#artist-list").hidden = table || store.libraryTab !== "artists";
   if (table) {
+    paintArtistRail(null);
     listed = visibleTracks(store.tracks,store.stats,store.libraryFilter,query,sort);
     // 锚点与勾选都以曲目 ID 表达：异步重绘（切歌 / 扫描完成 / 收藏变化）不掉选，
     // 只有已从音乐库消失的 ID 会被清理；仅离开可见窗口的勾选保留。
@@ -423,6 +467,11 @@ function render() {
         );
       }),
     );
+    if (!album) groups.sort((a, b) => {
+      const ia = ALPHA_LETTERS.indexOf(artistInitial(a.artist)), ib = ALPHA_LETTERS.indexOf(artistInitial(b.artist));
+      return (ia < 0 ? ALPHA_LETTERS.length : ia) - (ib < 0 ? ALPHA_LETTERS.length : ib)
+        || nameCollator.compare(a.artist || "", b.artist || "");
+    });
     const wrap = $(album ? "#album-grid" : "#artist-list");
     const groupTracks = (g) =>
       visibleTracks(
@@ -436,8 +485,14 @@ function render() {
       ...new Map(groups.flatMap(groupTracks).map((t) => [t.id, t])).values(),
     ];
     selected.bind(listed, store.tracks.map((t) => t.id));
-    wrap.replaceChildren(
-      ...groups.map((g) => {
+    paintArtistRail(album ? null : groups);
+    const children = [];
+    let lastLetter = null;
+    children.push(...groups.flatMap((g) => {
+        const letter = album ? null : artistInitial(g.artist);
+        const head = !album && letter !== lastLetter
+          ? (lastLetter = letter, el("div", { class: "artist-letter-head", id: `artist-letter-${letter}` }, letter))
+          : null;
         const members = groupTracks(g),
           n = members.filter((t) => selected.has(t.id)).length;
         const checkbox = el("input", {
@@ -460,39 +515,65 @@ function render() {
             )
             ?.focus({ preventScroll: true });
         });
-        return el(
+        if (!album) {
+          return [head, el(
+            "div",
+            { class: `group-card artist-group ${n ? "selected" : ""}` },
+            checkbox,
+            el(
+              "button",
+              {
+                class: "artist-row",
+                title: g.artist,
+                onclick: (event) => openGroup(g, false, event.currentTarget),
+              },
+              artwork(members[0], "artist-avatar", 320),
+              el(
+                "div",
+                {},
+                el("div", { class: "artist-name" }, g.artist),
+                el("div", { class: "artist-meta" }, `${members.length} 首`),
+              ),
+            ),
+          )];
+        }
+        // 卡片样式只由内容决定：有封面走「封面内嵌文字」，无封面走「字形封面」。
+        // 不再把第一张放大成横幅卡：形状跟着排序位置走，筛选或换排序后就会落到别的专辑上。
+        const name = g.album || "未命名专辑";
+        const meta = `${g.artist ? `${g.artist} · ` : ""}${members.length} 首`;
+        const hasCover = !!members[0]?.cover_path;
+        const style = hasCover ? "cover" : "initial";
+        const art = style === "initial"
+          ? el("span", { class: "tile-art tile-monogram", "aria-hidden": "true" }, albumInitials(name))
+          : artwork(members[0], "album-art", 320);
+        const caption = el(
+          "span",
+          { class: "tile-embed" },
+          el("strong", { class: "tile-name" }, name),
+          el("span", { class: "tile-meta" }, meta),
+        );
+        return [el(
           "div",
-          {
-            class: `group-card ${album ? "" : "artist-group"} ${n ? "selected" : ""}`,
-          },
+          { class: `group-card album-tile tile-${style} ${n ? "selected" : ""}` },
           checkbox,
           el(
             "button",
             {
-              class: album ? "album-card" : "artist-row",
-              title: g.album || g.artist,
-              onclick: () => openGroup(g, album),
+              class: "album-card",
+              title: name,
+              "aria-label": `${name}，${meta}`,
+              onclick: (event) => openGroup(g, true, event.currentTarget),
             },
-            artwork(members[0], album ? "album-art" : "artist-avatar"),
-            el(
-              "div",
-              {},
-              el(
-                "div",
-                { class: album ? "album-name" : "artist-name" },
-                g.album || g.artist,
-              ),
-              el(
-                "div",
-                { class: album ? "album-artist" : "artist-meta" },
-                `${album ? `${g.artist} · ` : ""}${members.length} 首`,
-              ),
-            ),
+            art,
+            caption,
           ),
-        );
-      }),
-    );
-    stagger(wrap.children, { duration: 260, dy: 9, step: 18, cap: 12 });
+        )];
+      }));
+    // replaceChildren 与 el() 不同：它不会跳过 null，会把 null 变成 "null" 文本节点。
+    wrap.replaceChildren(...children.filter(Boolean));
+    syncArtistRail();
+    // 网格首屏由视图激活时的 CSS 编排接管；筛选 / 排序 / 搜索只淡入新增项。
+    contentEntrance(wrap.children, wrap);
     $("#track-count").textContent =
       `${groups.length} ${album ? "张专辑" : "位歌手"}`;
     updateSelection();
@@ -503,7 +584,99 @@ function render() {
   $("#library-select-all").closest("label").hidden = !bulk;
   $("#library-play-all").disabled = !listed.some((t) => t.supported);
 }
-function artwork(t, className = "track-art") {
+// 歌手页默认按拼音排序：用中文排序器定序，再按首字母分段，不另设排序按钮。
+const nameCollator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
+const ALPHA_LETTERS = "ABCDEFGHJKLMNOPQRSTWXYZ".split("");
+// 每个首字母取一个拼音打头的参照字，中文排序器可直接比较出归属。
+const ALPHA_SAMPLES = ["阿", "八", "擦", "大", "饿", "发", "嘎", "哈", "击", "喀", "垃", "妈", "拿", "哦", "啪", "期", "然", "撒", "塌", "挖", "昔", "压", "匝"];
+function artistInitial(name) {
+  const text = String(name || "").trim();
+  if (!text) return "#";
+  const first = text[0];
+  if (/[a-z]/i.test(first)) return first.toUpperCase();
+  if (!/[\u4e00-\u9fff]/.test(first)) return "#";
+  let index = -1;
+  for (let i = 0; i < ALPHA_SAMPLES.length; i++) {
+    if (nameCollator.compare(first, ALPHA_SAMPLES[i]) >= 0) index = i;
+  }
+  return index < 0 ? "#" : ALPHA_LETTERS[index];
+}
+// 字母索引贴在曲目列表右侧竖排：点字母直达分段，滚动时高亮当前所在分段。
+// 索引挂在 #view-library 上（不是滚动容器内），否则会跟着列表一起滚走。
+let alphaRail = null;
+let alphaScrollBound = false;
+let alphaFrame = 0;
+
+function paintArtistRail(groups) {
+  if (!groups?.length) {
+    if (alphaRail) alphaRail.hidden = true;
+    return;
+  }
+  const view = $("#view-library");
+  const body = $("#library-body");
+  if (!view || !body) return;
+  if (!alphaRail) {
+    alphaRail = el("div", { id: "artist-alpha-rail", class: "artist-alpha", role: "navigation", "aria-label": "歌手字母索引" });
+    view.append(alphaRail);
+  }
+  const available = new Set(groups.map(g => artistInitial(g.artist)));
+  alphaRail.replaceChildren(...[...ALPHA_LETTERS, "#"].map(letter => el("button", {
+    type: "button", class: "artist-alpha-btn", "aria-label": `跳到 ${letter} 开头的歌手`,
+    disabled: !available.has(letter), title: available.has(letter) ? `跳到 ${letter}` : `没有 ${letter} 开头的歌手`,
+    onclick: () => {
+      const head = document.getElementById(`artist-letter-${letter}`);
+      if (!head) return;
+      body.scrollTop += head.getBoundingClientRect().top - body.getBoundingClientRect().top - 8;
+      syncArtistRail();
+    },
+  }, letter)));
+  alphaRail.hidden = false;
+  // 竖直居中在曲目列表区域里，而不是连页头一起算。
+  const band = body.getBoundingClientRect();
+  alphaRail.style.top = `${Math.round(band.top - view.getBoundingClientRect().top + band.height / 2)}px`;
+  if (!alphaScrollBound) {
+    alphaScrollBound = true;
+    body.addEventListener("scroll", () => {
+      if (alphaFrame) return;
+      alphaFrame = requestAnimationFrame(() => { alphaFrame = 0; syncArtistRail(); });
+    }, { passive: true });
+  }
+}
+
+function syncArtistRail() {
+  if (!alphaRail || alphaRail.hidden) return;
+  const body = $("#library-body"), list = $("#artist-list");
+  if (!body || !list) return;
+  const heads = list.querySelectorAll(".artist-letter-head");
+  if (!heads.length) return;
+  const edge = body.getBoundingClientRect().top + 8;
+  let current = heads[0].id;
+  for (const head of heads) {
+    if (head.getBoundingClientRect().top <= edge) current = head.id;
+    else break;
+  }
+  for (const button of alphaRail.children) {
+    if (`artist-letter-${button.textContent}` === current) button.setAttribute("aria-current", "true");
+    else button.removeAttribute("aria-current");
+  }
+}
+// 无封面专辑用名字本身做图形，避免一排相同的占位图标让人反复确认。
+function albumInitials(name) {
+  const text = String(name || "").trim();
+  if (!text) return "♪";
+  const cjk = text.match(/[\u4e00-\u9fff]/gu);
+  if (cjk) return cjk.slice(0, 2).join("");
+  const words = text.split(/[\s/_-]+/u).filter(Boolean);
+  return words.length > 1
+    ? words.slice(0, 2).map(word => word[0]).join("").toUpperCase()
+    : text.slice(0, 2).toUpperCase();
+}
+
+// size 与展示尺寸匹配即可：列表行 96、专辑/歌手卡片 320。
+// 用原图会让 Chromium 解码出 4–36 MB 的位图，几百张就把解码缓存撑满。
+// eager 只给虚拟列表的行用：行数已经被窗口限制在 30 行内，懒加载反而是拖滚动条时
+// "先空一拍再出图"的来源；专辑网格是整表铺开，必须继续 lazy。
+function artwork(t, className = "track-art", size = 96, eager = false) {
   const box = el(
     "span",
     { class: className },
@@ -511,16 +684,21 @@ function artwork(t, className = "track-art") {
   );
   if (t?.cover_path) {
     const img = el("img", {
-      src: convertFileSrc(t.cover_path),
+      src: coverSrc(t.cover_path, size),
       alt: "",
-      loading: "lazy",
+      loading: eager ? "eager" : "lazy",
+      decoding: "async",
     });
-    img.addEventListener("error", () => img.remove(), { once: true });
+    fadeInCover(img);
+    bindCoverFallback(img, t.cover_path);
     box.append(img);
   }
   return box;
 }
-function openGroup(g, album) {
+/** 打开分组详情：先在点击瞬间量下卡片封面，详情页头图接同一张图飞过去
+ *  （视图一隐藏就量不出矩形，所以快照必须在 navigate 之前取）。 */
+function openGroup(g, album, source) {
+  stageShared(source?.querySelector(".album-art, .artist-avatar") || source, { kind: "group" });
   if (album) openAlbum(g.album, g.artist); else openArtist(g.artist);
 }
 function updateSelection() {
@@ -570,6 +748,114 @@ function syncSelectionRows() {
     row.querySelector("input").checked = active;
   });
 }
+
+// ---------- 批量刷选：按住行首复选框上下拖动，指针经过的行连续勾选 ----------
+// 起点决定「刷」的方向：起点未选就一路选中，起点已选就一路取消。拖动超过 4px
+// 才进入刷选，单纯点一下仍然走原生 click（否则松手会被自己的 click 翻回去）。
+let dragState = null;
+let suppressSelectClick = false;
+let selectionFrame = 0;
+
+function scheduleSelectionPaint() {
+  if (selectionFrame) return;
+  selectionFrame = requestAnimationFrame(() => {
+    selectionFrame = 0;
+    syncSelectionRows();
+    updateSelection();
+  });
+}
+
+function paintRow(id) {
+  if (!dragState || !id || id === dragState.last) return;
+  dragState.last = id;
+  if (dragState.want) selected.add(id); else selected.delete(id);
+  scheduleSelectionPaint();
+}
+
+function selectionHit(x, y) {
+  return document.elementFromPoint(x, y)?.closest?.("tr[data-id]")?.dataset.id || "";
+}
+
+function initSelectionDrag() {
+  const tbody = $("#track-tbody"), body = $("#library-body");
+  if (!tbody || !body) return;
+  let scrollFrame = 0, hitFrame = 0;
+
+  // 拖到列表上下边缘时持续滚动；滚动一帧后再命中，避免用旧行的位置算新行。
+  const edgeScroll = () => {
+    scrollFrame = 0;
+    if (!dragState) return;
+    const rect = body.getBoundingClientRect();
+    const edge = 40;
+    const dir = dragState.y < rect.top + edge ? -1 : dragState.y > rect.bottom - edge ? 1 : 0;
+    if (!dir) return;
+    const before = body.scrollTop;
+    body.scrollTop += dir * 18;
+    if (body.scrollTop !== before && !hitFrame) {
+      hitFrame = requestAnimationFrame(() => {
+        hitFrame = 0;
+        paintRow(selectionHit(dragState?.x ?? 0, dragState?.y ?? 0));
+      });
+    }
+    scrollFrame = requestAnimationFrame(edgeScroll);
+  };
+
+  tbody.addEventListener("pointerdown", (event) => {
+    if (!bulk || event.button !== 0) return;
+    const box = event.target.closest?.('input[data-focus="select"]');
+    const row = box?.closest("tr[data-id]");
+    if (!row) return;
+    dragState = {
+      pointer: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: event.clientX,
+      y: event.clientY,
+      startId: row.dataset.id,
+      last: "",
+      started: false,
+      want: !selected.has(row.dataset.id),
+    };
+  });
+
+  window.addEventListener("pointermove", (event) => {
+    if (!dragState || event.pointerId !== dragState.pointer) return;
+    dragState.x = event.clientX;
+    dragState.y = event.clientY;
+    if (!dragState.started) {
+      if (Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY) < 4) return;
+      dragState.started = true;
+      document.body.classList.add("selection-dragging");
+      paintRow(dragState.startId);
+      if (!scrollFrame) scrollFrame = requestAnimationFrame(edgeScroll);
+    }
+    paintRow(selectionHit(event.clientX, event.clientY));
+  }, { passive: true });
+
+  const finish = (event) => {
+    if (!dragState || event.pointerId !== dragState.pointer) return;
+    const dragged = dragState.started;
+    dragState = null;
+    document.body.classList.remove("selection-dragging");
+    if (scrollFrame) { cancelAnimationFrame(scrollFrame); scrollFrame = 0; }
+    if (hitFrame) { cancelAnimationFrame(hitFrame); hitFrame = 0; }
+    if (!dragged) return;
+    // 松手那一下的 click 会把起点/落点翻回去：吞掉这一次 click。
+    // click 有时会晚于 pointerup 一个任务派发，用 120ms 窗口兜住，而不是 0。
+    suppressSelectClick = true;
+    setTimeout(() => { suppressSelectClick = false; }, 120);
+  };
+  window.addEventListener("pointerup", finish);
+  window.addEventListener("pointercancel", finish);
+
+  tbody.addEventListener("click", (event) => {
+    if (!suppressSelectClick) return;
+    suppressSelectClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+}
+
 const rowCache = new Map();
 function renderRows(preserve = false) {
   if (!preserve) rowCache.clear();
@@ -738,7 +1024,7 @@ function trackRow(t, i) {
       el(
         "div",
         { class: "song-cell" },
-        artwork(t),
+        artwork(t, "track-art", 96, true),
         el(
           "div",
           { class: "song-text" },
@@ -789,7 +1075,11 @@ export async function toggleFavorite(id, source = null) {
   document.dispatchEvent(new CustomEvent("favorite-changed", { detail: id }));
   const target = source?.isConnected ? source : sourceSelector
     ? (sourceList?.isConnected ? sourceList.querySelector(sourceSelector) : [...document.querySelectorAll(sourceSelector)].find(node => node.getClientRects().length)) : null;
-  if (target && !store.settings.reduce_motion && !matchMedia("(prefers-reduced-motion: reduce)").matches) target.animate([{ transform: "scale(1)" }, { transform: "scale(1.22)" }, { transform: "scale(1)" }], { duration: 180 });
+  // 心形弹性：只在本次点击的目标上播，避免列表重绘时所有已收藏行一起跳。
+  if (target && !store.settings.reduce_motion && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    target.animate([{ transform: "scale(1)" }, { transform: "scale(1.3)" }, { transform: "scale(1)" }],
+      { duration: 220, easing: EASE_SPRING });
+  }
   } finally { pendingFavorites.delete(id); source?.removeAttribute("aria-disabled"); }
 }
 async function setFavorites(ids, favorite) {

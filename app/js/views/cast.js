@@ -2,6 +2,7 @@
 
 import { api, call } from "../api.js";
 import { $, el, toast } from "../ui.js";
+import { icon } from "../icons.js";
 import { store } from "../store.js";
 import { refreshLibrary } from "../main.js";
 import { updateFolders } from "../settings-state.js";
@@ -38,14 +39,14 @@ function renderRenderers() {
   const wrap = $("#renderer-list");
   wrap.innerHTML = "";
   if (!store.renderers.length) {
-    wrap.append(el("p", { class: "muted small" }, "点击「发现设备」搜索同一局域网内的 DLNA 渲染器（电视、音箱等）"));
+    wrap.append(el("p", { class: "cast-empty" }, "点击右上角「发现设备」搜索同一局域网的电视或音箱；列表出现后点卡片即可投送。"));
     return;
   }
   const currentId = store.player?.track?.id;
   store.renderers.forEach((r) => {
     const item = el("button", {
       type: "button",
-      class: "renderer-item",
+      class: `renderer-item${store.activeRenderer?.id === r.id ? " active" : ""}`,
       onclick: async () => {
         if (!currentId) {
           toast("请先在资料库中播放一首歌曲", "error");
@@ -55,12 +56,16 @@ function renderRenderers() {
         if (title) {
           store.activeRenderer = r;
           $("#renderer-actions").hidden = false;
+          renderRenderers();
           toast(`正在投送「${title}」到 ${r.name}`);
         }
       },
     },
-      el("span", { class: "r-name" }, r.name),
-      el("span", { class: "r-loc" }, r.location),
+      el("span", { class: "cast-device-icon" }, icon("monitor")),
+      el("span", { class: "cast-device-id" },
+        el("span", {}, r.name),
+        el("small", {}, r.location)),
+      el("span", { class: "cast-hint" }, "投送"),
     );
     wrap.append(item);
   });
@@ -89,13 +94,15 @@ function renderMounts() {
   const wrap = $("#mount-list");
   wrap.innerHTML = "";
   if (!store.mounts.length) {
-    wrap.append(el("p", { class: "muted small" }, "尚未挂载任何共享"));
+    wrap.append(el("p", { class: "cast-empty" }, "还没有挂载共享。填入上面的路径后会自动扫描并把曲目加入监控目录。"));
     return;
   }
   store.mounts.forEach((m) => {
     wrap.append(el("div", { class: "mount-item" },
-      el("span", { class: "m-share" }, m.share),
-      el("span", { class: "m-point" }, m.mount_point),
+      el("span", { class: "cast-device-icon" }, icon("folder-open")),
+      el("span", { class: "cast-device-id" },
+        el("span", {}, m.share),
+        el("small", {}, m.mount_point)),
       el("button", {
         class: "btn",
         onclick: async () => {

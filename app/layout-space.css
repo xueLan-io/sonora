@@ -33,6 +33,9 @@ body { --queue-width: 358px; --content-inset: 32px; }
 .playlist-track { padding-right: calc(var(--content-inset) + 21px); }
 #library-body { overflow-x: hidden; }
 #library-body, #playlist-detail, #queue-body, #main .view, .floating-panel { scrollbar-width: auto; scrollbar-color: auto; }
+/* 虚拟列表每帧"先删后插"整屏行，滚动锚定会跟着挪 scrollTop，表现就是拖动后回跳/抖动。
+   这些容器的位置完全由 spacer 撑出的总高决定，不需要锚定。 */
+#library-body, #playlist-detail, #queue-body, .shared-song-list { overflow-anchor: none; }
 #library-body::-webkit-scrollbar, #playlist-detail::-webkit-scrollbar, #queue-body::-webkit-scrollbar, #main .view::-webkit-scrollbar, .floating-panel::-webkit-scrollbar { width: 6px; height: 6px; }
 #library-body::-webkit-scrollbar-track, #playlist-detail::-webkit-scrollbar-track, #queue-body::-webkit-scrollbar-track, #main .view::-webkit-scrollbar-track, .floating-panel::-webkit-scrollbar-track { background: transparent; border: 0; }
 #library-body::-webkit-scrollbar-thumb, #playlist-detail::-webkit-scrollbar-thumb, #queue-body::-webkit-scrollbar-thumb, #main .view::-webkit-scrollbar-thumb, .floating-panel::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 20%, transparent); border: 0; border-radius: 10px; min-height: 48px; }

@@ -1,7 +1,7 @@
 import { initQueue,toggleQueue,closeQueue,updateQueue,syncQueueHost } from "./player-queue.js";
 import { initListeningLayout, motionAllowed } from "./listening-layout.js";
 import { initPlayerExtras, paintVolume } from "./player-extras.js";
-import { arrive, swapText, swapCover, stagger, flyCover, cancelCoverFlight, animateMotion, EASE_IN } from "./motion.js";
+import { arrive, swapText, swapCover, stagger, contentEntrance, flyCover, cancelCoverFlight, animateMotion, EASE_IN, DUR_ENTER, DY_M } from "./motion.js";
 import { importTrackLyrics, fileActions, openRatingDialog } from "./song-actions.js";
 import { artistCreditNodes } from "./artist-credits.js";
 import { openArtist, openAlbum } from "./views/collections.js";
@@ -99,6 +99,8 @@ const follows = new Map();
 const seekHoverHiders = new Set();
 const wordRows = new Map();
 let lyricTimings = [], wordFrame = 0, clockPosition = 0;
+// 歌词首屏交错只在「切歌 / 换歌词版本」跑一次；校准延迟、切换显示方式等重建只淡入新行。
+let lyricEntranceKey = "";
 let followBlockedUntil = 0;
 const presentationClock = createPlaybackClock();
 let listeningAnimations = [], fullExit = null;
@@ -359,7 +361,8 @@ export const playerView = {
       const pct = duration
         ? Math.max(0, Math.min(100, (position / duration) * 100))
         : 0;
-      $(fill).style.width = `${pct}%`;
+      // 只写 transform：逐帧更新不触发布局，也不加过渡（否则永远滞后 200ms）。
+      $(fill).style.transform = `scaleX(${pct / 100})`;
       $(thumb).style.left = `${pct}%`;
       $(bar).setAttribute("aria-valuemax", String(duration));
       $(bar).setAttribute("aria-valuenow", String(position));
@@ -509,7 +512,7 @@ function toggleFull(force) {
     // 打开瞬间必须重算，否则烤进行内的垃圾断列会一直挂着。
     if (store.settings.fullscreen_mode === "river") syncRiverLayout(activeLyric());
     // 封面从播放条原位飞入全屏位置（FLIP）；无封面或降低动效时整体淡入
-    const flight = flyCover($("#np-cover"), $("#npf-lyrics-cover"), { duration: 420 });
+    const flight = flyCover($("#np-cover"), $("#npf-lyrics-cover"));
     if (interruptedOpacity !== null) listeningAnimations.push(animateMotion(root,
       [{ opacity: interruptedOpacity }, { opacity: 1 }], { duration: 150 }));
     else if (!flight) listeningAnimations.push(arrive(root, { duration: 240 }));
@@ -523,7 +526,7 @@ function toggleFull(force) {
     coverCleanup();
     $("#app").inert = false;
     // 封面飞回播放条，页面同时淡出后隐藏
-    flyCover($("#npf-lyrics-cover"), $("#np-cover"), { duration: 380, reverse: true });
+    flyCover($("#npf-lyrics-cover"), $("#np-cover"), { reverse: true });
     if (motionAllowed()) {
       root.style.pointerEvents = "none";
       const veil = fullExit = animateMotion(root, [{ opacity: 1 }, { opacity: 0 }], { duration: 150, easing: EASE_IN, fill: "forwards" });
@@ -644,7 +647,7 @@ function bindSeek(barId, fillId, thumbId) {
     pending = Math.round(pct * (store.player?.duration_ms ?? 0));
     seekPreview = pending;
     paintSeekPreview(pending);
-    fill.style.width = `${pct * 100}%`;
+    fill.style.transform = `scaleX(${pct})`;
     thumb.style.left = `${pct * 100}%`;
   };
   // F10 悬停时间预览：只在悬停时展示气泡与位置标记，不改动播放进度；
@@ -742,7 +745,7 @@ function bindSeek(barId, fillId, thumbId) {
 function paintSeekPreview(position) {
   const duration = store.player?.duration_ms || 0, percent = duration ? Math.max(0, Math.min(100, position / duration * 100)) : 0;
   ["", "npf-"].forEach(prefix => {
-    $(`#${prefix}seek-fill`).style.width = `${percent}%`;
+    $(`#${prefix}seek-fill`).style.transform = `scaleX(${percent / 100})`;
     $(`#${prefix}seek-thumb`).style.left = `${percent}%`;
     $(`#${prefix}time-current`).textContent = fmtTime(position);
     $(`#${prefix}seek-bar`).setAttribute("aria-valuenow", String(position));
@@ -898,6 +901,11 @@ function setLyricMode(mode) {
 }
 function renderLyrics(message) {
   const rows = lyrics?.lines || [];
+  // 内容身份：曲目 + 歌词版本（切歌 / 下载新版本会变）；校准延迟与显示模式不改变它，
+  // 因此那些重建不会重播整屏 stagger，只淡入新行。
+  const entranceKey = `${store.player?.track?.id ?? ""}|${lyricVersion}|${message || ""}`;
+  const freshLyrics = entranceKey !== lyricEntranceKey;
+  lyricEntranceKey = entranceKey;
   const time = lyricPosition(lyrics, lyricClockPosition());
   lyricTimings = rows.map((_, i) => lineTiming(lyrics, i, store.player?.duration_ms, timingMode));
   wordRows.clear();
@@ -997,8 +1005,13 @@ function renderLyrics(message) {
       }),
     );
     wordRows.set(id, { rows:[...body.children].map(row=>({row,words:[...row.querySelectorAll(".lyric-word")]})), active:-1 });
-    // 切歌 / 切换显示模式时首屏行交错入场，长列表不做全量动画
-    stagger([...body.children], { duration: 300, dy: 10, step: 16, cap: 10 });
+    // 只有新曲目 / 新歌词版本才编排首屏；其余重建（校准延迟、显示模式、设置恢复）
+    // 只淡入新增行，不重跑整屏位移 stagger。
+    if (freshLyrics && !message) {
+      stagger([...body.children], { duration: DUR_ENTER, dy: DY_M, step: 10, cap: 12 });
+    } else {
+      contentEntrance([...body.children], body);
+    }
   });
   // 歌词重建（切歌、换显示方式、校准延迟）后仍在跟随时，直接落到当前句：不闪一下
   // 开头，也不依赖出帧。手动浏览中则保持原位。

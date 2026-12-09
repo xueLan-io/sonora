@@ -1,5 +1,5 @@
 import { $, el, fmtTime, toast, flashOnArrive, showContextMenu } from "./ui.js";
-import { api, call, convertFileSrc } from "./api.js";
+import { api, call, coverSrc, bindCoverFallback, fadeInCover } from "./api.js";
 import { store, trackById } from "./store.js";
 import { icon } from "./icons.js";
 import { closeFloating, showFloating, actionList } from "./floating-panel.js";
@@ -219,7 +219,12 @@ function queueRowMenu(track, key, current, { run, submenu = false } = {}) {
 function createRow(id, index, key) {
   const track = trackById(id), current = !!state.track && index === state.queue_index;
   const cover = el("span", { class: "qi-cover", "aria-hidden": true }, icon("disc-3"));
-  if (track?.cover_path) cover.append(el("img", { src: convertFileSrc(track.cover_path), alt: "", loading: "lazy", onerror: event => event.target.remove() }));
+  if (track?.cover_path) {
+    const img = el("img", { src: coverSrc(track.cover_path, 96), alt: "", loading: "eager", decoding: "async" });
+    fadeInCover(img);
+    bindCoverFallback(img, track.cover_path);
+    cover.append(img);
+  }
   const controls = el("div", { class: "qi-actions" },
     el("button", { class: "icon-btn qi-favorite", disabled: !track, dataset: { control: "favorite" }, onclick: event => toggleFavorite(id, event.currentTarget) }, icon("heart")),
     el("button", { class: "icon-btn", disabled: !track, dataset: { control: "more" }, title: "更多", "aria-label": `${track?.title || "曲目"} 更多操作`, onclick: event => {

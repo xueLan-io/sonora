@@ -1,5 +1,12 @@
 /* Shared product surfaces. Information stays complete; hierarchy controls density. */
-:root { --ui-accent:var(--primary);--ui-on-accent:var(--on-primary);--ui-line:color-mix(in srgb,var(--text) 11%,transparent);--ui-surface:var(--bg-elevated);--motion-fast:140ms;--motion-panel:220ms;--motion-page:280ms;--motion-exit:160ms;--motion-drama:420ms;--ease-out:cubic-bezier(.18,.6,.22,1);--ease-in:cubic-bezier(.45,.05,.65,.2);--ease-spring:cubic-bezier(.34,1.56,.64,1); }
+:root { --ui-accent:var(--primary);--ui-on-accent:var(--on-primary);--ui-line:color-mix(in srgb,var(--text) 11%,transparent);--ui-surface:var(--bg-elevated);
+  /* 旧令牌（既有调用点继续用） */
+  --motion-fast:140ms;--motion-panel:220ms;--motion-page:280ms;--motion-exit:160ms;--motion-drama:420ms;--ease-out:cubic-bezier(.18,.6,.22,1);--ease-in:cubic-bezier(.45,.05,.65,.2);--ease-spring:cubic-bezier(.34,1.56,.64,1);
+  /* 2026-12-08 动效令牌：所有新增动效只用 opacity / transform / clip-path。
+     --dur-flick 专供轻档视图落定（旧值 110ms 保留，不并入 micro）。 */
+  --dur-flick:110ms;--dur-micro:140ms;--dur-std:220ms;--dur-enter:260ms;
+  --ease-enter:cubic-bezier(.16,1,.3,1);--ease-exit:cubic-bezier(.3,0,.8,.4);--ease-slide:cubic-bezier(.25,.8,.25,1);
+  --dy-s:8px;--dy-m:12px; }
 html[data-theme=light] { --ui-surface:#fff; }
 button,input,textarea,select { font-family:var(--font); }
 button { -webkit-tap-highlight-color:transparent; }
@@ -107,6 +114,9 @@ progress::-webkit-progress-value { background:var(--ui-accent);border-radius:var
 .mv-card-cover:hover .mv-play,.mv-card-cover:focus-visible .mv-play { opacity:1;transform:translate(-50%,-50%); }
 .mv-card-heading { display:flex;align-items:start;gap:7px;margin-top:12px; }
 #mv-list .mv-card h3 { flex:1;min-width:0;font-size:13px;font-weight:500;line-height:1.6;margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;overflow-wrap:anywhere; }
+.mv-quality-slot { display:inline-flex;align-items:center;flex:0 0 auto;min-width:0;margin-top:1px; }
+.mv-quality-slot:not(:empty) { margin-right:1px; }
+.mv-quality-slot .video-quality-badge { width:24px;height:24px;vertical-align:middle; }
 .mv-card-heading>.icon-btn { flex:0 0 26px;width:26px;height:26px;margin-top:-3px; }
 .mv-card-heading>.icon-btn .icon { width:16px;height:16px; }
 .mv-card-meta { display:flex;align-items:center;gap:7px;min-height:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--text-secondary); }
@@ -165,6 +175,12 @@ progress::-webkit-progress-value { background:var(--ui-accent);border-radius:var
 #modal .cover-result>img { width:80px;height:80px;object-fit:cover;border-radius:var(--radius-s); }
 #modal .cover-result>div { flex:1;min-width:0;font-size:12px; }
 #modal .cover-result p { font-size:11px;line-height:1.7;margin:5px 0; }
+#modal .playlist-cover-picks { display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px;max-height:260px;overflow:auto;padding:2px; }
+#modal .playlist-cover-pick { display:flex;flex-direction:column;gap:6px;padding:7px;border:1px solid var(--ui-line);border-radius:var(--radius-s);background:transparent;text-align:left;font-size:11px;color:var(--text); }
+#modal .playlist-cover-pick img { width:100%;aspect-ratio:1;object-fit:cover;border-radius:5px;background:var(--bg-hover); }
+#modal .playlist-cover-pick span { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+#modal .playlist-cover-pick:hover:not(:disabled) { border-color:var(--ui-accent); }
+#modal .cover-online summary { cursor:pointer;font-size:12px;color:var(--text-secondary);padding:6px 0; }
 .floating-panel:popover-open,.themed-select-popup:popover-open,.import-popover:popover-open,#npf-background-panel:popover-open { animation:panel-arrive var(--motion-panel) var(--ease-out); }
 .floating-panel { border-radius:var(--radius-l);border-color:var(--ui-line);background:var(--ui-surface);box-shadow:var(--shadow-2); }
 .floating-heading { padding-bottom:12px;border-bottom:1px solid var(--ui-line); }
@@ -253,6 +269,16 @@ progress::-webkit-progress-value { background:var(--ui-accent);border-radius:var
 .wallpaper-option-meta { display:flex;flex-direction:column;gap:4px;flex:1;min-width:0; }
 .wallpaper-option-meta strong { font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .wallpaper-option-meta small { font-size:11px;line-height:1.5; }
+/* 导入弹窗：每个候选项都有“不再显示”，与“导入并启用”分成一列，避免误点 */
+.wallpaper-option-actions { display:flex;flex-direction:column;gap:6px;flex:none; }
+.wallpaper-option-actions .btn { min-height:30px;font-size:12px;padding:4px 12px; }
+.wallpaper-option-hide { color:var(--text-secondary);border-color:transparent;background:transparent; }
+.wallpaper-option-hide:hover { color:var(--text);border-color:var(--border);background:var(--bg-hover); }
+.wallpaper-picker-empty { padding:10px 2px; }
+.wallpaper-blocklist { display:flex;flex-direction:column;gap:8px;min-width:min(420px,78vw); }
+.wallpaper-blocklist-row { display:flex;align-items:center;gap:12px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius-s);background:var(--ui-surface); }
+.wallpaper-blocklist-name { flex:1;min-width:0;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.wallpaper-blocklist-row .btn { min-height:28px;font-size:12px;padding:3px 10px; }
 #modal .clip-editor { gap:18px; }
 #modal .clip-times { padding:15px;border:1px solid var(--ui-line);border-radius:var(--radius-m);background:color-mix(in srgb,var(--bg) 35%,transparent); }
 #modal .clip-export { background:var(--ui-accent);color:var(--ui-on-accent);border-radius:var(--radius-m); }

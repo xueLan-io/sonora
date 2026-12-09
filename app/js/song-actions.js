@@ -4,6 +4,7 @@ import { el, openModal, closeModal, toast, fmtTime, fmtSize } from "./ui.js";
 import { openRelocation } from "./relocation.js";
 import { openClipEditor } from "./clip-editor.js";
 import { openPlayCountExport } from "./playlist-export.js";
+import { icon } from "./icons.js";
 
 // 顶部横排图标（Win11 风格）：只放 4 个真正高频的，保持窄——图标条越宽，菜单越像工具条。
 // 加入队列 / 添加到歌单下移到竖排首行；其余按主题收进 2 个子菜单，
@@ -50,23 +51,38 @@ export function compactSongMenu(items) {
 export function openRatingDialog(track, onDone) {
   if (!track) return;
   const current = store.stats.get(track.id)?.rating || 0;
-  openModal("歌曲评分", el("div", { class: "rating-picker" },
-    ...[5, 4, 3, 2, 1, 0].map(r => el("button", {
-      class: "btn",
-      // 当前分数用填充态标出：一眼看得出这首歌现在是几分
+  const caption = el("span", { class: "rating-caption muted small" }, current ? `当前 ${current} / 5` : "还没有评分");
+  const set = async (r) => {
+    try {
+      const stats = await call(api.setRating, [track.id, r]);
+      store.stats.set(track.id, stats);
+      closeModal();
+      onDone?.();
+    } catch (error) {
+      toast(error?.message || String(error), "error");
+    }
+  };
+  const stars = el("div", { class: "rating-stars", role: "group", "aria-label": "评分（点击星星）" },
+    ...[1, 2, 3, 4, 5].map(r => el("button", {
+      class: `rating-star${r <= current ? " filled" : ""}`,
+      type: "button",
+      "aria-label": `给 ${r} 星`,
       "aria-pressed": String(r === current),
-      disabled: r === current,
-      onclick: async () => {
-        try {
-          const stats = await call(api.setRating, [track.id, r]);
-          store.stats.set(track.id, stats);
-          closeModal();
-          onDone?.();
-        } catch (error) {
-          toast(error?.message || String(error), "error");
-        }
+      onclick: () => set(r),
+      onmouseenter: () => {
+        caption.textContent = `${r} / 5`;
+        [...stars.children].forEach((s, i) => s.classList.toggle("preview", i < r));
       },
-    }, r ? `${r} / 5` : "清除评分"))));
+    }, icon("star"))));
+  stars.addEventListener("mouseleave", () => {
+    caption.textContent = current ? `当前 ${current} / 5` : "还没有评分";
+    [...stars.children].forEach(s => s.classList.remove("preview"));
+  });
+  openModal("歌曲评分", el("div", { class: "rating-dialog" },
+    el("p", { class: "muted small" }, track.title || "这首歌曲"),
+    stars,
+    el("div", { class: "rating-dialog-foot" }, caption,
+      el("button", { class: "btn", disabled: !current, onclick: () => set(0) }, "清除评分"))));
 }
 
 export function fileActions(track) {

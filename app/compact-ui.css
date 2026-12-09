@@ -58,7 +58,9 @@ html .floating-panel .btn:not(.primary):hover:not(:disabled) { background: var(-
 
 /* Settings: one category at a time, clear labels and evenly sized controls. */
 #view-settings .view-header { margin-bottom: 22px; }
-#view-settings .settings-shell { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 24px; padding: 0; max-width: 1060px; background: transparent; border: 0; }
+/* 导航在 #sidebar，shell 内只有内容 + 壁纸栏；这里必须保持单列。
+   旧版 150px + 1fr 的两列壳会让「退出设置」的那一帧把内容挤进 150px 一列。 */
+#view-settings .settings-shell { display: block; padding: 0; max-width: none; background: transparent; border: 0; }
 .settings-tabs { display: flex; flex-direction: column; gap: 5px; align-self: start; position: sticky; top: 0; }
 .settings-tabs button { display: flex; align-items: center; gap: 10px; padding: 12px; font-size: 12px; color: var(--text-secondary); border-radius: var(--radius-m); text-align: left; }
 .settings-tabs button .icon { width: 16px; height: 16px; }

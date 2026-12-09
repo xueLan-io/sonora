@@ -2,6 +2,7 @@
 import { decorateDialog } from "./design-system.js";
 import { motionAllowed, EASE_IN } from "./motion.js";
 import { icon } from "./icons.js";
+import { ToastQueue } from "./toast-model.js";
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -93,28 +94,34 @@ export function fmtRating(rating) {
 }
 
 // ---------- Toast ----------
-// 同一条提示在存活期间只保留一个：输出设备巡检会反复推送相同错误，去重避免弹窗堆积。
-const toastByText = new Map();
-export function toast(message, kind = "info", ms, actions = null) {
-  const root = $("#toast-root");
-  const text = String(message);
-  const live = actions?.length ? null : toastByText.get(text);
-  if (live?.isConnected) {
-    clearTimeout(live._toastTimer);
-    live._toastTimer = setTimeout(live._toastFade, ms ?? (kind === "error" || actions?.length ? 8000 : 3200));
-    return live;
-  }
-  // 错误提示停留更久、可复制、悬停不消失；带动作的提示同样延长以便点击；普通提示维持轻量短驻留。
-  const t = el("div", { class: `toast ${kind}` }, el("span", { class: "toast-text" }, text));
-  if (kind === "error" && !actions?.length) {
+// 队列策略（同类合并、最多 4 条可见、超出折叠、留最近 20 条）在 toast-model.js；
+// 这里只管 DOM 与计时，并保留既有语义：错误可复制、动作按钮、错误驻留 8 秒、悬停暂停。
+const toastQueue = new ToastQueue();
+/** seq -> { node, textNode, countNode } */
+const toastNodes = new Map();
+const toastTimers = new Map();
+let toastPanel = null;
+let toastPanelOpen = false;
+
+/** 错误提示停留更久；带动作的提示延长以便点击；普通提示维持轻量短驻留。 */
+const toastDwell = (kind, actions) => (kind === "error" || actions?.length ? 8000 : 3200);
+
+function toastNodeFor(entry) {
+  const existing = toastNodes.get(entry.seq);
+  if (existing) return existing;
+  const textNode = el("span", { class: "toast-text" }, entry.text);
+  const countNode = el("span", { class: "toast-count", hidden: entry.count < 2 }, `×${entry.count}`);
+  const node = el("div", { class: `toast ${entry.kind}`, dataset: { toastSeq: String(entry.seq) } }, textNode, countNode);
+  if (entry.kind === "error" && !entry.actions?.length) {
     const copy = el("button", {
       class: "toast-copy",
       title: "复制完整信息",
       "aria-label": "复制完整信息",
-      onclick: async (e) => {
-        e.stopPropagation();
+      onclick: async (event) => {
+        event.stopPropagation();
+        const live = toastQueue.entries.find(item => item.seq === entry.seq) || entry;
         try {
-          await navigator.clipboard.writeText(text);
+          await navigator.clipboard.writeText(live.text);
           copy.textContent = "已复制";
         } catch {
           copy.textContent = "复制失败";
@@ -123,36 +130,157 @@ export function toast(message, kind = "info", ms, actions = null) {
         setTimeout(() => { copy.textContent = "复制"; copy.disabled = false; }, 1500);
       },
     }, "复制");
-    t.append(copy);
+    node.append(copy);
   }
-  if (actions?.length) {
-    for (const action of actions) {
-      t.append(el("button", {
-        class: `toast-action${action.primary ? " primary" : ""}`,
-        "aria-label": action.label,
-        onclick: async (e) => {
-          e.stopPropagation();
-          try {
-            await action.onclick?.();
-          } catch { /* 动作自身的失败已在调用方处理 */ }
-        },
-      }, action.label));
-    }
+  for (const action of entry.actions ?? []) {
+    node.append(el("button", {
+      class: `toast-action${action.primary ? " primary" : ""}`,
+      "aria-label": action.label,
+      onclick: async (event) => {
+        event.stopPropagation();
+        try {
+          await action.onclick?.();
+        } catch { /* 动作自身的失败已在调用方处理 */ }
+      },
+    }, action.label));
   }
-  root.append(t);
-  const fade = () => {
-    t.style.opacity = "0";
-    t.style.transform = "translateY(4px)";
-    t.style.transition = "opacity .28s ease-in, transform .28s ease-in";
-    setTimeout(() => { t.remove(); toastByText.delete(text); }, 300);
-  };
-  t._toastFade = fade;
-  t._toastTimer = setTimeout(fade, ms ?? (kind === "error" || actions?.length ? 8000 : 3200));
-  if (!actions?.length) toastByText.set(text, t);
-  if (kind === "error" || actions?.length) {
-    t.addEventListener("mouseenter", () => clearTimeout(t._toastTimer));
-    t.addEventListener("mouseleave", () => { t._toastTimer = setTimeout(fade, 4000); });
+  if (entry.kind === "error" || entry.actions?.length) {
+    node.addEventListener("mouseenter", () => clearToastTimer(entry.seq));
+    node.addEventListener("mouseleave", () => scheduleToastExpiry(entry.seq, 4000));
   }
+  const state = { node, textNode, countNode };
+  toastNodes.set(entry.seq, state);
+  return state;
+}
+
+function updateToastNode(state, entry) {
+  if (state.textNode.textContent !== entry.text) state.textNode.textContent = entry.text;
+  state.countNode.textContent = `×${entry.count}`;
+  state.countNode.hidden = entry.count < 2;
+  state.node.classList.toggle("is-grouped", entry.count > 1);
+}
+
+function clearToastTimer(seq) {
+  const timer = toastTimers.get(seq);
+  if (timer) clearTimeout(timer);
+  toastTimers.delete(seq);
+}
+
+function scheduleToastExpiry(seq, ms) {
+  clearToastTimer(seq);
+  toastTimers.set(seq, setTimeout(() => expireToast(seq), ms));
+}
+
+function dropToastNode(seq) {
+  const state = toastNodes.get(seq);
+  toastNodes.delete(seq);
+  clearToastTimer(seq);
+  if (!state) return;
+  state.node.classList.add("is-leaving");
+  setTimeout(() => state.node.remove(), 300);
+}
+
+function expireToast(seq) {
+  if (!toastQueue.expire(seq)) return;
+  dropToastNode(seq);
+  renderToasts();
+}
+
+function renderToasts() {
+  const root = $("#toast-root");
+  if (!root) return;
+  const snap = toastQueue.snapshot();
+  const active = new Set(snap.active.map(entry => entry.seq));
+  const shown = new Set(snap.visible.map(entry => entry.seq));
+  for (const seq of [...toastNodes.keys()]) {
+    if (!active.has(seq)) dropToastNode(seq);
+    // 被折叠的条目只是从屏幕上摘下来（计时照常），腾出位置时再挂回去。
+    else if (!shown.has(seq)) toastNodes.get(seq).node.remove();
+  }
+  for (const entry of snap.visible) {
+    const state = toastNodeFor(entry);
+    updateToastNode(state, entry);
+    root.append(state.node); // 逐条 append 同时把顺序拉成“旧 → 新”
+  }
+  renderToastBacklog(snap);
+  if (toastPanelOpen) renderToastPanel(snap);
+}
+
+function renderToastBacklog(snap) {
+  const holder = $("#toast-backlog");
+  if (!holder) return;
+  if (!snap.foldedCount) {
+    holder.hidden = true;
+    holder.replaceChildren();
+    if (toastPanelOpen) closeToastPanel();
+    return;
+  }
+  holder.hidden = false;
+  const expanded = toastPanelOpen;
+  let button = holder.querySelector("button");
+  if (!button) {
+    button = el("button", { class: "toast-backlog-button", type: "button" });
+    holder.append(button);
+  }
+  button.textContent = expanded ? "收起提示列表" : `还有 ${snap.foldedCount} 条，点开查看`;
+  button.setAttribute("aria-expanded", String(expanded));
+  button.onclick = () => (expanded ? closeToastPanel() : openToastPanel());
+}
+
+function toastTime(at) {
+  const date = new Date(at || Date.now());
+  return [date.getHours(), date.getMinutes(), date.getSeconds()].map(value => String(value).padStart(2, "0")).join(":");
+}
+
+function renderToastPanel(snap = toastQueue.snapshot()) {
+  if (!toastPanel) return;
+  const list = toastPanel.querySelector(".toast-panel-list");
+  const title = toastPanel.querySelector(".toast-panel-title");
+  if (title) title.textContent = `最近的提示（${snap.backlog.length}）`;
+  if (!list) return;
+  list.replaceChildren(...snap.backlog.map(entry => el("div", { class: `toast-panel-row ${entry.kind}` },
+    el("span", { class: "toast-panel-time" }, toastTime(entry.at)),
+    el("span", { class: "toast-panel-text" }, entry.text),
+    entry.count > 1 ? el("span", { class: "toast-panel-count" }, `×${entry.count}`) : null)));
+  if (!snap.backlog.length) list.append(el("p", { class: "muted small" }, "暂时没有更多提示。"));
+}
+
+function openToastPanel() {
+  if (!toastPanel) {
+    const close = el("button", { class: "icon-btn", type: "button", "aria-label": "关闭提示列表", onclick: () => closeToastPanel() }, icon("x"));
+    toastPanel = el("aside", { id: "toast-panel", class: "glass", "aria-label": "最近的提示" },
+      el("div", { class: "toast-panel-head" }, el("strong", { class: "toast-panel-title" }, "最近的提示"), close),
+      el("div", { class: "toast-panel-list" }));
+    // 挂在 toast 停靠区里，自然叠在提示条上方，不会和展开后的条数打架。
+    ($("#toast-dock") ?? document.body).append(toastPanel);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && toastPanelOpen) { event.stopPropagation(); closeToastPanel(); }
+    }, true);
+    document.addEventListener("pointerdown", (event) => {
+      if (!toastPanelOpen) return;
+      if (event.target.closest?.("#toast-panel, #toast-backlog")) return;
+      closeToastPanel();
+    }, true);
+  }
+  toastPanelOpen = true;
+  toastPanel.hidden = false;
+  renderToastPanel();
+  renderToasts();
+}
+
+function closeToastPanel() {
+  toastPanelOpen = false;
+  if (toastPanel) toastPanel.hidden = true;
+  renderToastBacklog(toastQueue.snapshot());
+}
+
+export function toast(message, kind = "info", ms, actions = null) {
+  const entry = toastQueue.push({ text: message, kind, actions });
+  const state = toastNodeFor(entry);
+  updateToastNode(state, entry);
+  renderToasts();
+  scheduleToastExpiry(entry.seq, ms ?? toastDwell(kind, actions));
+  return state.node;
 }
 
 // 列表搜索：中文组合输入（候选字）阶段不重建结果，组字结束或普通输入时应用。

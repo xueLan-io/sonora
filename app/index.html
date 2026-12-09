@@ -22,6 +22,7 @@
     <link rel="stylesheet" href="./motion.css" />
     <link rel="stylesheet" href="./onboarding-polish.css" />
     <link rel="stylesheet" href="./whats-new.css" />
+    <link rel="stylesheet" href="./card-design.css" />
   </head>
   <body>
     <video id="wallpaper-video" class="wallpaper-video" muted loop playsinline autoplay aria-hidden="true" hidden></video>
@@ -37,6 +38,7 @@
     </header>
     <div id="app">
       <aside id="sidebar" class="glass">
+        <div id="nav-slider" aria-hidden="true"></div>
         <div class="brand">
           <img src="./icons/sonora.svg" alt="" /><div>声屿<small>SONORA</small></div>
         </div>
@@ -91,11 +93,8 @@
           <div class="view-header">
             <h1>音乐库</h1>
             <div class="view-actions">
-              <button class="btn" id="btn-add-favorites" hidden>
-                批量添加收藏
-              </button>
               <button class="btn" popovertarget="library-import-panel">导入音乐 <span data-icon="chevron-down"></span></button>
-              <div id="library-import-panel" class="import-popover" popover="auto" aria-label="导入与整理"><h3>添加到音乐库</h3><button class="floating-action" id="btn-scan-folder"><span data-icon="folder-plus"></span>导入文件夹</button><button class="floating-action" id="btn-scan-files"><span data-icon="file-audio"></span>添加文件</button><hr><button class="floating-action" id="btn-decrypt"><span data-icon="file-key"></span>音乐解密</button><button class="floating-action" id="metadata-batch-history"><span data-icon="check-check"></span>补全记录</button><button class="floating-action" id="btn-library-repair"><span data-icon="folder-search"></span>失效检查与修复</button></div>
+              <div id="library-import-panel" class="import-popover" popover="auto" aria-label="导入与整理"><h3>添加到音乐库</h3><button class="floating-action" id="btn-add-favorites" hidden><span data-icon="heart"></span>批量添加收藏</button><button class="floating-action" id="btn-scan-folder"><span data-icon="folder-plus"></span>导入文件夹</button><button class="floating-action" id="btn-scan-files"><span data-icon="file-audio"></span>添加文件</button><hr><button class="floating-action" id="btn-decrypt"><span data-icon="file-key"></span>音乐解密</button><button class="floating-action" id="metadata-batch-history"><span data-icon="check-check"></span>补全记录</button><button class="floating-action" id="btn-library-repair"><span data-icon="folder-search"></span>失效检查与修复</button></div>
             </div>
           </div>
           <div class="tabs" id="library-tabs">
@@ -105,6 +104,7 @@
             <button class="tab" id="recent-videos-tab" data-tab="videos" hidden>MV</button>
             <span class="tab-spacer"></span>
             <span class="track-count" id="track-count"></span>
+            <span class="tab-underline" aria-hidden="true"></span>
           </div>
           <div class="library-toolbar">
             <button class="btn primary" id="library-play-all">
@@ -182,15 +182,30 @@
 
         <section class="view entity-page" id="view-artist" aria-label="歌手详情"></section>
         <section class="view entity-page" id="view-album" aria-label="专辑详情"></section>
-        <section class="view" id="view-ranking" aria-label="收听排行榜"><div class="view-header"><h1>收听排行</h1><div class="view-actions"><select id="ranking-period" aria-label="榜单范围"><option value="total">累计榜</option><option value="week">本周榜</option></select><button class="btn" id="ranking-refresh">刷新</button></div></div><div id="ranking-list"></div></section>
+        <section class="view" id="view-ranking" aria-label="收听排行榜"><div class="view-header"><h1>收听排行</h1><div class="view-actions"><select id="ranking-period" aria-label="榜单范围"><option value="total">累计榜</option><option value="week">本周榜</option></select><span id="ranking-metric-toggle-host"></span><button class="btn" id="ranking-refresh">刷新</button></div></div><div id="ranking-list"></div></section>
         <section class="view" id="view-mv" aria-label="MV">
           <div class="view-header"><div><h1>MV</h1></div><div class="view-actions"><button class="btn" popovertarget="mv-import-menu"><span data-icon="folder-open"></span>整理<span data-icon="chevron-down"></span></button><div id="mv-import-menu" class="import-popover" popover="auto"><button class="floating-action" id="mv-scan"><span data-icon="folder-plus"></span>扫描视频文件夹</button><button class="floating-action" id="mv-refresh"><span data-icon="refresh-cw"></span>刷新列表</button></div><button class="btn primary" id="mv-add-files"><span data-icon="file-plus-2"></span>添加视频</button></div></div>
           <div class="collection-toolbar"><span id="mv-count" class="muted small"></span><label class="inline-search"><span data-icon="search"></span><input id="mv-search" type="search" placeholder="搜索视频或绑定歌曲" aria-label="搜索 MV" /></label></div>
           <p class="task-message" id="mv-status" role="status" hidden></p><div id="mv-list"></div>
         </section>
         <section class="view" id="view-video" aria-label="视频播放"><div class="view-header"><button class="icon-btn" id="video-back" title="返回 MV" aria-label="返回 MV" data-icon="arrow-left"></button><span class="muted small">视频播放</span></div><div id="video-host"></div></section>
-        <section class="view" id="view-repair" aria-label="批量失效修复"><div class="view-header"><h1>失效检查与修复</h1><div class="view-actions"><button class="btn" id="repair-refresh">重新检查</button><button class="btn primary" id="repair-start">选择文件夹并批量修复</button></div></div><p id="repair-summary" class="muted small page-description"></p><div id="repair-report"></div>
-          <section class="settings-card" id="tidy-panel" aria-label="库整理与清理"><h2>库整理与清理</h2><p class="muted small page-description">按“标题+歌手+专辑+时长”识别同一首歌：曲库里只保留音质最高的一版（歌单、收藏与播放统计自动并入），其余副本与已验证解密完成的加密源文件移入回收站（可恢复）。先生成报告核对，再执行。</p><div class="decrypt-toolbar"><button class="btn" id="tidy-start">开始整理（生成报告）</button><button class="btn primary" id="tidy-execute" disabled>执行：合并并移入回收站</button><button class="btn" id="tidy-cancel" disabled>取消</button></div><p id="tidy-summary" class="muted small" role="status" aria-live="polite"></p><div id="tidy-report"></div></section>
+        <section class="view" id="view-repair" aria-label="批量失效修复">
+          <div class="view-header"><h1>失效检查与修复</h1><div class="view-actions"><button class="btn" id="repair-refresh">重新检查</button><button class="btn primary" id="repair-start">选择文件夹并批量修复</button></div></div>
+          <div class="repair-shell">
+            <section class="settings-card" id="repair-panel" aria-label="失效歌曲检查">
+              <h2><span data-icon="folder-search"></span>失效歌曲检查</h2>
+              <div class="card-note"><span data-icon="circle-help"></span><span>文件移动或改名后，在这里重新匹配；没有备份时也可以单曲重新定位。</span></div>
+              <div id="repair-summary" class="repair-summary" role="status" aria-live="polite"></div>
+              <div id="repair-report" class="repair-report"></div>
+            </section>
+            <section class="settings-card" id="tidy-panel" aria-label="库整理与清理">
+              <h2><span data-icon="sparkles"></span>库整理与清理</h2>
+              <div class="card-note"><span data-icon="circle-help"></span><span>按标题、歌手、专辑和时长识别同一首歌。只保留音质最高的一版，重复文件与已验证的加密源移入回收站，可恢复。先看报告，再执行。</span></div>
+              <div class="control-cluster"><span class="control-cluster-head"><span data-icon="list-checks"></span>整理步骤</span><button class="btn" id="tidy-start">生成报告</button><button class="btn primary" id="tidy-execute" disabled>执行合并与清理</button><button class="btn" id="tidy-cancel" disabled>取消</button></div>
+              <div id="tidy-summary" class="repair-summary" role="status" aria-live="polite"></div>
+              <div id="tidy-report" class="repair-report"></div>
+            </section>
+          </div>
         </section>
         <section class="view" id="view-equalizer">
           <div class="view-header">
@@ -346,16 +361,11 @@
           </div>
           <div class="cast-layout">
             <div class="cast-block glass">
-              <h2>DLNA 渲染器</h2>
-              <p class="muted">
-                把当前播放的歌曲投送到局域网内的电视 /
-                音箱。需要渲染器与电脑在同一网络。
-              </p>
+              <h2><span data-icon="cast"></span>DLNA 渲染器</h2>
+              <div class="card-note"><span data-icon="circle-help"></span><span>把当前播放的歌曲投送到同一局域网的电视或音箱；发现设备后点卡片即可投送。</span></div>
               <div class="renderer-list" id="renderer-list"></div>
               <div class="renderer-actions" id="renderer-actions" hidden>
-                <button class="btn" id="btn-cast-stop">停止</button>
-                <button class="btn" id="btn-cast-pause">暂停</button>
-                <button class="btn" id="btn-cast-resume">继续</button>
+                <label for="cast-volume">投送音量</label>
                 <input
                   type="range"
                   id="cast-volume"
@@ -364,13 +374,14 @@
                   max="100"
                   value="50"
                 />
+                <button class="btn" id="btn-cast-pause">暂停</button>
+                <button class="btn" id="btn-cast-resume">继续</button>
+                <button class="btn" id="btn-cast-stop">停止</button>
               </div>
             </div>
             <div class="cast-block glass">
-              <h2>网络共享挂载 (SMB)</h2>
-              <p class="muted">
-                挂载局域网共享文件夹后即可像本地目录一样扫描入库。
-              </p>
+              <h2><span data-icon="folder-input"></span>网络共享挂载 (SMB)</h2>
+              <div class="card-note"><span data-icon="circle-help"></span><span>挂载局域网共享文件夹后，就能像本地目录一样扫描入库。</span></div>
               <div class="mount-form">
                 <input
                   id="smb-path"
@@ -378,12 +389,9 @@
                   aria-label="SMB 共享路径"
                   placeholder="\\server\share 或 //server/share"
                 />
-                <button class="btn" id="btn-mount">挂载</button>
+                <button class="btn primary" id="btn-mount">挂载</button>
               </div>
-              <p class="muted small">
-                凭据通过环境变量提供（默认 SONORA_SMB_USER /
-                SONORA_SMB_PASS）。
-              </p>
+              <div class="card-note"><span data-icon="circle-help"></span><span>凭据走环境变量（SONORA_SMB_USER / SONORA_SMB_PASS），不会写进音乐库。</span></div>
               <div class="mount-list" id="mount-list"></div>
             </div>
           </div>
@@ -405,9 +413,17 @@
               选择喜欢的图片作为全局背景；图片会复制到应用目录，原图移动后仍可使用。
             </p>
             <div class="option-row"><label>随心换背景</label><button class="btn" id="set-background-pick">选择图片</button><button class="btn" id="set-background-clear">清除背景</button><span id="set-background-status" class="muted small"></span></div>
-            <div class="option-row"><label>动态壁纸</label><button class="btn" id="set-wallpaper-import">导入 Wallpaper Engine 壁纸</button><button class="btn" id="set-wallpaper-clear" disabled>清除动态壁纸</button><span id="set-wallpaper-status" class="muted small">尚未导入</span></div>
-            <p class="muted small">支持 Wallpaper Engine 的「视频」「图片」「场景」壁纸：选择创意工坊 content/431960 或 projects 文件夹后挑选。场景壁纸会解包并实时渲染平面与视差，粒子/脚本等复杂效果部分还原；web / application 类型依赖 Wallpaper Engine 运行时，暂不导入。视频需为 mp4 / webm，静音循环播放。</p>
-            <div class="option-row"><label for="set-opacity">窗口透明强度</label><input id="set-opacity" type="range" min="0" max="100" step="1" value="0" aria-describedby="opacity-hint"><output id="set-opacity-value">0%</output></div><p class="muted small" id="opacity-hint">从不透明逐渐过渡到半透明，前半段细调。</p>
+            <div class="option-row"><label>动态壁纸</label><button class="btn" id="set-wallpaper-panel" aria-expanded="true" aria-controls="wallpaper-rail">收起壁纸预览</button><span id="set-wallpaper-status" class="muted small">尚未导入</span></div>
+            <div class="option-row"><label>已隐藏的壁纸</label><button class="btn" id="set-wallpaper-blocklist">管理</button><span id="set-wallpaper-blocklist-status" class="muted small">没有被隐藏的壁纸</span></div>
+            <details class="setting-hint"><summary>支持哪些壁纸？</summary><p>支持 Wallpaper Engine 的「视频」「图片」「场景」壁纸：选择创意工坊 content/431960 或 projects 文件夹后挑选。场景壁纸会解包并实时渲染平面与视差，粒子/脚本等复杂效果部分还原；web / application 类型依赖 Wallpaper Engine 运行时，暂不导入。视频需为 mp4 / webm，静音循环播放。</p></details>
+            <div class="option-row dual-range-row">
+              <label class="range-field" for="set-opacity"><span>窗口透明强度</span><span class="range-line"><input id="set-opacity" type="range" min="0" max="100" step="1" value="0" aria-describedby="opacity-hint"><output id="set-opacity-value">0%</output></span></label>
+              <label class="range-field" for="set-wallpaper-blur"><span>壁纸毛玻璃</span><span class="range-line"><input id="set-wallpaper-blur" type="range" min="0" max="100" step="1" value="55" aria-describedby="blur-hint"><output id="set-wallpaper-blur-value">55%</output></span></label>
+            </div>
+            <div class="dual-range-hints" aria-hidden="true">
+              <span id="opacity-hint">越小越透明 · 前半段细调</span>
+              <span id="blur-hint">仅动态壁纸 · 越小越清晰</span>
+            </div>
             <div class="option-row"><label for="set-reduce-motion">减少动态效果</label><input id="set-reduce-motion" type="checkbox"></div>
             <h2>桌面歌词</h2><div class="option-row"><button class="btn" id="set-desktop-toggle">开启桌面歌词</button><select id="set-desktop-layout" aria-label="桌面歌词方向"><option value="horizontal">横向歌词</option><option value="vertical">竖向歌词</option></select><button class="btn" id="set-desktop-lock">锁定位置</button><button class="btn" id="set-desktop-through">点击穿透</button><button class="btn" id="set-desktop-reset">恢复屏内位置</button></div>
             <h2>音频</h2>
@@ -431,15 +447,32 @@
               >智能记忆：自动切到你手动选过的设备（如蓝牙耳机、USB DAC），陌生设备只提示不切换；总是切换：任何新设备接入即接管；仅手动切换：保持现状。独占失败会自动回共享并在条件满足时切回，无需手动来回切换。</p
             >
             <div class="option-row">
+              <label for="set-channel-mapping">声道映射</label>
+              <select id="set-channel-mapping">
+                <option value="auto">按设备自动</option>
+                <option value="stereo">始终立体声</option>
+              </select>
+            </div>
+            <p class="muted small" id="channel-mapping-hint"
+              >按设备自动：独占模式下，5.1 / 7.1 音源遇到同布局设备时逐声道直通，设备声道少于音源时按 ITU-R BS.775 下混；单声道会复制到全部声道。始终立体声：一律折成立体声，适合只有两只音箱或不确定设备能力时。共享模式始终立体声（Windows 混音器负责），改动会立刻重连输出。</p
+            >
+            <div class="option-row">
+              <label>卷积校正</label>
+              <button class="btn" id="set-fir-pick">选择脉冲响应</button>
+              <button class="btn" id="set-fir-apply">重新应用</button>
+              <button class="btn" id="set-fir-clear">关闭</button>
+              <span id="set-fir-status" class="muted small">未启用</span>
+            </div>
+            <p class="muted small" id="fir-hint"
+              >导入房间 / 耳机校正的 WAV 脉冲响应（PCM 16/24/32 位或 32 位浮点）。单声道 IR 套用到全部输出声道，多声道 IR 必须与输出声道数一致。校正跑在重采样之后、变速之前，频响峰值超过 0 dBFS 时会整体收增益防削波；切换曲目或 seek 会清空卷积历史，不会把上一段的声音拖进来。</p
+            >
+            <div class="option-row">
               <label for="set-viz">播放详情频谱</label>
               <input type="checkbox" id="set-viz" checked />
             </div>
-            <details class="settings-advanced"><summary>声音对照（进阶）</summary><h2>声音对照</h2><p class="muted small">FLAC 立体声声场需用同一首真实音乐与 Foobar2000 对照。先保持相同设备与音量、关闭 EQ 与交叉淡入，核对 Windows 单声道和设备增强。超过双声道的音频会明确拒绝播放，不做环绕声下混。</p><div class="option-row"><button class="btn" id="sound-output">Windows 输出设备</button><button class="btn" id="sound-mono">单声道设置</button><button class="btn" id="sound-enhancements">音效增强 / 设备属性</button></div></details>
+            <details class="settings-advanced"><summary>声音对照（进阶）</summary><h2>声音对照</h2><p class="muted small">FLAC 立体声声场需用同一首真实音乐与 Foobar2000 对照。先保持相同设备与音量、关闭 EQ 与交叉淡入，核对 Windows 单声道和设备增强。5.1 / 7.1 音源按上面的「声道映射」处理：设备支持且为独占时逐声道直通，否则按 BS.775 下混到立体声。</p><div class="option-row"><button class="btn" id="sound-output">Windows 输出设备</button><button class="btn" id="sound-mono">单声道设置</button><button class="btn" id="sound-enhancements">音效增强 / 设备属性</button></div></details>
             <h2>音乐文件夹</h2>
-            <div class="folder-list" id="folder-list"></div>
-            <div class="option-row">
-              <button class="btn" id="btn-add-folder">添加文件夹</button>
-            </div>
+            <div class="folder-explorer" id="folder-list"></div>
             <h2>关于</h2>
             <p class="muted small" id="about-info"></p>
           </div>
@@ -668,7 +701,11 @@
 
     <div id="drop-overlay" hidden><div>松开导入音频文件</div></div>
 
-    <div id="toast-root" role="status" aria-live="polite"></div>
+    <!-- toast 的折叠入口放在角色之外：aria-live 区域只承载提示本身，按钮不混进朗读流。 -->
+    <div id="toast-dock">
+      <div id="toast-backlog" hidden></div>
+      <div id="toast-root" role="status" aria-live="polite"></div>
+    </div>
 
     <script type="module" src="./js/main.js"></script>
   </body>

@@ -63,7 +63,7 @@ export async function openDecrypt(initialPaths = []) {
     finally { choosing = false; updateSelection(); }
   };
   const files = el("button", { class: "btn", onclick: () => choose(api.pickEncryptedFiles) }, "选择文件");
-  const folder = el("button", { class: "btn", onclick: () => choose(async () => { const p = await api.pickFolder(); return p ? [p] : []; }) }, "选择文件夹");
+  const folder = el("button", { class: "btn", onclick: () => choose(async () => { const p = await api.pickFolder("decrypt-folder"); return p ? [p] : []; }) }, "选择文件夹");
   const clear = el("button", { class: "btn", onclick: () => { paths = []; updateSelection(); } }, "清空选择");
   const modeSource = el("input", { type: "radio", name: "decrypt-output-mode", checked: true, onchange: () => updateModeUi() });
   const modeFixed = el("input", { type: "radio", name: "decrypt-output-mode", onchange: () => updateModeUi() });
@@ -79,7 +79,7 @@ export async function openDecrypt(initialPaths = []) {
   const destination = el("button", { class: "btn", onclick: async () => {
     if (busy || choosing || !modeFixed.checked) return;
     choosing = true; updateSelection();
-    try { const path = await api.pickFolder(); if (path) output.value = path; }
+    try { const path = await api.pickFolder("decrypt-output"); if (path) output.value = path; }
     catch (error) { toast(message(error), "error"); }
     finally { choosing = false; updateSelection(); }
   } }, "更改文件夹");

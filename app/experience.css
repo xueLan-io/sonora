@@ -49,7 +49,7 @@ body:not(:has(#view-settings.active)) #settings-nav .settings-tabs button[aria-s
 #settings-nav .settings-extra-nav { border-top:1px solid var(--border);margin-top:20px;padding-top:14px; }
 #settings-nav .icon { width:17px;height:17px;flex-shrink:0; }
 body.settings-open #main { padding:32px 44px; }
-body.settings-open #view-settings .settings-shell { display:block;max-width:920px;margin:20px 0;background:transparent; }
+body.settings-open #view-settings .settings-shell { display:block;max-width:none;margin:20px 0;background:transparent; }
 body.settings-open .settings-card { padding:10px 0 28px; }
 /* Settings is a hard-cut view switch: never animate the grid columns under it.
    Keep three explicit tracks so returning to a queue-open state interpolates again. */

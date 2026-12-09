@@ -1,4 +1,4 @@
-import { api, convertFileSrc } from "../api.js";
+import { api, convertFileSrc, coverSrc, bindCoverFallback } from "../api.js";
 import { $, el, fmtTime, openModal, closeModal, toast } from "../ui.js";
 import { artistCredits } from "../artist-credits.js";
 import { icon } from "../icons.js";
@@ -6,7 +6,8 @@ import { store, tracksByIds, artistInfoUsable } from "../store.js";
 import { navigate } from "../main.js";
 import { songList } from "./song-list.js";
 import { playFrom } from "./library-browser.js";
-import { arrive } from "../motion.js";
+import { markAdded, takeShared, sharedElement, stageShared, discardShared } from "../motion.js";
+import { openCoverGallery } from "../cover-gallery.js";
 
 let current = null, history = [];
 // 歌手页简介卡：手动编辑 + 在线获取（需要 artist_info 能力的插件），存 redb artist_meta。
@@ -84,19 +85,52 @@ function enter(type, group, remember = true, saved = null) {
       scroll: previousRoot?.scrollTop || 0 });
   }
   current = { type, group };
+  let focusSongsTab = null;
   const root = $(`#view-${type}`);
   root.querySelector(".shared-song-list")?.dispose?.();
   const tracks = tracksByIds(group.track_ids).sort((a, b) => (a.disc_no || 1) - (b.disc_no || 1) || (a.track_no || 0) - (b.track_no || 0) || a.title.localeCompare(b.title, "zh-Hans"));
-  const art = el("div", { class: `entity-art ${type}` }, icon(type === "artist" ? "user-round" : "disc-3"));
-  const cover = group.cover_path || tracks.find(t => t.cover_path)?.cover_path;
-  if (cover) art.append(el("img", { src: convertFileSrc(cover), alt: "", onerror: e => e.currentTarget.remove() }));
+  // 专辑封面取专辑内所有曲目自带的封面，按路径去重（同一张封面只留一张），
+  // 分组封面排在最前；只有一张时仍可点开放大查看。
+  const covers = [];
+  for (const path of [group.cover_path, ...tracks.map(t => t.cover_path)]) {
+    if (path && !covers.includes(path)) covers.push(path);
+  }
+  const art = el("div", { class: `entity-art ${type}${covers.length > 1 ? " gallery" : ""}` }, icon(type === "artist" ? "user-round" : "disc-3"));
+  if (covers.length) {
+    const image = el("img", { src: convertFileSrc(covers[0]), alt: "", onerror: e => e.currentTarget.remove() });
+    art.append(image);
+    if (type === "album") {
+      art.classList.add("cover-gallery-trigger");
+      art.tabIndex = 0;
+      art.setAttribute("role", "button");
+      art.setAttribute("aria-label", `查看专辑封面（共 ${covers.length} 张）`);
+      art.title = covers.length > 1 ? `点击查看 ${covers.length} 张封面` : "点击放大封面";
+      const open = () => openCoverGallery(covers, 0);
+      art.onclick = open;
+      art.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } };
+      if (covers.length > 1) art.append(el("span", { class: "entity-art-count" }, `1 / ${covers.length}`));
+    }
+  }
   root.replaceChildren(el("div", { class: "entity-top" }, el("button", { class: "icon-btn", "aria-label": "返回上一页", onclick: goBack }, icon("arrow-left")), el("span", { class: "muted small" }, type === "artist" ? "歌手" : "专辑")),
     el("header", { class: "entity-hero" }, art, el("div", { class: "entity-summary" },
       el("p", { class: "muted small" }, type === "artist" ? "本地音乐 · 歌手" : `本地音乐 · 专辑${group.year ? ` · ${group.year}` : ""}`),
       el("h1", {}, type === "artist" ? group.artist || "未知歌手" : group.album || "未知专辑"),
       type === "album" ? el("button", { class: "entity-link", dataset: { artist: group.artist } }, group.artist || "未知歌手") : null,
       el("p", { class: "muted" }, `${tracks.length} 首歌曲 · ${fmtTime(tracks.reduce((n, t) => n + t.duration_ms, 0))}`),
-      el("button", { class: "btn primary", disabled: !tracks.some(t => t.supported), onclick: () => playFrom(tracks, tracks.findIndex(t => t.supported)) }, icon("play"), "播放全部"))));
+      el("div", { class: "entity-hero-actions" },
+        el("button", { class: "btn primary", disabled: !tracks.some(t => t.supported), onclick: () => playFrom(tracks, tracks.findIndex(t => t.supported)) }, icon("play"), "播放全部"),
+        el("button", {
+          class: "icon-btn", "aria-label": "定位当前歌曲", title: "定位当前歌曲",
+          onclick: () => {
+            const id = store.player?.track?.id;
+            if (!id) { toast("当前没有播放中的歌曲"); return; }
+            const locate = () => { if (!list.locate(id)) toast(type === "artist" ? "当前歌曲不在这位歌手的歌曲里" : "当前歌曲不在这张专辑里"); };
+            if (focusSongsTab && document.querySelector("#artist-songs-tab")?.getAttribute("aria-selected") !== "true") {
+              focusSongsTab();
+              requestAnimationFrame(locate);
+            } else locate();
+          },
+        }, icon("locate-fixed"))))));
   const list = songList(tracks, { label: type === "artist" ? "歌手歌曲" : "专辑歌曲" });
   if (type === "artist") {
     const bioCard = buildBioCard(group.artist || "未知歌手");
@@ -106,7 +140,11 @@ function enter(type, group, remember = true, saved = null) {
       el("div", { class: "artist-albums" }, ...albums.map(a => {
         const art = el("span", { class: "artist-album-cover" }, icon("disc-3"));
         const image = a.cover_path || tracksByIds(a.track_ids).find(t => t.cover_path)?.cover_path;
-        if (image) art.append(el("img", { src: convertFileSrc(image), alt: "", loading: "lazy", onerror: event => event.target.remove() }));
+        if (image) {
+          const img = el("img", { src: coverSrc(image, 320), alt: "", loading: "lazy", decoding: "async" });
+          bindCoverFallback(img, image);
+          art.append(img);
+        }
         return el("button", { class: "artist-album-card", dataset: { album: a.album, albumArtist: a.artist } }, art,
           el("strong", { title: a.album }, a.album || "未知专辑"), el("small", { class: "muted" }, `${a.year ? `${a.year} · ` : ""}${a.track_ids.length} 首`));
       })));
@@ -114,10 +152,12 @@ function enter(type, group, remember = true, saved = null) {
     const tabs = el("div", { class: "artist-tabs", role: "tablist", "aria-label": "歌手内容" });
     const panels = [songs, discography, detail];
     const select = (index, focus = false) => {
+      focusSongsTab = () => select(0);
       panels.forEach((panel, i) => {
         const showing = panel.hidden && index === i;
         panel.hidden = index !== i;
-        if (showing) arrive(panel, { duration: 220, dy: 8 });
+        // 页内标签切换属于数据变化：只淡入新出现的面板，不重跑整屏编排。
+        if (showing) markAdded([panel]);
       });
       [...tabs.children].forEach((tab, i) => { tab.setAttribute("aria-selected", String(index === i)); tab.tabIndex = index === i ? 0 : -1; });
       if (focus) tabs.children[index].focus();
@@ -144,6 +184,10 @@ function enter(type, group, remember = true, saved = null) {
     root.append(list);
   }
   navigate(type);
+  // 共享元素：卡片封面从原位长成头图（不是新页面重新淡入）。目标头图全程可见，
+  // 幽灵层在其上方落位即移除；无暂存来源（返回、从播放页跳转）时什么都不做。
+  const stagedCover = saved?.scroll > 44 ? (discardShared(), null) : takeShared({ kind: "group" });
+  if (stagedCover && art.isConnected) sharedElement(stagedCover, art, { duration: 260 });
   if (saved) requestAnimationFrame(() => {
     if (!root.classList.contains("active")) return;
     root.scrollTop = saved.scroll;
@@ -177,6 +221,10 @@ export function initCollections() {
     event.preventDefault(); event.stopPropagation();
     // 从全屏听歌页点歌手/专辑：先收起全屏再跳页（与旧的直接绑定行为一致）。
     if (document.body.classList.contains("listening-open")) document.dispatchEvent(new CustomEvent("close-listening"));
-    if (artist) openArtist(artist.dataset.artist); else openAlbum(album.dataset.album, album.dataset.albumArtist);
+    if (artist) openArtist(artist.dataset.artist); else {
+      // 歌手页的专辑卡同样把头图带过去；纯文字链接没有封面，快照为空即退化为普通切换。
+      stageShared(album.querySelector(".artist-album-cover, .album-art") || album, { kind: "group" });
+      openAlbum(album.dataset.album, album.dataset.albumArtist);
+    }
   });
 }

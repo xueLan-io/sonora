@@ -47,9 +47,9 @@ export const api = {
   controlVideo: control => invoke("control_video", { control }),
   videoSnapshot: () => invoke("video_snapshot"),
   videoHistory: () => invoke("video_history"),
-  pickSubtitle: () => invoke("pick_subtitle"),
+  pickSubtitle: (purpose = "video-subtitle") => invoke("pick_subtitle", { purpose }),
   bindVideoSubtitle: (videoId, trackId, path) => invoke("bind_video_subtitle", { videoId, trackId, path }),
-  pickVideoFiles: () => invoke("pick_video_files"),
+  pickVideoFiles: (purpose = "video-files") => invoke("pick_video_files", { purpose }),
   indexVideoFiles: paths => invoke("index_video_files", { paths }),
   integrationStatus: () => invoke("integration_status"),
   registerPlayer: (audio, video) => invoke("register_player", { audio, video }),
@@ -57,26 +57,35 @@ export const api = {
   cleanupLegacy: () => invoke("cleanup_legacy"),
   openDefaultApps: () => invoke("open_default_apps"),
   formatCapabilities: () => invoke("format_capabilities"),
-  inspectLocalUpdate: () => invoke("inspect_local_update"),
+  inspectLocalUpdate: (purpose = "update-package") => invoke("inspect_local_update", { purpose }),
   installLocalUpdate: () => invoke("install_local_update"),
   localUpdateStatus: () => invoke("local_update_status"),
   startVideoCompat: path => invoke("start_video_compat", { path }),
   videoCompatProgress: () => invoke("video_compat_progress"),
   cancelVideoCompat: () => invoke("cancel_video_compat"),
   clearVideoCache: () => invoke("clear_video_cache"),
+  dataPackageInfo: () => invoke("data_package_info"),
+  exportDataPackage: (options, purpose = "data-package") => invoke("export_data_package", { options, purpose }),
+  importDataPackage: (purpose = "data-package") => invoke("import_data_package", { purpose }),
+  dataPackageProgress: () => invoke("data_package_progress"),
+  cancelDataPackage: () => invoke("cancel_data_package"),
+  openDataDir: () => invoke("open_data_dir"),
   searchCovers: (title, artist, album = "", durationMs = 0, source = "all") => invoke("search_covers", { title, artist, album, durationMs, source }),
   startMetadataBatch: (ids, kind, embed = false) => invoke("start_metadata_batch", { ids, kind, embed }),
   metadataBatchProgress: () => invoke("metadata_batch_progress"),
   cancelMetadataBatch: id => invoke("cancel_metadata_batch", { id }),
   setTrackCover: (id, url) => invoke("set_track_cover", { id, url }),
-  importTrackCover: id => invoke("import_track_cover", { id }),
-  pickCoverImage: () => invoke("pick_cover_image"),
+  importTrackCover: (id, purpose = "cover") => invoke("import_track_cover", { id, purpose }),
+  pickCoverImage: (purpose = "cover", title) => invoke("pick_cover_image", { purpose, title }),
+  setPlaylistCover: (id, source) => invoke("set_playlist_cover", { id, source }),
+  setPlaylistCoverFromTrack: (id, trackId) => invoke("set_playlist_cover_from_track", { id, trackId }),
+  clearPlaylistCover: (id) => invoke("clear_playlist_cover", { id }),
   setPlaylistTrackCover: (playlistId, trackId, source, force) => invoke("set_playlist_track_cover", { playlistId, trackId, source, force }),
   decryptInfo: () => invoke("decrypt_info"),
   getDecryptProgress: () => invoke("get_decrypt_progress"),
   startDecrypt: (paths, outputDir, autoImport) => invoke("start_decrypt", { paths, outputDir, autoImport }),
   cancelDecrypt: () => invoke("cancel_decrypt"),
-  pickEncryptedFiles: () => invoke("pick_encrypted_files"),
+  pickEncryptedFiles: (purpose = "decrypt-files") => invoke("pick_encrypted_files", { purpose }),
   getMissingTracks: () => invoke("get_missing_tracks"),
   repairLibrary: (folder) => invoke("repair_library", { folder }),
   tidyLibrary: (dirs, execute) => invoke("tidy_library", { dirs, execute }),
@@ -87,25 +96,30 @@ export const api = {
   getVideos: () => invoke("get_videos"),
   bindMv: (trackId, videoId) => invoke("bind_mv", { trackId, videoId }),
   forgetVideo: (id) => invoke("forget_video", { id }),
-  pickVideo: () => invoke("pick_video"),
+  pickVideo: (purpose = "video") => invoke("pick_video", { purpose }),
   videoThumbnail: (path) => invoke("video_thumbnail", { path }),
   setVideoThumbnail: (path, image) => invoke("set_video_thumbnail", { path, image }),
   resetVideoThumbnail: (path) => invoke("reset_video_thumbnail", { path }),
+  videoResolution: (path) => invoke("video_resolution", { path }),
   takeOpenFiles: () => invoke("take_open_files"),
   prepareVideo: (path) => invoke("prepare_video", { path }),
-  importBackground: () => invoke("import_background"),
+  importBackground: (purpose = "background") => invoke("import_background", { purpose }),
   appearanceStatus: () => invoke("appearance_status"),
   scanWallpapers: (root) => invoke("scan_wallpapers", { root }),
   importWallpaper: (folder) => invoke("import_wallpaper", { folder }),
+  removeWallpaperFile: (path) => invoke("remove_wallpaper_file", { path }),
+  removeSceneWallpaper: (id) => invoke("remove_scene_wallpaper", { id }),
   prepareScene: (folder) => invoke("prepare_scene_wallpaper", { folder }),
+  cacheReport: () => invoke("cache_report"),
+  cleanCache: (items) => invoke("clean_cache", { items }),
   setWindowOpacity: (value) => invoke("set_window_opacity", { value }),
   getSoundDiagnostics: () => invoke("get_sound_diagnostics"),
   openSoundSettings: (page) => invoke("open_sound_settings", { page }),
   setDesktopLyrics: (patch) => invoke("set_desktop_lyrics", { patch }),
   moveDesktopLyrics: () => invoke("move_desktop_lyrics"),
   openDesktopLyricsSettings: () => invoke("open_desktop_lyrics_settings"),
-  importLyrics: (id) => invoke("import_lyrics", { id }),
-  clipAudio: (id, startMs, endMs, sessionId = null) => invoke("clip_audio", { id, startMs, endMs, sessionId }),
+  importLyrics: (id, purpose = "lyrics-import") => invoke("import_lyrics", { id, purpose }),
+  clipAudio: (id, startMs, endMs, sessionId = null, purpose = "clip-export") => invoke("clip_audio", { id, startMs, endMs, sessionId, purpose }),
   openClipSession: id => invoke("open_clip_session", { id }),
   closeClipSession: sessionId => invoke("close_clip_session", { sessionId }),
   loadClipWaveform: sessionId => invoke("load_clip_waveform", { sessionId }),
@@ -124,8 +138,8 @@ export const api = {
   removeTrack: (id) => invoke("remove_track", { id }),
   removeFolder: (path) => invoke("remove_folder", { path }),
   relocateTrack: (id, folder) => invoke("relocate_track", { id, folder }),
-  pickFolder: () => invoke("pick_folder"),
-  pickFiles: () => invoke("pick_files"),
+  pickFolder: (purpose = "music-folder") => invoke("pick_folder", { purpose }),
+  pickFiles: (purpose = "music-files") => invoke("pick_files", { purpose }),
   reveal: (path) => invoke("reveal_in_file_manager", { path }),
   getScanProgress: () => invoke("get_scan_progress"),
   cancelScan: () => invoke("cancel_scan"),
@@ -162,7 +176,7 @@ export const api = {
   setSleepTimer: (seconds) => invoke("set_sleep_timer", { seconds }),
   getPlayerState: () => invoke("get_player_state"),
   getSpectrum: () => invoke("get_spectrum"),
-  exportAudioDiagnostics: (id) => invoke("export_audio_diagnostics", { id }),
+  exportAudioDiagnostics: (id, purpose = "audio-diagnostics") => invoke("export_audio_diagnostics", { id, purpose }),
   switchOutputMode: (exclusive) => invoke("switch_output_mode", { exclusive }),
   analyzeAudioLossless: (id) => invoke("analyze_audio_lossless", { id }),
 
@@ -195,8 +209,9 @@ export const api = {
   setLyricsDelay: (id, delayMs) => invoke("set_lyrics_delay", { id, delayMs }),
   getLyricsVersions: (id) => invoke("list_lyrics_versions", { id }),
   setLyricsChoice: (id, key) => invoke("set_lyrics_choice", { id, key }),
-  exportLyrics: (lyric) => invoke("export_lyrics", { lyric }),
-  saveExportFile: (name, data, binary = false) => invoke("save_export_file", { name, data, binary }),
+  deleteLyricsVersion: (id, key) => invoke("delete_lyrics_version", { id, key }),
+  exportLyrics: (lyric, purpose = "lyrics-export") => invoke("export_lyrics", { lyric, purpose }),
+  saveExportFile: (name, data, binary = false, purpose = "export-file") => invoke("save_export_file", { name, data, binary, purpose }),
   openExternalUrl: (url) => invoke("open_external_url", { url }),
   coverDataUrl: (path) => invoke("cover_data_url", { path }),
 
@@ -236,7 +251,7 @@ export const api = {
   pluginsHasCapability: (capability) => invoke("plugins_has_capability", { capability }),
   pluginsInfo: () => invoke("plugins_info"),
   pluginsToggle: (name, enabled) => invoke("plugins_toggle", { name, enabled }),
-  pluginsImport: () => invoke("plugins_import"),
+  pluginsImport: (purpose = "plugin") => invoke("plugins_import", { purpose }),
   pluginsOpenDir: () => invoke("plugins_open_dir"),
   getArtistMeta: (name) => invoke("get_artist_meta", { name }),
   setArtistMeta: (name, bio) => invoke("set_artist_meta", { name, bio }),
@@ -250,10 +265,58 @@ export const api = {
   eqCatalog: () => invoke("eq_catalog"),
   newUuid: () => invoke("new_uuid"),
   eqFrequencies: () => invoke("eq_frequencies"),
-  exportEqPresets: (profiles) => invoke("export_eq_presets", { profiles }),
-  importEqPresets: () => invoke("import_eq_presets"),
+  pickFirCorrection: (purpose = "fir-correction") => invoke("pick_fir_correction", { purpose }),
+  applyFirCorrection: (path) => invoke("apply_fir_correction", { path }),
+  clearFirCorrection: () => invoke("clear_fir_correction"),
+  firCorrectionStatus: () => invoke("fir_correction_status"),
+  exportEqPresets: (profiles, purpose = "eq-presets") => invoke("export_eq_presets", { profiles, purpose }),
+  importEqPresets: (purpose = "eq-presets") => invoke("import_eq_presets", { purpose }),
   setVizEnabled: (enabled) => invoke("set_viz_enabled", { enabled }),
   vizEnabled: () => invoke("viz_enabled"),
 };
 
 import * as ui from "./ui.js";
+
+/**
+ * 封面缩略图地址：`<covers>/x.jpg` → `<covers>/thumbs/x_<size>.jpg`。
+ * 只对封面缓存目录生效——旁车封面在音乐目录里，不能往那里写缩略图，
+ * 这类路径原样返回。缩略图由后端在保存封面时生成、启动时补齐历史文件。
+ * size 传 0 表示直接用原图（播放页、封面编辑器、专辑详情大图）。
+ */
+export function coverSrc(path, size = 0) {
+  if (!path) return "";
+  if (!size) return convertFileSrc(path);
+  const index = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (index < 0) return convertFileSrc(path);
+  const dir = path.slice(0, index + 1);
+  if (!/[\\/]covers[\\/]$/.test(dir)) return convertFileSrc(path);
+  const sep = path[index] === "\\" ? "\\" : "/";
+  const base = path.slice(index + 1).replace(/\.[^.]+$/, "");
+  return convertFileSrc(`${dir}thumbs${sep}${base}_${size}.jpg`);
+}
+
+/** 缩略图缺失/损坏时回退原图；原图也失败才移除，并通知调用方做去重。 */
+export function bindCoverFallback(img, path, onFail) {
+  img.addEventListener("error", () => {
+    if (img.dataset.coverFallback === "1") {
+      img.remove();
+      onFail?.();
+      return;
+    }
+    img.dataset.coverFallback = "1";
+    img.src = convertFileSrc(path);
+  });
+}
+
+/**
+ * 封面首次解码前保持透明，解码完成再淡入。
+ * 虚拟列表快速拖动时整屏都是新行，直接赋 src 会先露出底下的唱片图标再"啪"地换成封面，
+ * 视觉上就是一闪。淡入把那一下变成过渡，代价是 140ms 的 opacity 动画。
+ * 行缓存命中时元素已带 cover-loaded，重挂进 DOM 不会再淡一次。
+ */
+export function fadeInCover(img) {
+  img.classList.add("cover-fade");
+  const done = () => img.classList.add("cover-loaded");
+  if (img.complete && img.naturalWidth > 0) done();
+  else img.addEventListener("load", done, { once: true });
+}

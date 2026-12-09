@@ -11,7 +11,9 @@ import { fitCover, pixelTransform, parallaxOffset } from "./scene-math.js";
 
 const canvasId = "wallpaper-scene";
 /// 纹理长边上限：7680×4320 的原图直接上传要 132 MB，降到 4096 足够显示且省一大截显存。
-const MAX_TEXTURE_SIDE = 4096;
+const MAX_TEXTURE_SIDE = 3072;
+// 独立的提示/赞助图层（不是烤进主图的水印）。只匹配这些词，避免误删正文图层。
+const PROMO_LAYER = /(提示框|提示层|赞助|sponsor|preview|预览图|二维码|关注|打赏)/i;
 /// 动态壁纸不需要 60fps，30fps 的 CPU/GPU 占用明显更低。
 const FRAME_INTERVAL = 1000 / 30;
 
@@ -317,9 +319,13 @@ export async function restoreSceneWallpaper(mediaPath) {
 
   const items = [];
   const failed = [];
+  let hiddenPromo = 0;
   for (const layer of manifest.layers || []) {
     if (!layer.texture) continue;
     if (Number(layer.alpha) <= 0.01) continue;
+    // 作者常把「提示框 / 关注 / 赞助」做成独立小图层叠在画面上，自动剔除。
+    // 只匹配独立图层的名称；主图里烤进去的水印（如「…有水印横屏」）保留，否则整张壁纸会消失。
+    if (PROMO_LAYER.test(layer.name || "")) { hiddenPromo += 1; continue; }
     try {
       const loaded = await loadTexture(gl, join(layer.texture), maxSide);
       items.push({ layer, ...loaded });
@@ -327,6 +333,7 @@ export async function restoreSceneWallpaper(mediaPath) {
       failed.push(`${layer.name || layer.texture}: ${error.message || error}`);
     }
   }
+  if (hiddenPromo) console.info(`场景壁纸：已隐藏 ${hiddenPromo} 个提示/赞助图层`);
   if (failed.length) console.warn(`场景壁纸：${failed.length} 个图层未能加载`, failed.join("；"));
   if (!items.length) {
     gl.deleteBuffer(buffer);

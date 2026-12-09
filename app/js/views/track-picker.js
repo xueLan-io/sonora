@@ -1,13 +1,14 @@
-import { convertFileSrc } from "../api.js";
+import { coverSrc, bindCoverFallback } from "../api.js";
 import { el, openModal, closeModal, toast, bindListSearch, fmtTime } from "../ui.js";
 import { icon } from "../icons.js";
 import { store } from "../store.js";
+import { qualityBadge } from "../quality-badge.js";
 import { matches, sortTracks } from "../library-data.js";
 import { captureListFocus, restoreListFocus } from "../list-state.js";
 // Selection survives filtering and virtualization. Only visible rows are mounted.
 // 虚拟滚动行高固定，必须与 styles.css 中 .picker-row 的 height 保持一致。
 export const PICKER_ROW_HEIGHT = 64;
-const SORTS = [["title", "歌名"], ["album", "专辑"], ["duration_ms", "时长"], ["rating", "评分"]];
+const SORTS = [["title", "歌名"], ["album", "专辑"], ["duration_ms", "时长"], ["quality", "音质"], ["rating", "评分"]];
 const SORT_KEY = "sonora.pickerSort";
 // localStorage 键改名 resonance.* → sonora.*：旧值一次性搬移，保留用户排序偏好。
 if (localStorage.getItem(SORT_KEY) === null) {
@@ -37,18 +38,11 @@ export function coverArt(t, failedCovers) {
     { class: "track-art", "aria-hidden": true },
     el("span", { class: "cover-fallback" }, icon("disc-3")),
   );
-  if (t.cover_path && !failedCovers.has(t.cover_path))
-    art.append(
-      el("img", {
-        src: convertFileSrc(t.cover_path),
-        alt: "",
-        loading: "lazy",
-        onerror: (e) => {
-          failedCovers.add(t.cover_path);
-          e.currentTarget.remove();
-        },
-      }),
-    );
+  if (t.cover_path && !failedCovers.has(t.cover_path)) {
+    const img = el("img", { src: coverSrc(t.cover_path, 96), alt: "", loading: "lazy", decoding: "async" });
+    bindCoverFallback(img, t.cover_path, () => failedCovers.add(t.cover_path));
+    art.append(img);
+  }
   return art;
 }
 
@@ -128,7 +122,7 @@ export function pickTracks(title, onAdd, excluded = []) {
           el(
             "span",
             { class: "picker-name" },
-            el("span", { class: "picker-title", title: t.title }, t.title),
+            el("span", { class: "picker-title", title: t.title }, qualityBadge(t, 16), t.title),
             el("span", { class: "picker-artist" }, t.artist || "未知歌手"),
           ),
           el("span", { class: "picker-album muted", title: t.album }, t.album || "未知专辑"),

@@ -5,6 +5,7 @@ import { store } from "./store.js";
 import { updateSettings } from "./settings-state.js";
 import { navigate } from "./main.js";
 import { showFloating, closeFloating } from "./floating-panel.js";
+import { icon } from "./icons.js";
 import { DEFAULT_SHORTCUTS, shortcutFromEvent } from "./shortcut-capture.js";
 
 const state = () => store.audioPlayer || store.player || {};
@@ -132,7 +133,9 @@ export async function openSound(anchor) {
   showFloating("声音与输出", root, { anchor, onClose: () => document.removeEventListener("playback-state", paint), back: () => document.dispatchEvent(new CustomEvent("open-player-menu")) });
   try { await refresh(); } catch (error) { status.textContent = error.message || String(error); }
 }
-export function openBackground(anchor) {
+// 后台控制表单：`compact` 供播放器小窗使用，否则整页平铺进「后台与快捷键」分页。
+// 两处共用同一份录入逻辑，避免菜单里能改、分页里改不了的分裂。
+export function createBackgroundForm({ compact = false } = {}) {
   const config = { ...store.settings.global_shortcuts }, enabled = el("input", { type: "checkbox", checked: config.enabled });
   const close = el("input", { type: "checkbox", checked: store.settings.close_to_tray });
   const labels = { toggle: "播放 / 暂停", next: "下一首", previous: "上一首", show: "找回主窗", lyrics: "解除歌词穿透 / 解锁" };
@@ -170,19 +173,36 @@ export function openBackground(anchor) {
     save.disabled = true;
     try { await stop(); const global_shortcuts = { ...config, enabled: enabled.checked };
       await updateSettings({ close_to_tray: close.checked, global_shortcuts });
-      status.textContent = "已保存，设置已生效";
+      status.textContent = "后台与快捷键已保存";
     } catch (error) { status.textContent = error.message || String(error); } finally { save.disabled = false; }
   }, { class: "btn primary" });
-  const root = el("div", { class: "compact-form" },
-    el("label", { class: "compact-field" }, "关闭主窗时收至托盘", close),
-    el("label", { class: "compact-field" }, "启用播放与主窗快捷键", enabled),
-    el("section", { class: "compact-section" }, el("div", { class: "compact-section-title" }, "点击右侧，直接按下组合键"),
-      ...Object.entries(labels).map(([key, label]) => el("div", { class: "compact-field" }, el("span", {}, label), inputs[key]))),
-    el("p", { class: "muted small" }, "歌词恢复键始终启用。至少包含 Ctrl、Alt 或 Win；系统占用或重复时会提示，保存失败保留原设置。Windows 媒体键独立可用。"),
-    el("div", { class: "compact-buttons" }, save, button("恢复默认", async () => { await stop(); enabled.checked = false; Object.assign(config, DEFAULT_SHORTCUTS); for (const key of Object.keys(inputs)) inputs[key].textContent = config[key]; status.textContent = "已恢复默认，点击保存生效"; })), status);
+  const reset = button("恢复默认", async () => {
+    await stop(); enabled.checked = false; Object.assign(config, DEFAULT_SHORTCUTS);
+    for (const key of Object.keys(inputs)) inputs[key].textContent = config[key];
+    status.textContent = "已恢复默认，点击保存生效";
+  });
+  const closeRow = el("label", { class: "setting-row" },
+    el("span", { class: "setting-label" }, "关闭主窗时收至托盘", el("small", {}, "点关闭按钮后程序留在托盘，再从托盘菜单打开主窗或真正退出")), close);
+  const enabledRow = el("label", { class: "setting-row" },
+    el("span", { class: "setting-label" }, "启用播放与主窗快捷键", el("small", {}, "系统级按键，应用不在前台也能响应；媒体键独立可用")), enabled);
+  const shortcutGrid = el("div", { class: compact ? "compact-field" : "shortcut-grid" },
+    el("div", { class: "shortcut-row-head" }, el("span", {}, compact ? "点击右侧，直接按下组合键" : "点击按键，直接按下组合键")),
+    ...Object.entries(labels).map(([key, label]) => el("div", { class: "shortcut-row" },
+      el("span", {}, label, el("small", {}, key === "lyrics" ? "始终启用" : "至少含 Ctrl / Alt / Win")), inputs[key])));
+  const hint = el("p", { class: "muted small" }, "歌词恢复键始终启用；重复或系统占用的组合键会提示，保存失败保留原设置。");
+  const actions = el("div", { class: "card-actions" }, save, reset);
+  const root = el("div", { class: compact ? "compact-form" : "bg-form" },
+    closeRow, enabledRow, el("div", { class: "shortcut-section" }, shortcutGrid), hint, actions, status);
   document.addEventListener("keydown", capture, true); window.addEventListener("blur", blur);
-  showFloating("后台控制",root,{anchor,onClose:()=>{
-    disposed = true; document.removeEventListener("keydown",capture,true); window.removeEventListener("blur",blur);
-    stop().catch(error => toast(`快捷键恢复失败：${error.message || error}`,"error"));
-  }});
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    document.removeEventListener("keydown", capture, true); window.removeEventListener("blur", blur);
+    stop().catch(error => toast(`快捷键恢复失败：${error.message || error}`, "error"));
+  };
+  return { root, dispose, status };
+}
+export function openBackground(anchor) {
+  const form = createBackgroundForm({ compact: true });
+  showFloating("后台控制", form.root, { anchor, onClose: form.dispose });
 }
