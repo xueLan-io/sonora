@@ -19,7 +19,8 @@ const MAX_PNG_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10000;
 const MAX_MIPS: usize = 256;
 /// 裸 RGBA 贴图长边上限（与前端 scene-renderer 的 MAX_TEXTURE_SIDE 对齐）。
-const MAX_TEXTURE_SIDE: u32 = 4096;
+/// 3072 对 1080p / 1440p 画布足够；4096 会让一张 8K 壁纸的单层占到 64 MB。
+const MAX_TEXTURE_SIDE: u32 = 3072;
 
 /// TEX 解出的基础纹理（mip0），像素统一为 RGBA8888，交给 WebGL2 上传。
 #[derive(Debug, Clone, Serialize)]
@@ -92,6 +93,34 @@ struct MaterialRef {
     blend: String,
 }
 
+/// 因能力不足没有画出来的对象统计：用于告诉用户「这个壁纸为什么不会动 / 为什么不成人形」。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneSkipped {
+    #[serde(default)]
+    pub puppet: u32,
+    #[serde(default)]
+    pub particle: u32,
+    #[serde(default)]
+    pub text: u32,
+    #[serde(default)]
+    pub other: u32,
+}
+
+impl SceneSkipped {
+    fn total(&self) -> u32 {
+        self.puppet + self.particle + self.text + self.other
+    }
+    fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if self.puppet > 0 { parts.push(format!("{} 个骨骼部件", self.puppet)); }
+        if self.particle > 0 { parts.push(format!("{} 个粒子层", self.particle)); }
+        if self.text > 0 { parts.push(format!("{} 个文本层", self.text)); }
+        if self.other > 0 { parts.push(format!("{} 个其它层", self.other)); }
+        parts.join("、")
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneManifest {
@@ -108,6 +137,9 @@ pub struct SceneManifest {
     pub bloom: bool,
     pub layers: Vec<SceneLayer>,
     pub textures: Vec<SceneTextureRef>,
+    /// 未还原的对象统计（骨骼 / 粒子 / 文本 / 其它）。
+    #[serde(default)]
+    pub skipped: SceneSkipped,
     pub partial: bool,
     pub note: String,
 }
@@ -796,11 +828,25 @@ fn build_layers(
     pkg: &Pkg,
     texture_map: &[(String, String)],
     texture_dims: &[(String, [u32; 2])],
-) -> Vec<SceneLayer> {
+) -> (Vec<SceneLayer>, SceneSkipped) {
     let objects = parse_objects(scene, pkg);
     let mut layers = Vec::new();
+    let mut skipped = SceneSkipped::default();
     for (i, obj) in objects.iter().enumerate() {
-        let Some(mat) = obj.material.as_ref() else { continue };
+        let Some(mat) = obj.material.as_ref() else {
+            // 没有贴图的对象：容器不必统计，骨骼/粒子/文本才是用户看到的「没还原」。
+            let lower = obj.image.to_ascii_lowercase();
+            if lower.contains("models/") || lower.contains("puppet") {
+                skipped.puppet += 1;
+            } else if lower.contains("particles/") || lower.contains("particle") {
+                skipped.particle += 1;
+            } else if lower.contains("text") || lower.contains("font") {
+                skipped.text += 1;
+            } else if !obj.image.is_empty() {
+                skipped.other += 1;
+            }
+            continue;
+        };
         let (origin, scale, angle, alpha, visible) = compose(&objects, i);
         if !visible || alpha <= 0.001 {
             continue;
@@ -809,14 +855,20 @@ fn build_layers(
             .iter()
             .find(|(original, _)| original == &mat.texture)
             .map(|(_, out)| out.clone());
-        let Some(texture) = file else { continue };
+        let Some(texture) = file else {
+            skipped.other += 1;
+            continue;
+        };
         let base = obj.size.or_else(|| {
             texture_dims
                 .iter()
                 .find(|(name, _)| name == &mat.texture)
                 .map(|(_, d)| [d[0] as f32, d[1] as f32])
         });
-        let Some(base) = base else { continue };
+        let Some(base) = base else {
+            skipped.other += 1;
+            continue;
+        };
         // 负 scale 表示镜像，保留符号交给着色器翻转。
         let size = [base[0] * scale[0], base[1] * scale[1]];
         if size[0].abs() < 0.5 || size[1].abs() < 0.5 {
@@ -841,7 +893,7 @@ fn build_layers(
             color_key: obj.color_key.clone(),
         });
     }
-    layers
+    (layers, skipped)
 }
 
 /// 为一个 scene 壁纸准备运行时资源：解包到 data_dir/scenes/<id>/，写出 manifest.json 与纹理文件。
@@ -926,11 +978,20 @@ fn prepare_scene_sync(folder: &str, data_dir: &str) -> AppResult<SceneManifest> 
                 Err(_) => continue,
             }
         }
-        let layers = build_layers(&scene, &pkg, &texture_map, &texture_dims);
+        let (layers, skipped) = build_layers(&scene, &pkg, &texture_map, &texture_dims);
         let texture_refs: Vec<SceneTextureRef> = textures.iter().map(SceneTextureRef::from).collect();
         let manifest_path = out_dir.join("manifest.json");
+        let partial = skipped.total() > 0 || layers.is_empty();
+        let note = if skipped.total() == 0 {
+            "所有平面图层与色键已按原效果渲染；自定义着色器与脚本不支持".to_string()
+        } else {
+            format!(
+                "平面图层与色键已还原；未还原：{}（骨骼/粒子/文本需要专门的渲染器）",
+                skipped.summary()
+            )
+        };
         let manifest = SceneManifest {
-            version: 2,
+            version: 3,
             id,
             title,
             manifest_path: manifest_path.to_string_lossy().into_owned(),
@@ -941,8 +1002,9 @@ fn prepare_scene_sync(folder: &str, data_dir: &str) -> AppResult<SceneManifest> 
             bloom,
             layers,
             textures: texture_refs,
-            partial: true,
-            note: "平面图层、色键与视频贴图按真实效果渲染；文本层、粒子、自定义着色器与脚本按能力降级".into(),
+            skipped,
+            partial,
+            note,
         };
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| AppError::Decode(format!("manifest 序列化失败：{e}")))?;
@@ -951,9 +1013,63 @@ fn prepare_scene_sync(folder: &str, data_dir: &str) -> AppResult<SceneManifest> 
     }
 }
 
+/// 删除一个场景壁纸的解包目录；只允许删 `data/scenes` 下的**一级目录**。
+/// 目录整体移入回收站（不可用时退回 data/.trash），源包仍在创意工坊，可重新导入。
+#[tauri::command]
+pub fn remove_scene_wallpaper(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    remove_scene_dir(&state.data_dir, &id).map_err(AppError::Other)
+}
+
+/// 同步实现，命令与测试共用；校验顺序：单段名字 → 一级子目录 → 真实位于 scenes 根内。
+fn remove_scene_dir(data_dir: &Path, id: &str) -> Result<(), String> {
+    let id = id.trim();
+    if id.is_empty() || id.chars().count() > 128 {
+        return Err("场景 id 无效".into());
+    }
+    if id == "." || id == ".." || id.contains(['/', '\\']) || id.contains(':') {
+        return Err("只能删除场景缓存下的一级目录".into());
+    }
+    let root = data_dir.join("scenes");
+    let target = root.join(id);
+    let root = std::fs::canonicalize(&root).map_err(|e| format!("无法读取场景缓存目录：{e}"))?;
+    let target =
+        std::fs::canonicalize(&target).map_err(|e| format!("场景解包结果不存在：{e}"))?;
+    // 建链（junction/symlink）会把删除引到 scenes 之外，前缀校验对 canonical 结果生效。
+    if target.parent() != Some(root.as_path()) {
+        return Err("只能删除场景缓存下的一级目录".into());
+    }
+    if !target.is_dir() {
+        return Err("场景缓存不是目录".into());
+    }
+    crate::util::discard(data_dir, &target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_removal_only_touches_first_level_directories() {
+        let root = std::env::temp_dir().join(format!("sonora-scene-rm-{}", crate::util::new_id()));
+        let data = root.join("data");
+        let scene = data.join("scenes").join("2920360563");
+        std::fs::create_dir_all(scene.join("textures")).unwrap();
+        std::fs::write(scene.join("manifest.json"), b"{}").unwrap();
+        std::fs::create_dir_all(data.join("backgrounds")).unwrap();
+        std::fs::write(data.join("backgrounds/x.png"), b"png").unwrap();
+
+        // 空名、穿越、多级路径、盘符一律拒绝，且不能碰到 scenes 之外的文件。
+        for bad in ["", "..", "../backgrounds", r"..\backgrounds", "2920360563/textures", r"C:\Windows"] {
+            assert!(remove_scene_dir(&data, bad).is_err(), "{bad} 不该被接受");
+        }
+        assert!(data.join("backgrounds/x.png").is_file());
+
+        remove_scene_dir(&data, "2920360563").unwrap();
+        assert!(!scene.exists(), "解包目录应被移走");
+        assert!(data.join("backgrounds/x.png").is_file(), "场景之外的壁纸缓存不能被牵连");
+        assert!(remove_scene_dir(&data, "2920360563").is_err(), "已删除的目录应报错，而不是静默成功");
+        std::fs::remove_dir_all(root).ok();
+    }
 
     #[test]
     fn lz4_decompresses_literal_and_match() {

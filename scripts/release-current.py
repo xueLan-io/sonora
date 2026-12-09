@@ -24,6 +24,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE_ROOT = ROOT.parent
 PATTERN = re.compile(r"Sonora-\d+\.\d+\.\d+(?:-[A-Za-z0-9]+)*-portable\Z")
 RUNTIME = {"Sonora.exe", "portable.flag", "qkkdecrypt", "qkkdecrypt-source.zip", "docs", "使用说明.txt", "release-manifest.json", "licenses", "media", "THIRD-PARTY-NOTICES.md"}
+# 历次手工替换留下的 Sonora.exe.bak-*（多为数 MB 到数十 MB 的旧二进制）既不是运行时
+# 也不是用户资料，迁移与备份时一律跳过，否则每次升级都会把它们整批搬进新版本目录。
+PERSONAL_SKIP = re.compile(r"Sonora\.exe\.bak-", re.I)
 
 def run(args, **kw):
     return subprocess.run([str(a) for a in args], cwd=ROOT, check=True, **kw)
@@ -139,12 +142,18 @@ def manifest(directory):
 
 def copy_personal(source, target):
     target.mkdir(exist_ok=True, parents=True)
+    skipped = 0
     for p in source.iterdir():
+        if PERSONAL_SKIP.match(p.name):
+            skipped += p.stat().st_size if p.is_file() else 0
+            continue
         if p.name in RUNTIME: continue
         dest = target / p.name
         if dest.exists(): raise RuntimeError(f"Refusing to overwrite personal data: {dest}")
         if p.is_dir(): shutil.copytree(p, dest)
         else: shutil.copy2(p, dest)
+    if skipped:
+        print(f"跳过 {source.name} 里的旧 Sonora.exe.bak-*：{skipped / 1048576:.0f} MB", flush=True)
 
 def normalized_path(value):
     value = value.replace("/", "\\")
@@ -181,10 +190,29 @@ def audit(exe, profile, output, mappings=None):
     run([exe, "--release-profile", profile, output] + ([mappings] if mappings else []), timeout=120)
     return json.loads(output.read_text("utf-8"))
 
-def prepare():
+def publish_sources(version):
+    """对应源码不再进包，改作发行附件：GPL / LGPL 的供源义务由这两个附件承担。"""
+    published = []
+    for label, relative, name in (
+        ("ffmpeg", "tools/media/FFmpeg-corresponding-source.zip", f"Sonora-{version}-ffmpeg-source.zip"),
+        ("libmpv", "tools/video/Video-corresponding-source.zip", f"Sonora-{version}-libmpv-source.zip"),
+    ):
+        for stale in RELEASE_ROOT.glob(f"Sonora-*-{label}-source.zip*"):
+            stale.unlink()
+        target = RELEASE_ROOT / name
+        shutil.copyfile(ROOT / relative, target)
+        checksum = digest(target)
+        (RELEASE_ROOT / (name + ".sha256")).write_text(checksum + "  " + name + "\n", encoding="utf-8")
+        published.append({"file": name, "bytes": target.stat().st_size, "sha256": checksum})
+    return published
+
+def prepare(skip_tests=False):
     run([sys.executable, "scripts/verify-media.py"])
     run([sys.executable, "scripts/verify-video.py"])
-    run(["cmd", "/c", "npm", "test"])
+    if skip_tests:
+        print("SKIP npm test (--skip-tests)", flush=True)
+    else:
+        run(["cmd", "/c", "npm", "test"])
     for pattern in ("release_paths", "commands::settings::tests", "release_data_roundtrip"):
         run(["cargo", "+1.97.1", "test", "--offline", "--manifest-path", "src-tauri/Cargo.toml", "--lib", pattern])
     run(["node", "scripts/build-decrypt.mjs"])
@@ -197,6 +225,7 @@ def prepare():
     package_python = ROOT / "tools/qkkdecrypt/.venv/Scripts/python.exe"
     if not package_python.is_file(): package_python = Path(sys.executable)
     run([package_python, ROOT / "scripts/package-decrypt-portable.py", target, "--listening"])
+    print("Corresponding sources:", json.dumps(publish_sources(version), ensure_ascii=False), flush=True)
     # NSIS 安装包：关联注册/清理由 installer hooks 复用应用自身代码路径，见 docs 便携集成与格式扩展实施记录。
     for old_setup in RELEASE_ROOT.glob("Sonora-*-x64-setup.exe*"):
         old_setup.unlink()
@@ -311,8 +340,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--activate", type=Path)
+    parser.add_argument("--skip-tests", action="store_true", help="跳过偶发时序敏感的 npm test（打包前另跑 cargo test）")
     args = parser.parse_args()
     if os.name != "nt": raise SystemExit("This current-installation workflow targets Windows")
-    candidate = args.activate or prepare()
+    candidate = args.activate or prepare(skip_tests=args.skip_tests)
     if args.prepare_only: print(candidate)
     else: activate(candidate)

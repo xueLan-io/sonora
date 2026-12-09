@@ -91,6 +91,16 @@ mod imp {
     /// 恢复并显示窗口：先 `SetIsVisible(true)` + `Resume`（若已挂起），
     /// 随后才 `show()` + `set_focus()`（FIFO 保证顺序）。
     pub fn show_resumed(window: &WebviewWindow) {
+        show_impl(window, true);
+    }
+
+    /// 同 `show_resumed`，但不抢焦点：只要求窗口回到可见。
+    /// 「收回 MV 小窗」用这个——用户可能正在别的程序里，不该被主窗顶到前台。
+    pub fn show_resumed_unfocused(window: &WebviewWindow) {
+        show_impl(window, false);
+    }
+
+    fn show_impl(window: &WebviewWindow, focus: bool) {
         let label = window.label().to_string();
         if let Ok(mut map) = desired().lock() {
             map.insert(label.clone(), false);
@@ -102,7 +112,9 @@ mod imp {
         let task = window.clone();
         let _ = runner.run_on_main_thread(move || {
             let _ = task.show();
-            let _ = task.set_focus();
+            if focus {
+                let _ = task.set_focus();
+            }
         });
     }
 
@@ -191,10 +203,32 @@ mod imp {
             .and_then(|map| map.get(label).copied())
             .unwrap_or(false)
     }
+
+    /// 只调内存目标等级，不动可见性、不挂起（ICoreWebView2_19）。
+    ///
+    /// 与 `hide_suspended` 是两条互斥的路：那条走「先挂起后隐藏」，用于真正
+    /// 不需要渲染的窗口；这条用于**窗口还在、只是被别的应用盖满**的主窗 ——
+    /// 脚本继续跑、布局照旧，但 Chromium 会丢掉图像解码缓存、把空闲页换出，
+    /// 回到前台再置 Normal。可见时绝不调用，否则滚动会重新缺页。
+    pub fn set_memory_low(window: &WebviewWindow, low: bool) {
+        let label = window.label().to_string();
+        let level = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        let _ = window.with_webview(move |webview| {
+            let controller = webview.controller();
+            let webview = unsafe { controller.CoreWebView2() };
+            if let Ok(webview) = webview {
+                set_memory_target(&webview, &label, level);
+            }
+        });
+    }
 }
 
 #[cfg(windows)]
-pub use imp::{hide_suspended, show_resumed};
+pub use imp::{hide_suspended, set_memory_low, show_resumed, show_resumed_unfocused};
 #[cfg(windows)]
 #[cfg(test)]
 use imp::desired_state;
@@ -209,12 +243,16 @@ mod imp {
         let _ = window.show();
         let _ = window.set_focus();
     }
+    pub fn show_resumed_unfocused(window: &WebviewWindow) {
+        let _ = window.show();
+    }
+    pub fn set_memory_low(_window: &WebviewWindow, _low: bool) {}
     pub fn desired_state(_label: &str) -> bool {
         false
     }
 }
 #[cfg(not(windows))]
-pub use imp::{hide_suspended, show_resumed};
+pub use imp::{hide_suspended, set_memory_low, show_resumed, show_resumed_unfocused};
 #[cfg(not(windows))]
 #[cfg(test)]
 use imp::desired_state;

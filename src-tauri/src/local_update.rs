@@ -36,8 +36,12 @@ pub struct Manifest {
     pub min_version: String,
     pub notes: String,
     pub files: Vec<UpdateFile>,
+    /// 调试包：允许与当前同版本重装（源码 EXE 自报版本与清单一致即可）。
+    /// 默认 false，旧的正式清单没有该字段也能正常解析。
+    #[serde(default)]
+    pub dev: bool,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Job {
     pub target: PathBuf,
     pub stage: PathBuf,
@@ -141,7 +145,10 @@ pub fn verify(stage: &Path, current: &str) -> Result<Manifest, String> {
     {
         return Err("产品或平台不匹配，需要 Sonora Windows x64 更新包".into());
     }
-    if version(&manifest.version)? <= version(current)? {
+    // 调试包允许同版本重装：源码 EXE 自报版本与清单一致，启动校验照样通过，
+    // 不必再靠 dev-update --version 徒增版本号（那会造成自报版本与清单不符）。
+    // 正式包仍严格要求版本号大于当前。
+    if !manifest.dev && version(&manifest.version)? <= version(current)? {
         return Err("只能安装比当前版本更新的包".into());
     }
     if version(&manifest.min_version)? > version(current)? {
@@ -155,7 +162,8 @@ pub fn verify(stage: &Path, current: &str) -> Result<Manifest, String> {
     }
     let mut seen = HashSet::new();
     let mut total = 0u64;
-    for file in &manifest.files {
+    let checked = manifest.files.len();
+    for (index, file) in manifest.files.iter().enumerate() {
         let root = file.path.split('/').next().unwrap_or("");
         if !safe_relative(&file.path)
             || !RUNTIME.contains(&root)
@@ -166,6 +174,8 @@ pub fn verify(stage: &Path, current: &str) -> Result<Manifest, String> {
         let path = stage.join("payload").join(&file.path);
         let m = fs::metadata(&path).map_err(err)?;
         total = total.checked_add(m.len()).ok_or("更新包过大")?;
+        // 大包逐个文件算哈希要几十秒，把进度写给过渡窗口（应用进程里没有进度文件，这里是空操作）。
+        crate::update_progress::report("prepare", index + 1, checked, format!("校验 {}", file.path));
         if !m.is_file()
             || m.len() != file.size
             || total > 2 * 1024 * 1024 * 1024
@@ -227,20 +237,24 @@ pub fn extract(archive: &Path, stage: &Path) -> Result<(), String> {
 #[tauri::command]
 pub async fn inspect_local_update(
     updates: State<'_, Updates>,
+    state: State<'_, crate::state::AppState>,
 ) -> Result<Option<serde_json::Value>, String> {
     // Keep a single prepared package. Cancellation deliberately invalidates the previous selection.
     {
         let mut state = updates.0.lock().map_err(err)?;
         *state = None;
     }
-    let prepared = tauri::async_runtime::spawn_blocking(|| {
-        let Some(path) = rfd::FileDialog::new()
+    let db = state.db.clone();
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        let purpose = crate::dialog_dirs::UPDATE_PACKAGE;
+        let Some(path) = crate::dialog_dirs::dialog(&db, purpose)
             .set_title("选择 Sonora 本地更新包")
             .add_filter("Sonora 更新包", &["zip"])
             .pick_file()
         else {
             return Ok(None);
         };
+        crate::dialog_dirs::remember(&db, purpose, &path);
         let stage = std::env::temp_dir().join(format!("sonora-update-{}", crate::util::new_id()));
         if let Err(error) = extract(&path, &stage) {
             let _ = fs::remove_dir_all(&stage);
@@ -284,6 +298,9 @@ pub fn install_local_update(
     app: tauri::AppHandle,
     updates: State<'_, Updates>,
 ) -> Result<(), String> {
+    if app.state::<crate::data_package::DataPackageJobs>().active() {
+        return Err("请先等待资料包导出/恢复完成".into());
+    }
     if app.state::<crate::decrypt::DecryptJobs>().snapshot().active {
         return Err("请先等待音乐解密完成或取消任务".into());
     }
@@ -354,18 +371,54 @@ pub fn install_local_update(
     Ok(())
 }
 
+/// 复制目录时顺带汇报进度；stats 为空时与普通 copy_tree 完全一致。
+struct CopyStats {
+    phase: &'static str,
+    done: usize,
+    total: usize,
+}
+
+impl CopyStats {
+    fn new(phase: &'static str, total: usize) -> Self {
+        Self { phase, done: 0, total }
+    }
+
+    fn tick(&mut self, source: &Path) {
+        self.done += 1;
+        let name = source.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        crate::update_progress::report(
+            self.phase,
+            self.done,
+            self.total,
+            format!("{} / {} 个文件 · {}", self.done, self.total, name),
+        );
+    }
+}
+
 fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
+    copy_tree_inner(source, target, None)
+}
+
+fn copy_tree_tracked(source: &Path, target: &Path, phase: &'static str, total: usize) -> Result<(), String> {
+    let mut stats = CopyStats::new(phase, total);
+    copy_tree_inner(source, target, Some(&mut stats))
+}
+
+fn copy_tree_inner(source: &Path, target: &Path, mut stats: Option<&mut CopyStats>) -> Result<(), String> {
     no_links(source)?;
     if source.is_dir() {
         fs::create_dir_all(target).map_err(err)?;
         for entry in fs::read_dir(source).map_err(err)? {
             let p = entry.map_err(err)?.path();
-            copy_tree(&p, &target.join(p.file_name().ok_or("文件名缺失")?))?
+            copy_tree_inner(&p, &target.join(p.file_name().ok_or("文件名缺失")?), stats.as_deref_mut())?
         }
     } else {
         fs::copy(source, target).map_err(err)?;
         if hash(source)? != hash(target)? {
             return Err("备份/复制校验失败".into());
+        }
+        if let Some(stats) = stats.as_deref_mut() {
+            stats.tick(source);
         }
     }
     Ok(())
@@ -428,10 +481,15 @@ pub fn apply(job: &Job, simulate_failure: bool) -> Result<PathBuf, String> {
     }
     let backup = backup_root.join(&id);
     fs::create_dir(&backup).map_err(err)?;
+    crate::update_progress::set_backup(&backup);
     let runtime = backup.join("runtime");
     fs::create_dir(&runtime).map_err(err)?;
     if target.join("data").exists() {
-        copy_tree(&target.join("data"), &backup.join("data"))?
+        let data = target.join("data");
+        let files = count_files(&data)?;
+        crate::update_progress::report_now("backup", 0, files, "正在备份资料");
+        copy_tree_tracked(&data, &backup.join("data"), "backup", files)?;
+        crate::update_progress::report_now("backup", files, files, format!("资料已备份（{files} 个文件）"));
     }
     let next = target.join(format!(".sonora-next-{id}"));
     fs::create_dir(&next).map_err(err)?;
@@ -440,8 +498,16 @@ pub fn apply(job: &Job, simulate_failure: bool) -> Result<PathBuf, String> {
         .filter(|r| job.stage.join("payload").join(r).exists())
         .copied()
         .collect();
+    // manifest.files 就是 payload 的全部文件数，用它做替换阶段的进度分母。
+    let payload_files = manifest.files.len();
+    crate::update_progress::report_now("replace", 0, payload_files, "正在准备新版程序文件");
+    let mut stats = CopyStats::new("replace", payload_files);
     for root in &roots {
-        copy_tree(&job.stage.join("payload").join(root), &next.join(root))?;
+        copy_tree_inner(
+            &job.stage.join("payload").join(root),
+            &next.join(root),
+            Some(&mut stats),
+        )?;
         let path = target.join(root);
         if path.exists() {
             no_links(&path)?
@@ -450,7 +516,7 @@ pub fn apply(job: &Job, simulate_failure: bool) -> Result<PathBuf, String> {
     let mut moved = Vec::new();
     let mut installed = Vec::new();
     let transaction = (|| {
-        for root in &roots {
+        for (index, root) in roots.iter().enumerate() {
             let path = target.join(root);
             if path.exists() {
                 fs::rename(&path, runtime.join(root)).map_err(err)?;
@@ -459,12 +525,19 @@ pub fn apply(job: &Job, simulate_failure: bool) -> Result<PathBuf, String> {
             if simulate_failure && !installed.is_empty() {
                 return Err("模拟文件占用".into());
             }
+            crate::update_progress::report(
+                "replace",
+                payload_files,
+                payload_files,
+                format!("替换程序文件 · {}（{}/{}）", root, index + 1, roots.len()),
+            );
             fs::rename(next.join(root), &path).map_err(err)?;
             installed.push(*root);
         }
         Ok::<_, String>(())
     })();
     if let Err(error) = transaction {
+        crate::update_progress::report_now("rollback", 0, 0, "替换失败，正在回退");
         let mut failures = Vec::new();
         for root in installed.iter().rev() {
             let p = target.join(root);
@@ -561,73 +634,123 @@ pub fn startup_ready() {
         }
     }
 }
-pub fn helper(job_path: &Path) -> Result<(), String> {
-    let job: Job = serde_json::from_slice(&fs::read(job_path).map_err(err)?).map_err(err)?;
+/// 开始启动新版并等它的就绪标记：PID 与版本都要对上，避免把“旧版又被拉起来”当成成功。
+fn wait_for_new_version(job: &Job, ready: &Path) -> Result<(), String> {
+    let mut child = restart(&job.target, true)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        if child.try_wait().map_err(err)?.is_some() {
+            return Err("新版启动时退出".into());
+        }
+        if let Ok(bytes) = fs::read(ready) {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                if v["pid"].as_u64() == Some(child.id() as u64)
+                    && v["version"].as_str() == Some(&job.version)
+                {
+                    return Ok(());
+                }
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            return Err("新版未完成启动检查".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+}
+
+/// 更新主流程：等待旧版退出 → 校验/备份/替换 → 启动新版并等就绪；失败则整段回退。
+fn perform_update(job: &Job) -> Result<PathBuf, String> {
     #[cfg(windows)]
-    wait_parent(job.parent_pid)?;
+    {
+        crate::update_progress::report_now("prepare", 0, 0, "等待旧版退出并释放文件");
+        wait_parent(job.parent_pid)?;
+    }
     // WebView children may release profile files slightly later than the main process.
     std::thread::sleep(std::time::Duration::from_millis(1500));
-    let mut result = apply(&job, false);
-    if let Ok(backup) = &result {
-        let backup = backup.clone();
-        let ready = job.target.join(".sonora-update-ready.json");
-        if ready.exists() {
-            no_links(&ready)?;
-            fs::remove_file(&ready).map_err(err)?;
-        }
-        let started: Result<(), String> = (|| {
-            let mut child = restart(&job.target, true)?;
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            loop {
-                if child.try_wait().map_err(err)?.is_some() {
-                    return Err("新版启动时退出".into());
-                }
-                if let Ok(bytes) = fs::read(&ready) {
-                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                        if v["pid"].as_u64() == Some(child.id() as u64)
-                            && v["version"].as_str() == Some(&job.version)
-                        {
-                            return Ok(());
-                        }
-                    }
-                }
-                if std::time::Instant::now() > deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
-                    return Err("新版未完成启动检查".into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(150));
-            }
-        })();
-        if let Err(error) = started {
-            // An early exit can leave WebView profile handles alive briefly too.
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            result = match rollback_installed(&job, &backup) {
-                Ok(()) => Err(format!(
-                    "{error}，程序与资料已回退。备份：{}",
-                    backup.display()
-                )),
-                Err(rollback) => Err(format!(
-                    "{error}；回退需手动恢复 {}：{rollback}",
-                    backup.display()
-                )),
-            };
-        }
+    let backup = apply(job, false)?;
+    let ready = job.target.join(".sonora-update-ready.json");
+    if ready.exists() {
+        no_links(&ready)?;
+        fs::remove_file(&ready).map_err(err)?;
     }
+    crate::update_progress::report_now("start", 1, 1, "正在启动新版并等待就绪");
+    if let Err(error) = wait_for_new_version(job, &ready) {
+        // An early exit can leave WebView profile handles alive briefly too.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        crate::update_progress::report_now("rollback", 0, 0, "新版未就绪，正在回退");
+        return match rollback_installed(job, &backup) {
+            Ok(()) => Err(format!(
+                "{error}，程序与资料已回退。备份：{}",
+                backup.display()
+            )),
+            Err(rollback) => Err(format!(
+                "{error}；回退需手动恢复 {}：{rollback}",
+                backup.display()
+            )),
+        };
+    }
+    Ok(backup)
+}
+
+/// 在 helper 的更新线程里跑完整流程：写结果文件、把结局交给过渡窗口。
+fn run_update(job: Job) -> Result<(), String> {
+    let result = perform_update(&job);
     let report = match &result {
         Ok(backup) => serde_json::json!({"ok":true,"version":job.version,"backup":backup}),
         Err(error) => serde_json::json!({"ok":false,"error":error}),
     };
-    fs::write(
-        job.target.join(".sonora-update-result.json"),
-        serde_json::to_vec_pretty(&report).map_err(err)?,
-    )
-    .map_err(err)?;
-    if result.is_err() {
+    let written = serde_json::to_vec_pretty(&report)
+        .map_err(err)
+        .and_then(|bytes| fs::write(job.target.join(".sonora-update-result.json"), bytes).map_err(err));
+    // 先告诉窗口结局，再回写结果文件：窗口的 15 秒倒计时从这一刻开始。
+    match &result {
+        Ok(_) => crate::update_progress::complete(),
+        Err(error) => crate::update_progress::fail(error.clone()),
+    }
+    written?;
+    result.map(|_| ())
+}
+
+pub fn helper(job_path: &Path) -> Result<(), String> {
+    let job: Job = serde_json::from_slice(&fs::read(job_path).map_err(err)?).map_err(err)?;
+    let progress_path = job.stage.join(crate::update_progress::FILE);
+    crate::update_progress::attach(progress_path.clone());
+    crate::update_progress::report_now("prepare", 0, 0, "正在准备更新");
+    // 窗口在本线程建、也在本线程跑消息循环；更新本身放到工作线程，互不阻塞。
+    let window = crate::update_window::open(&progress_path);
+    let worker_job = job.clone();
+    let worker = std::thread::spawn(move || {
+        // 线程 panic 也要给出结局，否则窗口会一直挂着等不到关闭条件。
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_update(worker_job))) {
+            Ok(result) => result,
+            Err(_) => {
+                crate::update_progress::fail("更新进程异常退出");
+                Err("更新进程异常退出".to_string())
+            }
+        }
+    });
+    if let Some(window) = window.as_ref() {
+        window.run();
+    }
+    let outcome = match worker.join() {
+        Ok(result) => result,
+        Err(_) => {
+            if let Some(window) = window.as_ref() {
+                window.close();
+            }
+            crate::update_progress::fail("更新线程异常退出");
+            Err("更新线程异常退出".to_string())
+        }
+    };
+    crate::update_progress::detach();
+    // 只有“更新确实没成功”才把旧版拉回来；成功后结果文件写失败也不该再起一个实例。
+    if outcome.is_err() && !crate::update_progress::outcome().done {
         restart(&job.target, false)?;
     }
-    result.map(|_| ())
+    outcome
 }
 
 #[cfg(test)]

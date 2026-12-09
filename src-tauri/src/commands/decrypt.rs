@@ -23,12 +23,16 @@ pub fn cancel_decrypt(jobs: State<'_, DecryptJobs>) {
 
 #[tauri::command]
 pub fn start_decrypt(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     jobs: State<'_, DecryptJobs>,
     paths: Vec<String>,
     output_dir: Option<String>,
     auto_import: bool,
 ) -> AppResult<String> {
+    if let Err(message) = crate::data_package::ensure_not_packaging(&app) {
+        return Err(crate::error::AppError::Invalid(message));
+    }
     let backend = decrypt::backend_path().ok_or_else(|| {
         AppError::NotFound("未找到解密后台，请使用包含 qkkdecrypt 文件夹的完整便携包".into())
     })?;
@@ -51,9 +55,14 @@ pub fn start_decrypt(
 }
 
 #[tauri::command]
-pub async fn pick_encrypted_files() -> AppResult<Vec<String>> {
-    tauri::async_runtime::spawn_blocking(|| {
-        rfd::FileDialog::new()
+pub async fn pick_encrypted_files(
+    state: State<'_, AppState>,
+    purpose: Option<String>,
+) -> AppResult<Vec<String>> {
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::DECRYPT_FILES);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(files) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("选择加密音乐")
             .add_filter(
                 "加密音乐",
@@ -62,7 +71,13 @@ pub async fn pick_encrypted_files() -> AppResult<Vec<String>> {
                 ],
             )
             .pick_files()
-            .unwrap_or_default()
+        else {
+            return Vec::new();
+        };
+        if let Some(first) = files.first() {
+            crate::dialog_dirs::remember(&db, &purpose, first);
+        }
+        files
             .into_iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect()

@@ -53,18 +53,22 @@ pub fn set_window_opacity(app: tauri::AppHandle, value: f64) -> AppResult<()> {
 pub async fn import_background(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    purpose: Option<String>,
 ) -> AppResult<Option<String>> {
     let dir = state.data_dir.join("backgrounds");
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::BACKGROUND);
     let path =
         tauri::async_runtime::spawn_blocking(move || -> AppResult<Option<std::path::PathBuf>> {
             use std::io::Write;
-            let Some(source) = rfd::FileDialog::new()
+            let Some(source) = crate::dialog_dirs::dialog(&db, &purpose)
                 .set_title("选择随心换背景")
                 .add_filter("图片", &["png", "jpg", "jpeg", "webp"])
                 .pick_file()
             else {
                 return Ok(None);
             };
+            crate::dialog_dirs::remember(&db, &purpose, &source);
             let metadata = std::fs::metadata(&source)?;
             if metadata.len() > 30 * 1024 * 1024 {
                 return Err(AppError::Invalid("请选择小于 30 MB 的图片".into()));

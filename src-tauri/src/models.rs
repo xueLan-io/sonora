@@ -103,6 +103,38 @@ pub struct Playlist {
     pub is_smart: bool,
     #[serde(default)]
     pub rule: Option<SmartRule>,
+    /// 歌单自己的封面（data/covers 下的内容寻址文件）；None = 未上传独立封面。
+    #[serde(default)]
+    pub cover_path: Option<String>,
+    /// 引用歌单内某一首歌的封面作为歌单封面（不改那首歌）。
+    /// 优先级：cover_path > cover_track_id > 第一首曲目的封面。
+    #[serde(default)]
+    pub cover_track_id: Option<String>,
+}
+
+#[cfg(test)]
+mod playlist_compat_tests {
+    #[test]
+    fn existing_playlist_without_cover_field_loads_as_none() {
+        let pl: super::Playlist = serde_json::from_str(
+            r#"{"id":"p","name":"老歌单","track_ids":["t"],"created":1,"is_smart":false}"#,
+        )
+        .unwrap();
+        assert_eq!(pl.name, "老歌单");
+        assert_eq!(pl.cover_path, None);
+    }
+
+    #[test]
+    fn cover_path_round_trips_through_json() {
+        let pl = super::Playlist {
+            id: "p".into(),
+            cover_path: Some(r"D:\data\covers\a.png".into()),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&pl).unwrap();
+        let back: super::Playlist = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.cover_path, pl.cover_path);
+    }
 }
 
 /// 播放器完整状态快照（推送到前端）
@@ -151,6 +183,9 @@ pub struct PlayerState {
     /// 是否处于无重采样的 Bit-Perfect 独占会话
     #[serde(default)]
     pub bit_perfect: bool,
+    /// 当前启用的卷积校正摘要（未启用为 None）
+    #[serde(default)]
+    pub fir: Option<crate::audio::fir::FirSummary>,
     /// 引擎级错误信息（如无输出设备）
     pub notice: Option<String>,
 }
@@ -185,6 +220,7 @@ impl Default for PlayerState {
             output_device: None,
             output_rate: 0,
             bit_perfect: false,
+            fir: None,
             notice: None,
         }
     }

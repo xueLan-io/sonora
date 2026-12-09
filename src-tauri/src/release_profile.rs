@@ -37,7 +37,7 @@ pub fn run(profile: &Path, output: &Path, mappings: Option<&Path>) -> AppResult<
     std::fs::write(output, serde_json::to_vec_pretty(&serde_json::json!({"snapshot":snapshot,"changed_paths":changed,"changed_json_files":files})).map_err(|e| crate::error::AppError::Other(e.to_string()))?)?;
     Ok(())
 }
-fn migrate_json(dir: &Path, mappings: &[(String, String)], count: &mut usize) -> AppResult<()> {
+pub(crate) fn migrate_json(dir: &Path, mappings: &[(String, String)], count: &mut usize) -> AppResult<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let kind = entry.file_type()?;

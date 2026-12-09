@@ -29,6 +29,7 @@ fn fixture() -> (PathBuf, PathBuf, Manifest) {
         min_version: "0.4.2".into(),
         notes: "测试".into(),
         files,
+        dev: false,
     };
     save(&stage, &manifest);
     (root, stage, manifest)
@@ -73,6 +74,21 @@ fn update_rejects_wrong_product_platform_versions_and_corruption() {
     save(&stage, &base);
     fs::write(stage.join("payload/Sonora.exe"), b"corrupted!").unwrap();
     assert!(verify(&stage, "0.5.0").is_err());
+    dispose(root);
+}
+#[test]
+fn dev_update_allows_same_version_reinstall_but_keeps_other_checks() {
+    let (root, stage, base) = fixture();
+    let mut m = base.clone();
+    m.version = "0.5.0".into(); // 与当前同版本
+    save(&stage, &m);
+    assert!(verify(&stage, "0.5.0").is_err()); // 正式包：同版本被拒
+    m.dev = true;
+    save(&stage, &m);
+    assert!(verify(&stage, "0.5.0").is_ok()); // 调试包：同版本放行
+    m.min_version = "0.6.0".into();
+    save(&stage, &m);
+    assert!(verify(&stage, "0.5.0").is_err()); // 基线检查对调试包仍生效
     dispose(root);
 }
 #[test]

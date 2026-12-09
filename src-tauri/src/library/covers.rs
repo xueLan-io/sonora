@@ -5,7 +5,6 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     db::Db,
@@ -152,6 +151,99 @@ pub fn read_image(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+// ── 缩略图 ────────────────────────────────────────────────────────────────
+// 列表行和专辑网格不需要原图。原图常见 1000–3000px，解码后每张 4–36 MB；
+// 百来张就能把 Chromium 的图像解码缓存（桌面硬上限 256 MiB）连同 DOM 里
+// pinned 的位图一起撑满——实测主窗渲染器 404 MB 与此吻合。
+// 这里按长边 96 / 320 各存一档，前端按用途取；播放页与封面编辑器继续用原图。
+pub const THUMB_SIZES: [u32; 2] = [96, 320];
+const THUMB_QUALITY: u8 = 82;
+
+/// `covers/<hash>.jpg` → `covers/thumbs/<hash>_<size>.jpg`
+pub fn thumb_path(cover: &Path, size: u32) -> Option<PathBuf> {
+    let parent = cover.parent()?;
+    // 误把 thumbs 里的文件再套一层 thumbs 时直接拒绝
+    if parent.file_name().is_some_and(|name| name == "thumbs") {
+        return None;
+    }
+    let stem = cover.file_stem()?.to_string_lossy().into_owned();
+    Some(parent.join("thumbs").join(format!("{stem}_{size}.jpg")))
+}
+
+fn write_thumb(cover: &Path, size: u32) -> Option<PathBuf> {
+    let target = thumb_path(cover, size)?;
+    if target.is_file() {
+        return Some(target);
+    }
+    let bytes = std::fs::read(cover).ok()?;
+    // JPEG/PNG 之外的格式（或损坏文件）返回 Err，前端会回退原图
+    let decoded = image::load_from_memory(&bytes).ok()?;
+    let thumb = decoded.thumbnail(size, size).to_rgb8();
+    std::fs::create_dir_all(target.parent()?).ok()?;
+    // 先写临时文件再改名：前端可能正读到一半，不能让它看到残缺的 JPEG。
+    let temporary = target.with_extension("jpg.tmp");
+    let written = (|| -> Option<()> {
+        let file = std::fs::File::create(&temporary).ok()?;
+        let mut writer = std::io::BufWriter::new(file);
+        {
+            let mut encoder =
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, THUMB_QUALITY);
+            encoder.encode_image(&thumb).ok()?;
+        }
+        std::io::Write::flush(&mut writer).ok()?;
+        Some(())
+    })();
+    if written.is_none() {
+        let _ = std::fs::remove_file(&temporary);
+        return None;
+    }
+    std::fs::rename(&temporary, &target).ok()?;
+    Some(target)
+}
+
+/// 幂等：缺哪档补哪档。失败静默（前端回退原图，不影响可用性）。
+pub fn ensure_thumbs(cover: &Path) {
+    for &size in &THUMB_SIZES {
+        let missing = thumb_path(cover, size).is_some_and(|path| !path.is_file());
+        if missing {
+            let _ = write_thumb(cover, size);
+        }
+    }
+}
+
+/// 老库回填：遍历封面缓存目录，只处理缺缩略图的文件。
+/// 每张之间留一点间隔，避免首次启动时解码线程把磁盘 IO 打满。
+pub fn backfill(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut done = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
+            continue;
+        }
+        let missing = THUMB_SIZES
+            .iter()
+            .any(|&size| thumb_path(&path, size).is_some_and(|p| !p.is_file()));
+        if !missing {
+            continue;
+        }
+        ensure_thumbs(&path);
+        done += 1;
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    }
+    done
+}
+
 pub fn assign(db: &Db, covers: &Path, id: &str, bytes: &[u8]) -> AppResult<SavedCover> {
     let _guard = WRITE_LOCK
         .lock()
@@ -205,9 +297,8 @@ pub fn adopt_embedded(db: &Db, covers: &Path, id: &str, bytes: &[u8]) -> AppResu
             "封面不是有效的 JPEG/PNG，或超过 8 MiB".into(),
         ));
     }
-    let key = format!("{id}:tags:{:x}", Sha256::digest(bytes));
     track.cover_path = Some(
-        super::save_cover(covers, &key, bytes)
+        super::save_cover(covers, bytes)
             .ok_or_else(|| AppError::Other("封面缓存写入失败".into()))?,
     );
     db.upsert_track(&track)?;
@@ -223,9 +314,8 @@ fn assign_inner(db: &Db, covers: &Path, id: &str, bytes: &[u8]) -> AppResult<Sav
     let mut track = db
         .track(id)?
         .ok_or_else(|| AppError::NotFound("曲目不存在".into()))?;
-    let key = format!("{id}:{:x}", Sha256::digest(bytes));
     track.cover_path = Some(
-        super::save_cover(covers, &key, bytes)
+        super::save_cover(covers, bytes)
             .ok_or_else(|| AppError::Other("封面缓存写入失败".into()))?,
     );
     let path = sidecar_path(Path::new(&track.path));
@@ -387,6 +477,133 @@ mod tests {
         assert_eq!(std::fs::read(recovered.cover_path.unwrap()).unwrap(), png);
         assert_eq!(std::fs::read(&audio).unwrap(), wave);
         drop(other);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 验收：同一张封面设置给多首歌，缓存目录只新增一个文件。
+    #[test]
+    fn identical_artwork_is_stored_once_across_tracks() {
+        let root = std::env::temp_dir().join(format!("sonora-cover-dedupe-{}", crate::util::new_id()));
+        let cache = root.join("data/covers");
+        std::fs::create_dir_all(&cache).unwrap();
+        let db = Db::open(&root.join("library.redb")).unwrap();
+        let png = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15,
+            0, 1, 5, 1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let mut paths = Vec::new();
+        for index in 0..3 {
+            let audio = root.join(format!("song-{index}.wav"));
+            std::fs::write(&audio, format!("audio-{index}")).unwrap();
+            let track = Track {
+                id: format!("track-{index}"),
+                path: audio.to_string_lossy().into_owned(),
+                ..Default::default()
+            };
+            db.upsert_track(&track).unwrap();
+            let saved = assign(&db, &cache, &track.id, &png).unwrap();
+            paths.push(saved.track.cover_path.unwrap());
+        }
+        // 三首歌指向同一个绝对路径
+        assert!(paths.windows(2).all(|pair| pair[0] == pair[1]), "{paths:?}");
+        // 缓存目录里只有一份封面（thumbs 是目录，不计）
+        let covers: Vec<_> = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().is_file())
+            .collect();
+        assert_eq!(covers.len(), 1, "同一张图只应落一份：{covers:?}");
+        assert_eq!(
+            std::fs::read(&paths[0]).unwrap(),
+            png,
+            "缓存文件内容必须与图片字节一致（内容寻址）"
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn thumbs_are_generated_downscaled_and_idempotent() {
+        let root = std::env::temp_dir().join(format!("sonora-thumb-{}", crate::util::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let cover = root.join("0123456789abcdef.jpg");
+        // 造一张 600×400 的渐变 JPEG，模拟"原图远大于展示尺寸"的常见情况
+        let source = image::RgbImage::from_fn(600, 400, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        });
+        let mut original = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut original, 92)
+            .encode_image(&source)
+            .unwrap();
+        std::fs::write(&cover, &original).unwrap();
+
+        ensure_thumbs(&cover);
+        for size in THUMB_SIZES {
+            let path = thumb_path(&cover, size).unwrap();
+            assert!(path.is_file(), "{size} 档缩略图应存在");
+            let thumb = image::open(&path).unwrap();
+            assert!(thumb.width() <= size && thumb.height() <= size, "长边不应超过 {size}");
+            assert!(
+                std::fs::metadata(&path).unwrap().len() < original.len() as u64,
+                "缩略图应小于原图"
+            );
+        }
+
+        // 幂等：重复调用不改文件
+        let first = std::fs::read(thumb_path(&cover, 96).unwrap()).unwrap();
+        ensure_thumbs(&cover);
+        assert_eq!(first, std::fs::read(thumb_path(&cover, 96).unwrap()).unwrap());
+
+        // 非图片文件不产生缩略图，也不 panic
+        let broken = root.join("broken.jpg");
+        std::fs::write(&broken, b"not an image").unwrap();
+        ensure_thumbs(&broken);
+        assert!(!thumb_path(&broken, 96).unwrap().exists());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn thumb_path_never_nests_inside_thumbs() {
+        let inside = PathBuf::from("covers/thumbs/a_96.jpg");
+        assert_eq!(thumb_path(&inside, 96), None);
+        let normal = PathBuf::from("covers/a.jpg");
+        assert_eq!(
+            thumb_path(&normal, 320),
+            Some(PathBuf::from("covers/thumbs/a_320.jpg"))
+        );
+    }
+
+    /// 手工排查用：对真实资料目录跑一次回填。
+    /// `SONORA_BACKFILL_DIR="...\data\covers" cargo test --lib --offline backfill_real_dir -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn backfill_real_dir() {
+        let Ok(dir) = std::env::var("SONORA_BACKFILL_DIR") else {
+            eprintln!("未设置 SONORA_BACKFILL_DIR");
+            return;
+        };
+        let done = backfill(Path::new(&dir));
+        eprintln!("回填 {done} 张：{dir}");
+    }
+
+    #[test]
+    fn backfill_skips_files_that_already_have_both_sizes() {
+        let root = std::env::temp_dir().join(format!("sonora-thumb-bf-{}", crate::util::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let cover = root.join("abc.jpg");
+        let source = image::RgbImage::from_fn(120, 120, |x, y| {
+            image::Rgb([(x % 256) as u8, y as u8, 0])
+        });
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+            .encode_image(&source)
+            .unwrap();
+        std::fs::write(&cover, &bytes).unwrap();
+
+        assert_eq!(backfill(&root), 1, "首次应回填 1 张");
+        assert_eq!(backfill(&root), 0, "补齐后不应重复处理");
+        assert!(std::fs::read_dir(root.join("thumbs")).unwrap().count() >= 2);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

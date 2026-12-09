@@ -163,7 +163,14 @@ pub fn classify_paths(paths: Vec<String>) -> Vec<(String, bool)> {
 
 /// 扫描文件夹（递归），通过 `scan-progress` 事件推送进度
 #[tauri::command]
-pub async fn scan_folder(state: State<'_, AppState>, path: String) -> AppResult<ScanResult> {
+pub async fn scan_folder(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> AppResult<ScanResult> {
+    if let Err(message) = crate::data_package::ensure_not_packaging(&app) {
+        return Err(AppError::Invalid(message));
+    }
     let dir = PathBuf::from(&path);
     if !dir.is_dir() {
         return Err(AppError::Invalid(format!("目录不存在: {path}")));
@@ -354,14 +361,36 @@ pub async fn track_count(state: State<'_, AppState>) -> AppResult<usize> {
         .map_err(|e| AppError::Other(e.to_string()))?
 }
 
-/// 原生对话框选择文件夹
+/// 共享的文件夹选择框按用途换标题：壁纸、视频、修复、解密各自说得清楚一点。
+fn folder_title(purpose: &str) -> &'static str {
+    match purpose {
+        crate::dialog_dirs::WALLPAPER => "选择壁纸所在文件夹（创意工坊 content/431960）",
+        crate::dialog_dirs::VIDEO_FOLDER => "选择视频所在文件夹",
+        crate::dialog_dirs::REPAIR_FOLDER => "选择要检查的音乐文件夹",
+        crate::dialog_dirs::DECRYPT_FOLDER => "选择加密音乐所在文件夹",
+        crate::dialog_dirs::DECRYPT_OUTPUT => "选择解密输出目录",
+        _ => "选择音乐文件夹",
+    }
+}
+
+/// 原生对话框选择文件夹；`purpose` 区分用途，各自记住上次目录
+/// （音乐文件夹 / 壁纸根目录 / 视频扫描 / 失效修复 / 解密输出…）。
 #[tauri::command]
-pub async fn pick_folder() -> AppResult<Option<String>> {
-    tauri::async_runtime::spawn_blocking(|| {
-        rfd::FileDialog::new()
-            .set_title("选择音乐文件夹")
+pub async fn pick_folder(
+    state: State<'_, AppState>,
+    purpose: Option<String>,
+) -> AppResult<Option<String>> {
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::MUSIC_FOLDER);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = crate::dialog_dirs::dialog(&db, &purpose)
+            .set_title(folder_title(&purpose))
             .pick_folder()
-            .map(|p| p.to_string_lossy().to_string())
+        else {
+            return None;
+        };
+        crate::dialog_dirs::remember(&db, &purpose, &path);
+        Some(path.to_string_lossy().to_string())
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))
@@ -369,19 +398,27 @@ pub async fn pick_folder() -> AppResult<Option<String>> {
 
 /// 原生对话框选择音频文件
 #[tauri::command]
-pub async fn pick_files() -> AppResult<Vec<String>> {
-    tauri::async_runtime::spawn_blocking(|| {
-        rfd::FileDialog::new()
+pub async fn pick_files(
+    state: State<'_, AppState>,
+    purpose: Option<String>,
+) -> AppResult<Vec<String>> {
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::MUSIC_FILES);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(files) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("选择音频文件")
             .add_filter("音频文件", crate::util::AUDIO_EXTENSIONS)
             .pick_files()
-            .map(|files| {
-                files
-                    .iter()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .collect()
-            })
-            .unwrap_or_default()
+        else {
+            return Vec::new();
+        };
+        if let Some(first) = files.first() {
+            crate::dialog_dirs::remember(&db, &purpose, first);
+        }
+        files
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect()
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))
@@ -489,7 +526,7 @@ pub async fn tidy_library(
     let reset_progress = state.scan_progress.clone();
     let cancel = state.scan_cancel.clone();
     let cancel_task = cancel.clone();
-    let mut report = tauri::async_runtime::spawn_blocking(move || {
+    let report = tauri::async_runtime::spawn_blocking(move || {
         crate::library::tidy::tidy(&db, &scopes, &data, &covers, execute, &|done, total, current| {
             if let Ok(mut p) = progress.lock() {
                 p.active = true;

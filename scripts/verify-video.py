@@ -6,28 +6,38 @@ import json
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+EXTERNAL_SOURCE = "Video-corresponding-source.zip"
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def verify(directory):
+def verify(directory, sources=True):
+    """sources=False 用于已打包的 media 目录：对应源码 ZIP 改由发行附件提供。"""
     directory = Path(directory)
     manifest = json.loads((directory / "video-manifest.json").read_text("utf-8"))
     if manifest.get("schema") != 1 or manifest.get("build") != "Sonora-controlled-LGPL":
         raise RuntimeError("Prototype video runtime cannot be distributed")
-    required = {"libmpv-2.dll", "Video-corresponding-source.zip", "Video-COPYING-LGPLv2.1.txt", "Video-LICENSE-toolchain-runtime.txt", "VIDEO-SOURCE-AVAILABILITY.md"}
+    required = {"libmpv-2.dll", "Video-COPYING-LGPLv2.1.txt", "Video-LICENSE-toolchain-runtime.txt", "VIDEO-SOURCE-AVAILABILITY.md"}
+    if sources:
+        required.add(EXTERNAL_SOURCE)
     if not required.issubset(manifest["files"]):
         raise RuntimeError("Video source or license files missing")
     for name, expected in manifest["files"].items():
+        if name == EXTERNAL_SOURCE and not sources:
+            continue
         if len(PurePosixPath(name).parts) != 1 or name in (".", "..") or ":" in name or "\\" in name:
             raise RuntimeError("Unsafe video manifest path")
         if sha((directory / name).read_bytes()) != expected:
             raise RuntimeError("Video runtime hash mismatch: " + name)
     if manifest["dll_sha256"] != manifest["files"]["libmpv-2.dll"]:
         raise RuntimeError("Video DLL correspondence mismatch")
-    with zipfile.ZipFile(directory / "Video-corresponding-source.zip") as archive:
+    if not sources:
+        return manifest
+    if not (directory / EXTERNAL_SOURCE).is_file():
+        raise RuntimeError("完整校验要求对应源码 ZIP；打包目录请用 sources=False / --runtime-only")
+    with zipfile.ZipFile(directory / EXTERNAL_SOURCE) as archive:
         names = archive.namelist()
         if len(set(names)) != len(names) or any(PurePosixPath(n).is_absolute() or ".." in PurePosixPath(n).parts or "\\" in n for n in names):
             raise RuntimeError("Unsafe video source ZIP")
@@ -66,5 +76,7 @@ def verify(directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, nargs="?", default=ROOT / "tools/video")
-    result = verify(parser.parse_args().directory)
+    parser.add_argument("--runtime-only", action="store_true", help="已打包的 media 目录：不要求对应源码 ZIP")
+    parsed = parser.parse_args()
+    result = verify(parsed.directory, sources=not parsed.runtime_only)
     print(json.dumps({"verified": True, "dll_sha256": result["dll_sha256"], "files": len(result["files"])}))

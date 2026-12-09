@@ -63,13 +63,16 @@ pub struct ScanOptions<'a> {
     pub owned_dir: Option<&'a Path>,
 }
 
-/// 封面缓存目录下的文件名
-fn cover_file_name(id: &str, ext: &str) -> String {
-    format!("{:016x}.{}", util::fnv1a(id), ext)
+/// 封面缓存目录下的文件名：内容寻址，同一张图无论被多少曲目引用都只落一份。
+/// 旧版文件名是 `{fnv1a(曲目 id)}.{ext}`，改名只影响新写入，
+/// 已有 `track.cover_path` 继续指向旧文件，不迁移、不清空（由清理器按引用关系回收）。
+fn cover_file_name(digest: &str, ext: &str) -> String {
+    format!("{digest}.{ext}")
 }
 
-/// 把封面字节写入缓存目录，返回缓存路径
-pub fn save_cover(covers_dir: &Path, id: &str, bytes: &[u8]) -> Option<String> {
+/// 把封面字节写入缓存目录，返回缓存路径。
+/// 同名文件已存在即同一份内容：直接复用，不重写（避免无谓 IO 与触发缩略图重生成）。
+pub fn save_cover(covers_dir: &Path, bytes: &[u8]) -> Option<String> {
     if bytes.len() < 32 {
         return None;
     }
@@ -81,8 +84,23 @@ pub fn save_cover(covers_dir: &Path, id: &str, bytes: &[u8]) -> Option<String> {
         return None;
     };
     std::fs::create_dir_all(covers_dir).ok()?;
-    let path = covers_dir.join(cover_file_name(id, ext));
-    std::fs::write(&path, bytes).ok()?;
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    let path = covers_dir.join(cover_file_name(&digest, ext));
+    if !path.is_file() {
+        // 先写临时文件再改名：中途失败不会留下一个内容不符、又因为"已存在"永不复写的坏封面。
+        let temporary = covers_dir.join(format!(".{digest}.tmp"));
+        if std::fs::write(&temporary, bytes).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+            return None;
+        }
+        if std::fs::rename(&temporary, &path).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+            return None;
+        }
+    }
+    // 缺哪档缩略图补哪档（幂等）：复用的文件在缩略图被清掉后也能恢复，
+    // 老库的其余文件由启动时的 backfill 线程处理。
+    covers::ensure_thumbs(&path);
     Some(path.to_string_lossy().to_string())
 }
 
@@ -110,13 +128,13 @@ pub fn build_track(path: &Path, covers_dir: &Path, existing: Option<&Track>) -> 
             parsed
                 .cover
                 .as_ref()
-                .and_then(|b| save_cover(covers_dir, &id, b))
+                .and_then(|b| save_cover(covers_dir, b))
         }
     } else {
         parsed
             .cover
             .as_ref()
-            .and_then(|b| save_cover(covers_dir, &id, b))
+            .and_then(|b| save_cover(covers_dir, b))
     };
 
     let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -461,7 +479,7 @@ fn import_cue(
             if let Some(cover) = tech
                 .cover
                 .as_ref()
-                .and_then(|bytes| save_cover(covers_dir, &id, bytes))
+                .and_then(|bytes| save_cover(covers_dir, bytes))
             {
                 record.cover_path = Some(cover);
             }

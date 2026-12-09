@@ -6,6 +6,7 @@ import json
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+EXTERNAL_SOURCE = "FFmpeg-corresponding-source.zip"
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -36,17 +37,24 @@ def verify_source(path):
                 raise RuntimeError("Source license missing: " + name)
         return manifest
 
-def verify(directory):
+def verify(directory, sources=True):
+    """sources=False 用于校验已打包的 media 目录：对应源码 ZIP 不再随包分发，
+    只校验运行时与许可证文件；源码完整性在 tools/media 上单独 verify_source。"""
     directory = Path(directory)
     manifest = json.loads((directory / "media-manifest.json").read_text("utf-8"))
     if manifest["schema"] != 1: raise RuntimeError("Unknown media manifest schema")
-    required = {"ffmpeg.exe", "FFmpeg-corresponding-source.zip", "COPYING-GPLv3.txt", "LICENSE-x264.txt", "LICENSE-dav1d.txt", "LICENSE-toolchain-runtime.txt", "BUILD-INFO.txt", "BINARY-SHA256.txt", "SOURCE-AVAILABILITY.md"}
+    required = {"ffmpeg.exe", "COPYING-GPLv3.txt", "LICENSE-x264.txt", "LICENSE-dav1d.txt", "LICENSE-toolchain-runtime.txt", "BUILD-INFO.txt", "BINARY-SHA256.txt", "SOURCE-AVAILABILITY.md"}
+    if sources: required.add(EXTERNAL_SOURCE)
     if not required.issubset(manifest["files"]): raise RuntimeError("Required media/source/license files missing")
     for name, expected in manifest["files"].items():
+        if name == EXTERNAL_SOURCE and not sources: continue
         if len(PurePosixPath(name).parts) != 1 or name in (".", "..") or ":" in name or "\\" in name:
             raise RuntimeError("Invalid media manifest path")
         if digest((directory / name).read_bytes()) != expected: raise RuntimeError("Media hash mismatch: " + name)
-    source = verify_source(directory / "FFmpeg-corresponding-source.zip")
+    if not sources: return manifest
+    if not (directory / EXTERNAL_SOURCE).is_file():
+        raise RuntimeError("完整校验要求对应源码 ZIP；打包目录请用 sources=False / --runtime-only")
+    source = verify_source(directory / EXTERNAL_SOURCE)
     if source["binary_sha256"] != manifest["files"]["ffmpeg.exe"]:
         raise RuntimeError("Corresponding source describes a different binary")
     if (directory / "BINARY-SHA256.txt").read_text("utf-8").split()[0] != source["binary_sha256"]:
@@ -57,6 +65,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, nargs="?", default=ROOT / "tools/media")
     parser.add_argument("--source", type=Path)
+    parser.add_argument("--runtime-only", action="store_true", help="已打包的 media 目录：不要求对应源码 ZIP")
     args = parser.parse_args()
-    result = verify_source(args.source) if args.source else verify(args.directory)
+    result = verify_source(args.source) if args.source else verify(args.directory, sources=not args.runtime_only)
     print(json.dumps({"verified": True, "binary_sha256": result.get("binary_sha256", result.get("files", {}).get("ffmpeg.exe")), "files": len(result["files"])}, indent=2))

@@ -45,13 +45,15 @@ pub async fn patch_settings(
         .map_err(|e| AppError::Other(e.to_string()))?
 }
 
-fn commit_patch(app: &tauri::AppHandle, patch: serde_json::Value) -> AppResult<Settings> {
+pub(crate) fn commit_patch(app: &tauri::AppHandle, patch: serde_json::Value) -> AppResult<Settings> {
     let state = app.state::<AppState>();
     // 强制独占开关也必须触发输出重建：否则用户从“已回退共享”的运行态打开开关时，
     // 只会禁止以后的自动切换，却不会把当前输出拉回独占，看起来像开关无效。
+    // 声道映射同样要重建输出：布局只在开会话时协商，不重建就听不到变化。
     let audio_change = patch.get("output_device").is_some()
         || patch.get("wasapi_exclusive").is_some()
-        || patch.get("disable_exclusive_auto_switch").is_some();
+        || patch.get("disable_exclusive_auto_switch").is_some()
+        || patch.get("channel_mapping").is_some();
     // Audio transactions are serialized separately. The settings lock remains
     // available to volume, appearance and folder mutations during driver waits.
     let _audio_guard = if audio_change {
@@ -80,6 +82,11 @@ fn commit_patch(app: &tauri::AppHandle, patch: serde_json::Value) -> AppResult<S
         .shared
         .exclusive_auto_switch_disabled
         .store(requested.disable_exclusive_auto_switch, std::sync::atomic::Ordering::Relaxed);
+    // 声道策略同理：引擎重开会话时按它推导目标布局。
+    state.engine.shared.channel_mapping.store(
+        crate::audio::format::MappingPolicy::from_setting(&requested.channel_mapping).as_u8(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let (previous_output, patch) = if audio_change {
         let switch = state
             .engine
@@ -213,16 +220,22 @@ pub async fn plugins_toggle(
 
 /// 导入插件：选择 dll，复制到 plugins 目录并重新扫描。
 #[tauri::command]
-pub async fn plugins_import() -> AppResult<crate::plugins::PluginInfo> {
+pub async fn plugins_import(
+    state: State<'_, AppState>,
+    purpose: Option<String>,
+) -> AppResult<crate::plugins::PluginInfo> {
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::PLUGIN);
     let result = tauri::async_runtime::spawn_blocking(
         move || -> Result<Option<crate::plugins::PluginInfo>, AppError> {
-            let Some(path) = rfd::FileDialog::new()
+            let Some(path) = crate::dialog_dirs::dialog(&db, &purpose)
                 .set_title("导入扩展插件（.dll）")
                 .add_filter("声屿扩展插件", &["dll"])
                 .pick_file()
             else {
                 return Ok(None);
             };
+            crate::dialog_dirs::remember(&db, &purpose, &path);
             crate::plugins::import_plugin(&path).map_err(AppError::Other)?;
             Ok(Some(crate::plugins::info()))
         },
@@ -354,6 +367,8 @@ fn validate(settings: &Settings) -> AppResult<()> {
         || !["auto", "line"].contains(&settings.word_mode.as_str())
         || !settings.window_opacity.is_finite()
         || !(0.5..=1.0).contains(&settings.window_opacity)
+        || !settings.wallpaper_blur.is_finite()
+        || !(0.0..=100.0).contains(&settings.wallpaper_blur)
     {
         return Err(AppError::Invalid("外观或歌词显示设置无效".into()));
     }

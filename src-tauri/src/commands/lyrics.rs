@@ -29,18 +29,21 @@ pub async fn import_lyrics(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     id: String,
+    purpose: Option<String>,
 ) -> AppResult<Option<Lyrics>> {
     let db = state.db.clone();
     let dir = state.data_dir.clone();
     let event_id = id.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::LYRICS_IMPORT);
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("导入歌词（QRC 需已解密）")
             .add_filter("歌词", &["lrc", "yrc", "krc", "qrc", "ttml", "xml", "txt"])
             .pick_file()
         else {
             return Ok(None);
         };
+        crate::dialog_dirs::remember(&db, &purpose, &path);
         if std::fs::metadata(&path)?.len() > 4 * 1024 * 1024 {
             return Err(AppError::Invalid("歌词文件超过 4 MB".into()));
         }
@@ -408,10 +411,45 @@ pub async fn set_lyrics_choice(
     result
 }
 
+/// 删除一个已归档的歌词版本；删到当前版本时回落到最新的剩余版本。
+/// 返回删除后真正生效的歌词（未影响当前版本时为 None）。
 #[tauri::command]
-pub async fn export_lyrics(lyric: Lyrics) -> AppResult<Option<String>> {
+pub async fn delete_lyrics_version(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    key: String,
+) -> AppResult<Option<Lyrics>> {
+    let db = state.db.clone();
+    let dir = state.data_dir.clone();
+    let event_id = id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = WRITE_LOCK
+            .lock()
+            .map_err(|e| AppError::Other(e.to_string()))?;
+        let track = db
+            .track(&id)?
+            .ok_or_else(|| AppError::NotFound("曲目不存在".into()))?;
+        lyrics::versions::delete_version(&dir, &track, &key).map_err(AppError::Invalid)
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?;
+    if result.is_ok() {
+        let _ = app.emit("lyrics-changed", event_id);
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn export_lyrics(
+    state: State<'_, AppState>,
+    lyric: Lyrics,
+    purpose: Option<String>,
+) -> AppResult<Option<String>> {
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::LYRICS_EXPORT);
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("导出歌词（原文、译文及双语 JSON）")
             .add_filter("LRC 歌词", &["lrc"])
             .set_file_name("lyrics.lrc")
@@ -419,6 +457,7 @@ pub async fn export_lyrics(lyric: Lyrics) -> AppResult<Option<String>> {
         else {
             return Ok(None);
         };
+        crate::dialog_dirs::remember(&db, &purpose, &path);
         let path = path.with_extension("lrc");
         std::fs::write(&path, lyrics::to_lrc(&lyric))?;
         if !lyric.translations.is_empty() {

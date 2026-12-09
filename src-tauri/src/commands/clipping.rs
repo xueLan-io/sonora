@@ -247,13 +247,18 @@ pub async fn preview_clip(
 
 #[tauri::command]
 pub async fn clip_audio(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     sessions: State<'_, ClipSessions>,
     id: String,
     start_ms: u64,
     end_ms: u64,
     session_id: Option<String>,
+    purpose: Option<String>,
 ) -> AppResult<Option<crate::audio::clip::ClipReport>> {
+    if let Err(message) = crate::data_package::ensure_not_packaging(&app) {
+        return Err(AppError::Invalid(message));
+    }
     let track = state
         .db
         .track(&id)?
@@ -265,6 +270,8 @@ pub async fn clip_audio(
             return Err(AppError::Invalid("剪辑会话与歌曲不一致".into()));
         }
     }
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::CLIP_EXPORT);
     tauri::async_runtime::spawn_blocking(move || {
         let source = std::path::Path::new(&track.path);
         let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -277,7 +284,7 @@ pub async fn clip_audio(
             "{}-clip.{ext}",
             source.file_stem().unwrap_or_default().to_string_lossy()
         );
-        let Some(destination) = rfd::FileDialog::new()
+        let Some(destination) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("另存剪辑（只创建新文件）")
             .set_file_name(name)
             .add_filter("原格式音频", &[ext])
@@ -285,6 +292,7 @@ pub async fn clip_audio(
         else {
             return Ok(None);
         };
+        crate::dialog_dirs::remember(&db, &purpose, &destination);
         if let Some(session) = &session {
             session.check()?;
         }

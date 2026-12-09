@@ -28,9 +28,17 @@ pub fn cover_data_url(path: String) -> AppResult<String> {
 
 
 #[tauri::command]
-pub async fn save_export_file(name: String, data: String, binary: bool) -> AppResult<Option<String>> {
+pub async fn save_export_file(
+    state: tauri::State<'_, crate::state::AppState>,
+    name: String,
+    data: String,
+    binary: bool,
+    purpose: Option<String>,
+) -> AppResult<Option<String>> {
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::EXPORT_FILE);
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("导出歌单")
             .set_file_name(&name)
             .add_filter("歌单导出", if binary { &["png"] } else { &["txt"] })
@@ -47,6 +55,7 @@ pub async fn save_export_file(name: String, data: String, binary: bool) -> AppRe
             data.into_bytes()
         };
         std::fs::write(&path, bytes)?;
+        crate::dialog_dirs::remember(&db, &purpose, &path);
         Ok(Some(path.to_string_lossy().to_string()))
     })
     .await

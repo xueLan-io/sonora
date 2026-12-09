@@ -120,13 +120,22 @@ pub fn forget_video(state: State<'_, AppState>, id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub async fn pick_video() -> AppResult<Option<String>> {
-    tauri::async_runtime::spawn_blocking(|| {
-        rfd::FileDialog::new()
+pub async fn pick_video(
+    state: State<'_, AppState>,
+    purpose: Option<String>,
+) -> AppResult<Option<String>> {
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::VIDEO);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("打开视频")
             .add_filter("视频", VIDEO_EXTENSIONS)
             .pick_file()
-            .map(|p| p.to_string_lossy().into_owned())
+        else {
+            return None;
+        };
+        crate::dialog_dirs::remember(&db, &purpose, &path);
+        Some(path.to_string_lossy().into_owned())
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))

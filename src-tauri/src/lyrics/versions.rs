@@ -131,6 +131,61 @@ pub fn set_choice(
     Ok(lyrics)
 }
 
+/// 删除一个歌词版本：索引条目与版本文件一起移除。
+/// - 删的不是当前版本：活跃歌词不变，返回 None。
+/// - 删的是当前版本：回落到剩余版本里最新的一版并写回活跃缓存，返回新的活跃歌词。
+/// - 已经没有剩余版本：清掉显式选择（回到默认链），活跃缓存保留——
+///   宁可让歌词继续显示，也不因为删版本把正在唱的词弄丢。
+pub fn delete_version(
+    dir: &Path,
+    track: &crate::models::Track,
+    key: &str,
+) -> Result<Option<Lyrics>, String> {
+    let key = key.trim();
+    if key.is_empty() || key == "local" {
+        return Err("只能删除已下载或导入的歌词版本".into());
+    }
+    let mut index = load_index(dir, &track.id);
+    let Some(position) = index.versions.iter().position(|v| v.key == key) else {
+        return Err("该歌词版本已不存在".into());
+    };
+    index.versions.remove(position);
+    let file = version_path(dir, &track.id, key);
+    match crate::util::recycle(&file) {
+        Ok(()) => {}
+        Err(crate::error::AppError::NotFound(_)) => {}
+        // 回收站不可用（例如数据放在不支持回收站的盘上）时退回直接删除：
+        // 用户已经确认过要移除这个版本。
+        Err(_) => match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("删除歌词版本失败：{e}")),
+        },
+    }
+    if index.active_key.as_deref() != Some(key) {
+        write_index(dir, &track.id, &index)?;
+        return Ok(None);
+    }
+    match index
+        .versions
+        .iter()
+        .max_by_key(|version| version.saved_at_ms)
+        .map(|version| version.key.clone())
+    {
+        Some(next) => {
+            // 先把删掉条目的索引落盘，set_choice 会在此基础上记录新的 active_key，
+            // 否则它读到磁盘上的旧索引，已删版本会重新冒出来。
+            write_index(dir, &track.id, &index)?;
+            set_choice(dir, track, &next).map(Some)
+        }
+        None => {
+            index.active_key = None;
+            write_index(dir, &track.id, &index)?;
+            Ok(None)
+        }
+    }
+}
+
 /// 本地可用的歌词来源（内嵌/外挂/逐字），供切换列表展示。
 pub fn detect_local_sources(track: &crate::models::Track) -> Vec<String> {
     let audio = Path::new(&track.path);
@@ -192,6 +247,54 @@ mod tests {
         );
         lyric.source = Some("LRCLIB".into());
         lyric
+    }
+
+    #[test]
+    fn deleting_versions_falls_back_to_newest_and_keeps_lyrics_visible() {
+        let dir = temp_dir("delete");
+        let audio = dir.join("song.wav");
+        std::fs::write(&audio, b"audio fixture").unwrap();
+        let track = Track {
+            id: "row".into(),
+            path: audio.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        for (key, label, text) in [
+            ("download:A:1", "A", "First"),
+            ("download:B:2", "B", "Second"),
+        ] {
+            let mut lyric = super::super::parse_lrc(&format!("[00:01.00]{text}"));
+            lyric.source = Some(label.into());
+            archive_version(&dir, &track.id, key.into(), label.into(), &lyric).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // 最新归档的是 B，删掉 B 应回落到 A，且活跃歌词立刻变成 A 的内容。
+        let active = delete_version(&dir, &track, "download:B:2").unwrap().unwrap();
+        assert_eq!(active.lines[0].text, "First");
+        let index = load_index(&dir, &track.id);
+        assert_eq!(index.versions.len(), 1);
+        assert_eq!(index.active_key.as_deref(), Some("download:A:1"));
+        assert_eq!(
+            super::super::load_for_record(&dir, &track).unwrap().lines[0].text,
+            "First"
+        );
+        // 删非当前版本：活跃歌词不变
+        archive_version(&dir, &track.id, "import:zz".into(), "Z".into(), &sample()).unwrap();
+        assert!(delete_version(&dir, &track, "download:A:1").unwrap().is_none());
+        assert_eq!(load_index(&dir, &track.id).versions.len(), 1);
+        // 删掉最后一个：列表清空，但正在显示的歌词不会消失
+        assert!(delete_version(&dir, &track, "import:zz").unwrap().is_none());
+        let index = load_index(&dir, &track.id);
+        assert!(index.versions.is_empty());
+        assert_eq!(index.active_key, None);
+        assert!(
+            super::super::load_for_record(&dir, &track).is_some(),
+            "删掉最后一版后仍应显示当前歌词"
+        );
+        // 不存在的 key / local 不能删
+        assert!(delete_version(&dir, &track, "local").is_err());
+        assert!(delete_version(&dir, &track, "download:nope").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

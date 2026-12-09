@@ -43,6 +43,8 @@ pub async fn create_playlist(state: State<'_, AppState>, name: String) -> AppRes
         created: util::now_unix(),
         is_smart: false,
         rule: None,
+        cover_path: None,
+        cover_track_id: None,
     };
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -79,6 +81,8 @@ pub async fn create_smart_playlist(
             created: util::now_unix(),
             is_smart: true,
             rule: Some(rule),
+            cover_path: None,
+            cover_track_id: None,
         };
         db.upsert_playlist(&pl)?;
         db.resolve_playlist(pl)

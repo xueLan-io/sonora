@@ -1,7 +1,7 @@
 //! 本地持久化（redb）：曲目、播放列表、统计、设置。
 //! 值统一以 JSON 字节存储，键为稳定曲目 ID 或列表 ID。
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::models::{Playlist, Track, TrackStats};
 use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::collections::{HashMap, HashSet};
@@ -53,6 +53,35 @@ impl Db {
         result.statistics.migrate(&result.legacy_stats()?)?;
         result.replay_references()?;
         Ok(result)
+    }
+
+    /// 把当前已提交状态复制成一个新的 redb。
+    ///
+    /// 不能直接拷 `library.redb`：运行中的 redb 对文件持有字节范围锁，
+    /// 另一个句柄读它会直接报 ERROR_LOCK_VIOLATION；就算读得到，边提交边拷
+    /// 也会拿到半截数据（0.6.0 出过 3.8 MB 拷成 1.5 MB）。
+    /// 这里改用读事务做逻辑快照：读事务看到的是一致版本，逐表写入新库即可。
+    pub fn snapshot_to(&self, target: &Path) -> AppResult<()> {
+        let err = |e: String| AppError::Db(e);
+        let copy = Database::create(target).map_err(|e| err(e.to_string()))?;
+        let read = self.db.begin_read().map_err(|e| err(e.to_string()))?;
+        let write = copy.begin_write().map_err(|e| err(e.to_string()))?;
+        {
+            for definition in [TRACKS, PLAYLISTS, STATS, SETTINGS, ARTIST_META] {
+                let Ok(source) = read.open_table(definition) else {
+                    continue;
+                };
+                let mut destination = write.open_table(definition).map_err(|e| err(e.to_string()))?;
+                for entry in source.iter().map_err(|e| err(e.to_string()))? {
+                    let (key, value) = entry.map_err(|e| err(e.to_string()))?;
+                    destination
+                        .insert(key.value(), value.value())
+                        .map_err(|e| err(e.to_string()))?;
+                }
+            }
+        }
+        write.commit().map_err(|e| err(e.to_string()))?;
+        Ok(())
     }
 
     // ---------- 曲目 ----------
@@ -756,6 +785,8 @@ mod tests {
             tags: Vec::new(),
             pinned_track_ids: Vec::new(),
             excluded_track_ids: Vec::new(),
+            cover_path: None,
+            cover_track_id: None,
         };
         db.upsert_playlist(&pl).unwrap();
         db.remove_track("d:/m/a.mp3").unwrap();
@@ -915,6 +946,8 @@ mod tests {
             tags: Vec::new(),
             pinned_track_ids: Vec::new(),
             excluded_track_ids: Vec::new(),
+            cover_path: None,
+            cover_track_id: None,
         };
         db.upsert_playlist(&pl).unwrap();
         assert_eq!(db.playlists().unwrap().len(), 1);

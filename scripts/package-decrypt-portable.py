@@ -12,6 +12,8 @@ destination = Path(sys.argv[1]).resolve()
 playback_candidate = "--playback" in sys.argv[2:]
 listening_release = "--listening" in sys.argv[2:]
 wasapi_candidate = "--wasapi-candidate" in sys.argv[2:]
+# dev-update 只要干净目录：跳过随后会被丢弃的便携 ZIP 和自动更新包，省一次 100 MB 级重复打包。
+no_archives = "--no-archives" in sys.argv[2:]
 version = json.loads((root / "package.json").read_text("utf-8"))["version"]
 import importlib.util
 media_spec = importlib.util.spec_from_file_location("verify_media", root / "scripts/verify-media.py")
@@ -34,15 +36,41 @@ destination.mkdir()
 shutil.copy2(root / "src-tauri/target/release/sonora.exe", destination / "Sonora.exe")
 if decrypt_available:
     shutil.copytree(runtime, destination / "qkkdecrypt")
+# 外置扩展插件（在线歌词/封面源等，ABI v2）：宿主扫描 exe 目录 plugins/*.dll。
+# 构建产物在仓库外的 sonora-extras-release/；缺席时跳过（fresh clone 无插件属正常）。
+plugin_dll = root.parent / "sonora-extras-release/sonora_plugins.dll"
+if plugin_dll.is_file():
+    (destination / "plugins").mkdir()
+    shutil.copy2(plugin_dll, destination / "plugins" / plugin_dll.name)
+    checksum = root.parent / "sonora-extras-release/sonora_plugins.dll.sha256"
+    if checksum.is_file(): shutil.copy2(checksum, destination / "plugins" / checksum.name)
+else:
+    print("扩展插件未构建（sonora-extras-release/sonora_plugins.dll 缺席）；发布包将不含插件。", flush=True)
 (destination / "data").mkdir()
 (destination / "portable.flag").write_text("Sonora portable data directory\n", encoding="utf-8")
 shutil.copy2(root / "app/THIRD-PARTY-NOTICES.md", destination / "THIRD-PARTY-NOTICES.md")
 shutil.copytree(root / "artifacts/licenses", destination / "licenses")
 (destination / "media").mkdir()
+# 两个「对应源码」zip（合计约 81 MB）不再随包分发：校验仍在上面按 tools/ 目录完整做过，
+# 这里只跳过拷贝，源码改由同版本的发行附件提供，包内留 SOURCES-EXTERNAL.md 指路。
+external_sources = {"FFmpeg-corresponding-source.zip", "Video-corresponding-source.zip"}
 for name in [*media_manifest["files"], "media-manifest.json"]:
+    if name in external_sources: continue
     shutil.copy2(root / "tools/media" / name, destination / "media" / name)
 for name in [*video_manifest["files"], "video-manifest.json"]:
+    if name in external_sources: continue
     shutil.copy2(root / "tools/video" / name, destination / "media" / name)
+(destination / "media/SOURCES-EXTERNAL.md").write_text(
+    "# 对应源码单独分发\n\n"
+    f"Sonora {version} 的 FFmpeg 与 libmpv 完整对应源码不再放进便携包（两个 zip 合计约 81 MB），\n"
+    "改随同版本发行附件提供，文件名与校验值如下：\n\n"
+    f"- `Sonora-{version}-ffmpeg-source.zip`\n"
+    f"- `Sonora-{version}-libmpv-source.zip`\n\n"
+    f"各自的 `.sha256` 与附件同目录。本包内仍保留二进制、许可证与构建记录：\n"
+    "`media/media-manifest.json`、`media/video-manifest.json` 记录了每个文件的 sha256；\n"
+    "`media/SOURCE-AVAILABILITY.md`、`media/VIDEO-SOURCE-AVAILABILITY.md` 说明获取与重建方式。\n"
+    "按 GPL / LGPL 要求，任何人可从发行页取得完整对应源码并重建出校验值一致的二进制。\n",
+    encoding="utf-8")
 licenses = destination / "qkkdecrypt/licenses"
 third_party = []
 if decrypt_available:
@@ -118,12 +146,19 @@ with (destination / "使用说明.txt").open("a", encoding="utf-8") as guide:
         "更新在退出后备份 data 与旧程序；安装或启动失败会回退。备份在 .sonora-backups。\n"
         "首次从旧版升级请使用完整便携包；0.5.0 起才有应用内更新入口，同版本更新包会被拒绝。\n")
     guide.write("\nFFmpeg 已改为固定源码自行构建。完整对应源码、依赖、许可证、构建脚本和版本记录\n"
-                "随 media/FFmpeg-corresponding-source.zip 提供；说明见 media/SOURCE-AVAILABILITY.md。\n")
+                f"随同版本发行附件 Sonora-{version}-ffmpeg-source.zip 提供；说明见 media/SOURCE-AVAILABILITY.md 与 media/SOURCES-EXTERNAL.md。\n")
     guide.write("\n视频播放器：主题控制条、空格暂停、左右跳转、上下调音量、双击全屏。\n"
                 "字幕菜单加载 SRT/ASS；MKV 多音轨直接切换。画面菜单调整比例与旋转。\n"
                 "切换页面自动进入应用内小窗；歌曲绑定 MV 后可按当前时间双向切换。\n"
                 "临时打开的视频只保存私有续播位置，添加文件或扫描入库后才显示在媒体列表与最近播放。\n"
-                "独立 LGPL 视频内核与完整对应源码见 media/Video-corresponding-source.zip 和 VIDEO-SOURCE-AVAILABILITY.md。\n")
+                f"独立 LGPL 视频内核的完整对应源码见发行附件 Sonora-{version}-libmpv-source.zip 与 media/VIDEO-SOURCE-AVAILABILITY.md。\n")
+    guide.write("\n0.7.0 新增入口\n"
+                "设置 → 音频：卷积校正（导入 WAV 脉冲响应做房间/耳机校正）与声道映射（多声道直通 / 始终立体声）。\n"
+                "设置 → 更新与集成 → 存储与恢复：清理缓存，逐项列出体积，删除走系统回收站。\n"
+                "原生对话框记住每个入口的上次目录；歌词版本列表每行可删除；提示条自动折叠合并。\n"
+                "托盘快捷面板重做为竖版轻面板；应用内更新新增进度窗，阶段与备份位置全程可见。\n"
+                "动态壁纸：候选可「不再显示」，已缓存壁纸在预览面板点选切换，支持暂停与毛玻璃调节。\n"
+                "在线歌词 / 封面 / 歌手信息依赖随包 plugins/ 文件夹，请保留完整 plugins 目录，勿只复制 EXE。\n")
 if playback_candidate or listening_release:
     (destination / "docs").mkdir()
     for name in ("便携集成与格式扩展计划.md", "便携集成与格式扩展实施记录.md"):
@@ -153,19 +188,24 @@ if wasapi_candidate:
         "代码与离线测试通过不代表杂音已消失。根因、实际声卡表现与30分钟试听仍待验收。\n"
         "本次未替换正式版、未迁移资料、未调整开始菜单。详细记录见 docs/WASAPI独占杂音修复实施记录.md。\n\n"
         + guide.read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
-with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6, strict_timestamps=False) as archive:
-    for path in destination.rglob("*"):
-        if path.is_file(): archive.write(path, (Path(destination.name) / path.relative_to(destination)).as_posix())
-    archive.writestr(destination.name + "/data/", "")
-with zipfile.ZipFile(archive_path) as archive:
-    assert archive.testzip() is None
-    assert all("/data/" not in name or name.endswith("/data/") for name in archive.namelist())
-checksum = hashlib.file_digest(archive_path.open("rb"), "sha256").hexdigest()
-Path(str(archive_path) + ".sha256").write_text(f"{checksum}  {archive_path.name}\n", encoding="utf-8")
-print(json.dumps({"directory": str(destination), "zip":str(archive_path), "sha256": checksum,
-                  "zip_bytes":archive_path.stat().st_size, "exe_sha256":hashlib.sha256((destination / "Sonora.exe").read_bytes()).hexdigest()}, ensure_ascii=False))
-import importlib.util
-spec = importlib.util.spec_from_file_location("local_update_package", root / "scripts/package-local-update.py")
-module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-update_path = destination.parent / (destination.name.removesuffix("-portable") + ".sonora-update.zip")
-print(json.dumps(module.package(destination, update_path), ensure_ascii=False))
+if no_archives:
+    print(json.dumps({"directory": str(destination),
+                      "exe_sha256": hashlib.sha256((destination / "Sonora.exe").read_bytes()).hexdigest(),
+                      "archives": False}, ensure_ascii=False))
+else:
+    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6, strict_timestamps=False) as archive:
+        for path in destination.rglob("*"):
+            if path.is_file(): archive.write(path, (Path(destination.name) / path.relative_to(destination)).as_posix())
+        archive.writestr(destination.name + "/data/", "")
+    with zipfile.ZipFile(archive_path) as archive:
+        assert archive.testzip() is None
+        assert all("/data/" not in name or name.endswith("/data/") for name in archive.namelist())
+    checksum = hashlib.file_digest(archive_path.open("rb"), "sha256").hexdigest()
+    Path(str(archive_path) + ".sha256").write_text(f"{checksum}  {archive_path.name}\n", encoding="utf-8")
+    print(json.dumps({"directory": str(destination), "zip":str(archive_path), "sha256": checksum,
+                      "zip_bytes":archive_path.stat().st_size, "exe_sha256":hashlib.sha256((destination / "Sonora.exe").read_bytes()).hexdigest()}, ensure_ascii=False))
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("local_update_package", root / "scripts/package-local-update.py")
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    update_path = destination.parent / (destination.name.removesuffix("-portable") + ".sonora-update.zip")
+    print(json.dumps(module.package(destination, update_path), ensure_ascii=False))

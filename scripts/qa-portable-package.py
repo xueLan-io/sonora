@@ -7,6 +7,8 @@ import zipfile
 import io
 
 ROOT = Path(__file__).resolve().parents[1]
+# 这两个「对应源码」zip 改由发行附件单独提供，不再进便携包。
+EXTERNAL_SOURCES = ("FFmpeg-corresponding-source.zip", "Video-corresponding-source.zip")
 
 def verify(folder):
     results = []
@@ -28,23 +30,27 @@ def verify(folder):
                 prefix = "payload/"
             else:
                 assert not any("/data/" in n and not n.endswith("/data/") for n in archive.namelist())
-                for name in ("media/ffmpeg.exe", "media/FFmpeg-corresponding-source.zip", "media/media-manifest.json", "media/libmpv-2.dll", "media/Video-corresponding-source.zip", "media/video-manifest.json", "licenses/DEPENDENCIES.json", "THIRD-PARTY-NOTICES.md", "docs/便携集成与格式扩展实施记录.md"):
+                for name in ("media/ffmpeg.exe", "media/media-manifest.json", "media/libmpv-2.dll", "media/video-manifest.json", "media/SOURCES-EXTERNAL.md", "licenses/DEPENDENCIES.json", "THIRD-PARTY-NOTICES.md", "docs/便携集成与格式扩展实施记录.md"):
                     assert folder.name + "/" + name in archive.namelist(), name
+                for name in EXTERNAL_SOURCES:
+                    assert folder.name + "/media/" + name not in archive.namelist(), name + " 应改由发行附件单独提供"
                 prefix = folder.name + "/"
             media = json.loads(archive.read(prefix + "media/media-manifest.json"))
             video = json.loads(archive.read(prefix + "media/video-manifest.json"))
             assert video["build"] == "Sonora-controlled-LGPL"
             for name, sha in video["files"].items():
+                if name in EXTERNAL_SOURCES: continue
                 assert hashlib.sha256(archive.read(prefix + "media/" + name)).hexdigest() == sha
-            with zipfile.ZipFile(io.BytesIO(archive.read(prefix + "media/Video-corresponding-source.zip"))) as source:
+            with zipfile.ZipFile(ROOT / "tools/video/Video-corresponding-source.zip") as source:
                 assert source.testzip() is None
                 materials = json.loads(source.read("source-manifest.json"))
                 assert materials["binary_sha256"] == video["files"]["libmpv-2.dll"]
                 for name, sha in materials["files"].items():
                     assert hashlib.sha256(source.read(name)).hexdigest() == sha
             for name, sha in media["files"].items():
+                if name in EXTERNAL_SOURCES: continue
                 assert hashlib.sha256(archive.read(prefix + "media/" + name)).hexdigest() == sha
-            with zipfile.ZipFile(io.BytesIO(archive.read(prefix + "media/FFmpeg-corresponding-source.zip"))) as source:
+            with zipfile.ZipFile(ROOT / "tools/media/FFmpeg-corresponding-source.zip") as source:
                 assert source.testzip() is None
                 materials = json.loads(source.read("source-manifest.json"))
                 assert materials["binary_sha256"] == media["files"]["ffmpeg.exe"]

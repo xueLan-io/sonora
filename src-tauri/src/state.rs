@@ -65,20 +65,29 @@ pub struct MountInfo {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct WallpaperSettings {
-    /// picture | video
+    /// 缓存条目的稳定 id（媒体内容哈希或场景目录哈希）
+    pub id: String,
+    /// picture | video | scene
     pub kind: String,
     pub title: String,
     pub media_path: String,
     pub source_folder: Option<String>,
+    /// 来源目录里的预览图，仅用于缩略图
+    pub preview_path: Option<String>,
+    /// 预览图的修改时间（Unix 秒），前端据此判定缩略图缓存是否过期
+    pub preview_modified: Option<u64>,
 }
 
 impl Default for WallpaperSettings {
     fn default() -> Self {
         Self {
+            id: String::new(),
             kind: String::new(),
             title: String::new(),
             media_path: String::new(),
             source_folder: None,
+            preview_path: None,
+            preview_modified: None,
         }
     }
 }
@@ -109,9 +118,22 @@ pub struct Settings {
     pub global_shortcuts: GlobalShortcuts,
     #[serde(default)]
     pub background_image: Option<String>,
-    /// 动态壁纸：picture 走静态背景链路，video 走 WebView 原生循环播放
+    /// 当前启用的动态壁纸；picture 走静态背景链路，video/scene 走各自渲染器
     #[serde(default)]
     pub wallpaper: Option<WallpaperSettings>,
+    /// 已导入壁纸的缓存清单，切换时不必重复选择文件夹
+    #[serde(default)]
+    pub wallpapers: Vec<WallpaperSettings>,
+    /// 动态壁纸启用开关：false 时保留缓存但停止渲染
+    #[serde(default = "default_true")]
+    pub wallpaper_enabled: bool,
+    /// 导入弹窗里被「不再显示」的壁纸（存来源文件夹名，改名才会失效）。
+    /// 只影响导入候选的展示，不影响已缓存的壁纸。
+    #[serde(default)]
+    pub wallpaper_blocklist: Vec<String>,
+    /// 动态壁纸模式下主内容区毛玻璃不透明度（0–100，无极调节）
+    #[serde(default = "default_wallpaper_blur")]
+    pub wallpaper_blur: f64,
     #[serde(default = "default_speed")]
     pub window_opacity: f64,
     #[serde(default = "default_fullscreen")]
@@ -198,10 +220,23 @@ pub struct Settings {
     /// 输出设备切换策略：smart = 拔插/恢复时自动跟随记忆设备，manual = 仅用户手动切换
     #[serde(default = "default_device_switch_policy")]
     pub device_switch_policy: String,
+    /// 声道映射：auto = 源与设备同布局时直达、源多则下混；stereo = 一律折到立体声
+    #[serde(default = "default_channel_mapping")]
+    pub channel_mapping: String,
+    /// 卷积校正：是否启用
+    #[serde(default)]
+    pub fir_enabled: bool,
+    /// 卷积校正：脉冲响应文件（WAV，PCM 16/24/32 或 32 位浮点）
+    #[serde(default)]
+    pub fir_path: String,
 }
 
 fn default_device_switch_policy() -> String {
     "smart".into()
+}
+
+fn default_channel_mapping() -> String {
+    "auto".into()
 }
 
 fn default_theme() -> String {
@@ -372,6 +407,9 @@ fn default_true() -> bool {
 fn default_speed() -> f64 {
     1.0
 }
+fn default_wallpaper_blur() -> f64 {
+    55.0
+}
 fn default_smb_user_env() -> String {
     "SONORA_SMB_USER".into()
 }
@@ -392,6 +430,10 @@ impl Default for Settings {
             global_shortcuts: GlobalShortcuts::default(),
             background_image: None,
             wallpaper: None,
+            wallpapers: Vec::new(),
+            wallpaper_enabled: true,
+            wallpaper_blocklist: Vec::new(),
+            wallpaper_blur: default_wallpaper_blur(),
             window_opacity: 1.0,
             fullscreen_mode: default_fullscreen(),
             reduce_motion: false,
@@ -425,6 +467,9 @@ impl Default for Settings {
             auto_scan_on_start: true,
             auto_quality_merge: true,
             device_switch_policy: default_device_switch_policy(),
+            channel_mapping: default_channel_mapping(),
+            fir_enabled: false,
+            fir_path: String::new(),
         }
     }
 }

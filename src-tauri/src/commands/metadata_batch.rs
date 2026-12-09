@@ -25,6 +25,9 @@ pub async fn start_metadata_batch(
     kind: String,
     embed: Option<bool>,
 ) -> AppResult<Progress> {
+    if let Err(message) = crate::data_package::ensure_not_packaging(&app) {
+        return Err(AppError::Invalid(message));
+    }
     let engine = state.engine.clone();
     let ctx = Context {
         db: state.db.clone(),

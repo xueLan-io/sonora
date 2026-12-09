@@ -39,6 +39,7 @@ pub async fn playback_action(
 pub async fn export_audio_diagnostics(
     state: State<'_, AppState>,
     id: String,
+    purpose: Option<String>,
 ) -> AppResult<Option<String>> {
     let track = state
         .db
@@ -51,13 +52,16 @@ pub async fn export_audio_diagnostics(
         .map_err(|e| AppError::Other(e.to_string()))?
         .output_device
         .clone();
+    let db = state.db.clone();
+    let purpose = crate::dialog_dirs::resolve(purpose.as_deref(), crate::dialog_dirs::AUDIO_DIAGNOSTICS);
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(parent) = rfd::FileDialog::new()
+        let Some(parent) = crate::dialog_dirs::dialog(&db, &purpose)
             .set_title("选择音频诊断输出目录（新建子文件夹，源文件保留）")
             .pick_folder()
         else {
             return Ok(None);
         };
+        crate::dialog_dirs::remember(&db, &purpose, &parent);
         let directory = parent.join(format!("Sonora-audio-{}", crate::util::new_id()));
         crate::audio::diagnostics::export(
             std::path::Path::new(&track.path),

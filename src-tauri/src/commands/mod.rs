@@ -1,12 +1,14 @@
 //! Tauri 命令层：按领域拆分为 library / playback / playlists / lyrics / metadata / network / settings。
 
 pub mod appearance;
+pub mod cache;
 pub mod clipping;
 pub mod covers;
 pub mod decrypt;
 pub mod desktop_lyrics;
 pub mod eq;
 pub mod exports;
+pub mod fir;
 pub mod library;
 pub mod lyrics;
 pub mod media;

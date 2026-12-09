@@ -128,6 +128,19 @@ impl Statistics {
         Ok(result)
     }
 
+    /// 一致性快照：`VACUUM INTO` 会读当前连接（含 WAL）的完整状态写出一个新库。
+    /// 目标必须不存在；调用方给临时路径。持锁执行，避免并发写把快照撕开。
+    pub fn snapshot_to(&self, target: &Path) -> AppResult<()> {
+        if target.exists() {
+            return Err(AppError::Io("统计库快照目标已存在".into()));
+        }
+        let connection = self.lock()?;
+        connection
+            .execute("VACUUM INTO ?1", [target.to_string_lossy().as_ref()])
+            .map_err(sql)?;
+        Ok(())
+    }
+
     fn lock(&self) -> AppResult<MutexGuard<'_, Connection>> {
         self.connection
             .lock()

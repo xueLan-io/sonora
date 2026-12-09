@@ -269,3 +269,41 @@ pub fn recycle(path: &Path) -> crate::error::AppResult<()> {
 pub fn recycle(_path: &Path) -> crate::error::AppResult<()> {
     Err(crate::error::AppError::Other("当前平台不支持回收站删除".into()))
 }
+
+/// 回收目录名（`<目录>/.trash/<时间戳>/`），资料包导出与体积统计都会跳过。
+pub fn trash_stamp() -> String {
+    format!("{}", now_unix())
+}
+
+/// 把文件或目录改名进指定回收目录（`<bin>/<原名>`，重名自动加序号）。
+/// 不真正删除，只是换个位置——用于应用自己的维护动作，免得把系统回收站塞满。
+pub fn stash(bin: &Path, path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(bin).map_err(|e| format!("无法创建回收目录：{e}"))?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_owned())
+        .ok_or_else(|| "路径无效".to_string())?;
+    let mut target = bin.join(&name);
+    let mut suffix = 2;
+    while target.exists() {
+        target = bin.join(format!("{}-{suffix}", name.to_string_lossy()));
+        suffix += 1;
+    }
+    std::fs::rename(path, &target).map_err(|e| format!("无法移入 {}：{e}", bin.display()))
+}
+
+/// 清理缓存时统一的"丢弃"动作：优先移入系统回收站；回收站不可用
+/// （U 盘、网络盘、被策略禁用）时退回 `data/.trash/<时间>/` 改名。
+/// 两条路都不真正删除数据，只是换个位置，用户仍可找回。
+pub fn discard(data_dir: &Path, path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    if recycle(path).is_ok() {
+        return Ok(());
+    }
+    stash(&data_dir.join(".trash").join(trash_stamp()), path)
+}
