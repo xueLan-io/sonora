@@ -30,25 +30,40 @@ body {
 }
 .panel {
   flex: 1;
+  /* body 的 flex 项：不加 min-width:0 时，nowrap 歌手行会把面板 min-content
+     撑过窗口宽，右侧圆角被窗口硬裁、文本溢出且 ellipsis 永不生效（2026-12-09）。 */
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 12px 10px;
+  padding: 12px 11px 10px;
   border: 1px solid var(--tp-line);
   border-radius: 14px;
   background: var(--tp-bg);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
   user-select: none;
 }
-.song { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--tp-muted); }
-.song-icon { display: inline-flex; flex: 0 0 auto; color: var(--tp-accent); }
+.song { display: flex; align-items: flex-start; gap: 9px; min-width: 0; color: var(--tp-muted); }
+.song-icon { display: inline-flex; flex: 0 0 auto; margin-top: 2px; color: var(--tp-accent); }
 .song-icon .icon { width: 14px; height: 14px; }
-#tp-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.song-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+/* 竖版只有 168px：歌名最多两行，歌手单行省略，长标题不挤掉播放键。 */
+#tp-title {
+  color: var(--tp-fg);
+  font-size: 13px;
+  line-height: 1.35;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+#tp-artist { font-size: 11px; line-height: 1.4; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .transport {
   display: flex;
   align-items: center;
   justify-content: space-evenly;
-  padding: 6px 0;
+  padding: 8px 0;
   border-top: 1px solid var(--tp-line);
   border-bottom: 1px solid var(--tp-line);
 }
@@ -75,13 +90,14 @@ body {
 }
 .tp-icon.primary:hover:not(:disabled) { filter: brightness(1.08); }
 .tp-icon.primary .icon { width: 21px; height: 21px; }
-.system { display: flex; flex-direction: column; gap: 2px; }
+/* 竖版多出来的高度放在中间，系统操作贴底，视觉上不散。 */
+.system { display: flex; flex-direction: column; gap: 3px; margin-top: auto; }
 .system button {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 27px;
+  min-height: 31px;
   padding: 4px 7px;
   border: 0;
   border-radius: 7px;

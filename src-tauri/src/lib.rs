@@ -2,16 +2,20 @@
 
 pub mod audio;
 mod commands;
+mod dialog_dirs;
+pub mod data_package;
 pub mod db;
 pub mod decrypt;
 mod dlnacast;
 mod eq_profiles;
 mod error;
+mod foreground_watch;
 mod game_mode;
 pub mod library;
 pub mod local_update;
 mod lyrics;
 pub mod media_compat;
+mod mem_probe;
 mod metadata_jobs;
 mod models;
 pub mod plugins;
@@ -21,10 +25,13 @@ mod smart;
 mod state;
 mod system_controls;
 mod tag_tools;
+mod update_progress;
+mod update_window;
 mod util;
 mod webview_suspend;
 pub mod video;
 mod video_settings;
+mod video_window;
 
 /// CLI / installer-hook entry (`--purge-associations`): remove every Sonora file-association
 /// trace, including the current registration. Count of removed registry items.
@@ -111,6 +118,22 @@ pub fn run() {
         .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
         .filter(|dir| dir.join("portable.flag").is_file())
         .map(|dir| dir.join("data"));
+    // 资料包恢复必须先于 WebView2：便携版的 profile 就在 data/webview 里，
+    // 一旦被 WebView 独占，整个 data 目录就改不了名（Windows 拒绝）。
+    // 换目录是两次 rename，毫秒级；真正的解包早已在上一进程完成。
+    //
+    // 单实例插件要到 builder 里才拦得住，这段空窗里用文件锁挡住第二个进程：
+    // 否则它会去改另一个进程正占着的 data，rename 失败还白耗一次重试。
+    let restore_slot = portable_data_dir
+        .as_deref()
+        .and_then(data_package::claim_restore_slot);
+    let mut restored = if restore_slot.is_some() {
+        portable_data_dir
+            .as_deref()
+            .and_then(data_package::apply_pending)
+    } else {
+        None
+    };
     if let Some(data_dir) = &portable_data_dir {
         let webview_dir = data_dir.join("webview");
         std::fs::create_dir_all(&webview_dir)
@@ -140,6 +163,7 @@ pub fn run() {
         .manage(decrypt::DecryptJobs::default());
     builder = builder.manage(local_update::Updates::default());
     builder = builder.manage(commands::video_compat::VideoJobs::default());
+    builder = builder.manage(data_package::DataPackageJobs::default());
     builder = builder.manage(video::VideoService::default());
     builder = builder.manage(metadata_jobs::MetadataJobs::default());
     // Explicit disposable profiles must never forward test files to a real library.
@@ -165,32 +189,38 @@ pub fn run() {
         .register_uri_scheme_protocol("video-frame", |context, request| {
             let handle = context.app_handle();
             let service = handle.state::<video::VideoService>();
-            let mut body = Vec::new();
-            if let Ok(slot) = service.0.lock() {
-                if let Some(engine) = slot.as_ref() {
-                    let session = request.uri().path().trim_start_matches('/');
-                    let valid = engine
-                        .snapshot
-                        .lock()
-                        .map(|s| !s.session.is_empty() && s.session == session)
-                        .unwrap_or(false);
-                    let after = request
-                        .uri()
-                        .query()
-                        .and_then(|s| s.strip_prefix("after="))
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .unwrap_or(0);
-                    if valid
-                        && engine
-                            .surface
-                            .serial
-                            .load(std::sync::atomic::Ordering::Acquire)
-                            > after
-                    {
-                        body = engine.surface.frame();
+            // 先在锁内取到 Arc，出了锁再整帧拷贝：渲染线程只被 Arc 计数闪一下，
+            // 不会被 HTTP 侧的几 MB memcpy 堵住（旧实现锁内 clone 会掉帧）。
+            let latest = {
+                let mut frame = None;
+                if let Ok(slot) = service.0.lock() {
+                    if let Some(engine) = slot.as_ref() {
+                        let session = request.uri().path().trim_start_matches('/');
+                        let valid = engine
+                            .snapshot
+                            .lock()
+                            .map(|s| !s.session.is_empty() && s.session == session)
+                            .unwrap_or(false);
+                        let after = request
+                            .uri()
+                            .query()
+                            .and_then(|s| s.strip_prefix("after="))
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .unwrap_or(0);
+                        if valid
+                            && engine
+                                .surface
+                                .serial
+                                .load(std::sync::atomic::Ordering::Acquire)
+                                > after
+                        {
+                            frame = Some(engine.surface.frame());
+                        }
                     }
                 }
-            }
+                frame
+            };
+            let body = latest.map(|frame| frame.as_ref().clone()).unwrap_or_default();
             tauri::http::Response::builder()
                 .status(if body.is_empty() { 204 } else { 200 })
                 .header("Content-Type", "application/octet-stream")
@@ -236,6 +266,13 @@ pub fn run() {
                     .app_data_dir()
                     .map_err(|e| format!("无法获取数据目录: {e}"))?
             };
+            // 便携版已在 WebView2 启动前换好目录；非便携目录的 profile 不在 data 里，
+            // 这里仍然要赶在开库之前完成，运行中的进程对 library.redb 持有独占锁。
+            let restored = match restored.take() {
+                Some(info) => Some(info),
+                None if portable_data_dir.is_none() => data_package::apply_pending(&data_dir),
+                None => None,
+            };
             std::fs::create_dir_all(&data_dir).map_err(|e| format!("无法创建数据目录: {e}"))?;
             let covers_dir = data_dir.join("covers");
             let mounts_dir = data_dir.join("mounts");
@@ -251,6 +288,10 @@ pub fn run() {
                     .map_err(|e| format!("无法打开数据库: {e}"))?,
             );
             db.relocate_cached_covers(&covers_dir)?;
+            if let Some(restored) = &restored {
+                // 换目录恢复：把包里记录的旧绝对路径映射到当前 data 根。
+                data_package::relocate_after_restore(&db, &data_dir, restored);
+            }
             let settings = Settings::load(&db);
             let backgrounds = data_dir.join("backgrounds");
             std::fs::create_dir_all(&backgrounds)?;
@@ -311,6 +352,10 @@ pub fn run() {
                 covers_dir,
                 mounts_dir,
             });
+            // 视频小窗预创建：Windows 上从 invoke 里惰性 build 第二个 WebView2 会冻结
+            // 整个应用（同类事故见 video_window 模块注释）。这里只建一个隐藏窗，
+            // 首次打开退化成 show()，不再有运行时创建。失败不阻断启动。
+            video_window::precreate(&handle);
             if let Err(error) = commands::desktop_lyrics::apply(&handle, &settings.desktop_lyrics) {
                 eprintln!("桌面歌词恢复失败：{error}");
             }
@@ -326,6 +371,34 @@ pub fn run() {
             }
             // 游戏全屏检测：进/出全屏时广播 fullscreen-game，前端据此节流重绘。
             game_mode::start(handle.clone());
+            // 前台覆盖检测：别的程序铺满屏幕时广播 foreground-cover，
+            // 动态壁纸据此降档（暂停 / 延时卸载）。
+            foreground_watch::start(handle.clone());
+
+            // 老库封面缩略图回填：只补缺失的档位，后台低优先跑，不阻塞启动。
+            // 新封面在 save_cover 里同步出图，这里只服务升级前已有的缓存。
+            {
+                let covers = app.state::<AppState>().covers_dir.clone();
+                std::thread::spawn(move || {
+                    let done = crate::library::covers::backfill(&covers);
+                    if done > 0 {
+                        eprintln!("封面缩略图回填完成：{done} 张");
+                    }
+                });
+            }
+            // 封面缓存回收：内容寻址之前，同一张图按曲目各存一份；这里把没被任何
+            // 曲目引用、且超过 7 天没动过的旧文件移入回收站（不真删）。
+            {
+                let data_dir = app.state::<AppState>().data_dir.clone();
+                let covers = app.state::<AppState>().covers_dir.clone();
+                let db3 = db.clone();
+                std::thread::spawn(move || {
+                    let removed = commands::cache::sweep_covers(&data_dir, &covers, &db3);
+                    if removed > 0 {
+                        eprintln!("封面缓存回收：{removed} 个无引用文件已移入回收站");
+                    }
+                });
+            }
 
             // 启动时按设置扫描已监控文件夹
             if settings.auto_scan_on_start && !settings.music_folders.is_empty() {
@@ -363,6 +436,13 @@ pub fn run() {
             }
 
             local_update::startup_ready();
+            // 任务栏图标兜底：窗口类图标是系统通用白纸图（tao 默认），平时任务栏按钮
+            // 借用快捷方式图标看不出来，一旦不经快捷方式直接双击 exe 就会露白底。
+            // 对已存在的窗口统一 set_icon（WM_SETICON 会即时刷新任务栏按钮）。
+            let window_icon = tauri::include_image!("icons/128x128@2x.png");
+            for (_, window) in app.webview_windows() {
+                let _ = window.set_icon(window_icon.clone());
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -391,6 +471,22 @@ pub fn run() {
                 if matches!(event, tauri::WindowEvent::Destroyed) {
                     // Destruction can bypass CloseRequested; share the same background cleanup.
                     shutdown::request(window.app_handle());
+                }
+            }
+            if window.label() == video_window::LABEL {
+                match event {
+                    // 拖拽/缩放期间只记内存，销毁时统一落盘（事件循环上不碰 redb）。
+                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                        if let Some(video) =
+                            window.app_handle().get_webview_window(video_window::LABEL)
+                        {
+                            video_window::remember(&video);
+                        }
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        video_window::on_destroyed(window.app_handle())
+                    }
+                    _ => {}
                 }
             }
             if window.label() == "desktop-lyrics" {
@@ -456,6 +552,11 @@ pub fn run() {
             commands::video::pick_subtitle,
             commands::video::pick_video_files,
             commands::video::index_video_files,
+            video_window::open_video_window,
+            video_window::close_video_window,
+            video_window::return_video_window,
+            video_window::video_window_ready,
+            video_window::video_window_open,
             system_controls::show_main,
             system_controls::show_main_window,
             system_controls::exit_app,
@@ -464,6 +565,8 @@ pub fn run() {
             system_controls::hide_tray_panel,
             system_controls::set_shortcut_capture,
             game_mode::get_fullscreen_game,
+            foreground_watch::get_foreground_cover,
+            mem_probe::mem_report,
             commands::playback::playback_action,
             commands::metadata_batch::start_metadata_batch,
             commands::metadata_batch::metadata_batch_progress,
@@ -477,6 +580,7 @@ pub fn run() {
             commands::video_shell::video_thumbnail,
             commands::video_shell::set_video_thumbnail,
             commands::video_shell::reset_video_thumbnail,
+            commands::video_shell::video_resolution,
             commands::integration::integration_status,
             commands::integration::register_player,
             commands::integration::unregister_player,
@@ -601,9 +705,14 @@ pub fn run() {
             commands::eq::import_eq_presets,
             commands::wallpaper::scan_wallpapers,
             commands::wallpaper::import_wallpaper,
+            commands::wallpaper::remove_wallpaper_file,
             commands::scene::prepare_scene_wallpaper,
+            commands::scene::remove_scene_wallpaper,
+            commands::cache::cache_report,
+            commands::cache::clean_cache,
             commands::lyrics::list_lyrics_versions,
             commands::lyrics::set_lyrics_choice,
+            commands::lyrics::delete_lyrics_version,
             // 插件管理
             commands::settings::plugins_toggle,
             commands::settings::plugins_import,
@@ -617,6 +726,9 @@ pub fn run() {
             commands::covers::set_track_cover,
             commands::covers::import_track_cover,
             commands::covers::pick_cover_image,
+            commands::covers::set_playlist_cover,
+            commands::covers::set_playlist_cover_from_track,
+            commands::covers::clear_playlist_cover,
             commands::covers::set_playlist_track_cover,
             commands::metadata::write_tags,
             commands::metadata::set_rating,
@@ -637,6 +749,10 @@ pub fn run() {
             commands::network::unmount_share,
             commands::network::scan_mount,
             // 设置
+            commands::fir::pick_fir_correction,
+            commands::fir::apply_fir_correction,
+            commands::fir::clear_fir_correction,
+            commands::fir::fir_correction_status,
             commands::settings::get_settings,
             commands::settings::save_settings,
             commands::settings::patch_settings,
@@ -651,6 +767,13 @@ pub fn run() {
             commands::settings::reconnect_audio_output,
             commands::settings::audio_output_status,
             commands::settings::app_data_dir,
+            // 资料包
+            data_package::data_package_info,
+            data_package::export_data_package,
+            data_package::import_data_package,
+            data_package::data_package_progress,
+            data_package::cancel_data_package,
+            data_package::open_data_dir,
             commands::settings::covers_dir,
             commands::settings::is_silent_mode,
             commands::settings::set_viz_enabled,

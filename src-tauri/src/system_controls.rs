@@ -98,8 +98,9 @@ impl TrayUpdates {
     }
 }
 
-const PANEL_WIDTH: f64 = 236.0;
-const PANEL_HEIGHT: f64 = 224.0;
+// 细长竖版：宽度只要放得下一行「图标 + 六个字」，高度留给歌名两行和贴底的操作区。
+const PANEL_WIDTH: f64 = 168.0;
+const PANEL_HEIGHT: f64 = 264.0;
 
 // Windows native menus put every item on its own row, so a horizontal
 // transport row needs an owned frameless window. Right-clicking the tray icon
