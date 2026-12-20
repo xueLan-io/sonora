@@ -1,0 +1,70 @@
+[package]
+name = "sonora-slint"
+version = "0.8.0-slint.1"
+edition = "2021"
+description = "声屿 Sonora — Slint 原生壳"
+
+[[bin]]
+name = "Sonora-Slint"
+path = "src/main.rs"
+
+[dependencies]
+sonora-core = { path = "../crates/sonora-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+skia-safe = "0.157.0"
+sha2 = "0.10"
+# 更新包 ZIP 读取（存/deflate + CRC 校验）：与 src-tauri 的资料包同一套依赖
+flate2 = "1"
+tempfile = "3"
+# 听歌页封面取色（对应原版 app/js/color.js）；gif：WE 壁纸的 preview.gif 预览图
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
+# 只为拿 HWND 调 DwmSetWindowAttribute（窗口圆角）；版本跟 winit 0.30 对齐
+raw-window-handle = "0.6"
+slint = { version = "1.19", default-features = false, features = [
+  "backend-winit",
+  "renderer-skia",
+  "renderer-femtovg",
+  # Skia 为默认渲染器；Femtovg / Software 保留作 GL/Skia 不可用时的兜底。
+  # skia-binaries 预编译包从 GitHub release 下载（需代理可用）。
+  "renderer-software",
+  "compat-1-2",
+  "std",
+  "accessibility",
+  "system-tray",
+  # 拿 HWND 调 DWM 圆角需要 winit 窗口访问器
+  "unstable-winit-030",
+] }
+
+# Windows 文件关联（HKCU 注册表）：与 Tauri 壳同一份 winreg 依赖
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+# SMTC（系统媒体浮层 + 多媒体键）：与 src-tauri 同一套 windows crate 特性
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Media",
+    "Storage",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+    # 桌面歌词点击穿透 / 唤醒与托盘图标（Shell_NotifyIcon）要用到
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.dev]
+debug = 1
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 2
+lto = "thin"

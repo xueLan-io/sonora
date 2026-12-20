@@ -13,7 +13,16 @@
     "test": "npm run check:js && node --test scripts/test-*.mjs",
     "icons:ui": "node scripts/gen-ui-icons.mjs",
     "decrypt:build": "node scripts/build-decrypt.mjs",
-    "release:current": "python scripts/release-current.py"
+    "icons:slint": "node scripts/slint-icons.mjs",
+    "build:slint": "cargo build --release --manifest-path slint-app/Cargo.toml",
+    "dev:slint": "node scripts/start-slint-dev.mjs",
+    "package:slint": "python scripts/package-slint-portable.py",
+    "dev:update": "python scripts/dev-update.py",
+    "extras:build": "node scripts/build-extras.mjs",
+    "release:current": "python scripts/release-current.py",
+    "release:prepare": "python scripts/release-current.py --prepare-only",
+    "release:activate": "python scripts/release-current.py --activate",
+    "qa:package": "python scripts/qa-portable-package.py"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
