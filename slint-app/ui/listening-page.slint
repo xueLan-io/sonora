@@ -1,0 +1,3418 @@
+// 听歌页（#np-full）：对齐原版 app/index.html 519–639 与 listening.css /
+// scene-compositions.css / layout-space.css 的版式。场景底色来自封面取色
+// （Rust 侧 palette.rs），页面只负责铺场景、封面构图、右侧歌词、顶部与底部控制条。
+//
+// 本轮（2026-12-11）补齐的听歌页缺项：
+//   1. 歌词跟随：自绘滚动容器（不再用 ListView，content-y 会被用户滚动打断绑定），
+//      当前句居中 41%，手动浏览后停跟并露出「回到当前句」。
+//   2. 双语排版：原文 + 译文两行（原版 .lyric-main-line.bilingual），译文 1em/1.4。
+//   3. 逐字 / 整行：逐字按「字」上色（每字一 Text，时间戳来自原生 word_lines 或
+//      按字权重模拟），行模式整行高亮。
+//   4. 点封面收起（listening-compact）：封面缩成左上 64px，歌词全宽。
+//   5. 标题 / 歌手点击跳转；专辑与标签 chips 与原版一样隐藏（.listening-song 里
+//      #npf-album / #npf-tags 是 display:none）。
+//   6. 右上更多菜单（播放工具 / 声音与输出 / 歌词 / 歌曲与文件 / 评分 / 后台控制）。
+//   7. 歌词设置面板（时间校准 ±0.1s 与长按连发、归零、来源下载、导入文件）。
+//   8. 歌词下载面板（插件搜索 → 候选列表 → 使用）。
+import { Theme, LucideIcon } from "theme.slint";
+import { PlayerMoreMenu, VolumePopover, OutputOption } from "player-bar.slint";
+
+// 逐字时间轴里的一「字」：原生 word 行里可能是词或音节，模拟时是一个字素
+export struct LyricWord {
+    text: string,
+    start-ms: int,
+    dur-ms: int,
+}
+
+export struct LyricRow {
+    index: int,
+    text: string,
+    translation: string,
+    active: bool,
+    synced: bool,
+    // 该行起始时间（对应 LyricLine.time_ms，毫秒）；next-ms 是下一行时间，
+    // 0 表示没有下一行（Rust 已按「行起点 + 4s」兜底）。
+    start-ms: int,
+    next-ms: int,
+    // 原文的字符数（信笺按句长降字号用；Slint 的 string 没有 length 属性）
+    chars: int,
+    // 逐字时间轴：只有当前生效行有内容（原生 word_lines 优先，缺失则 Rust 按字权重模拟）
+    words: [LyricWord],
+    // 落川竖排的断列单元（riverSegments：拉丁词不拆、CJK 逐字），由 Rust 预排；
+    // Slint 无 writing-mode，靠逐段 Text 垂直堆叠还原 vertical-rl。
+    v-chars: [string],
+    v-translation: [string],
+    // 译文逐段换行串：给落川的 CJK 直立竖列用（Slint 无 join/writing-mode）。
+    v-tr-vertical: string,
+    // 信笺 letterPhrases 的句读切点（按 words 下标），-1 = 整句单段。
+    letter-split: int,
+}
+
+// 听歌页标签 chips：kind 0 = 质量徽章（tier 字符串），1 = 普通文字
+export struct NpTag {
+    text: string,
+    kind: int,
+}
+
+// 歌词下载候选（插件搜索结果）
+export struct NpPick {
+    idx: int,
+    title: string,
+    artist: string,
+    detail: string,
+}
+
+// 已保存的歌词版本（set-lyric.004/005：多版本切换 / 删除）
+export struct LyricVersionRow {
+    key: string,
+    label: string,
+    active: bool,
+}
+
+// ── 通用图标按钮：32×32，悬停时用当前文字色做 8% 叠色 ───────────────────────
+component NpIconButton inherits Rectangle {
+    out property <bool> hovered: ta.has-hover;
+    callback hover-changed(bool);
+    changed hovered => { root.hover-changed(root.hovered); }
+    in property <image> icon;
+    in property <length> icon-size: 18px;
+    in property <color> tone: #f5f5f5;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    // 底栏左侧的收起键在原版里带一个圆形暗底（#npf-collapse 的 .icon-btn 底）
+    in property <bool> chip: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 32px;
+    height: 32px;
+    border-radius: root.chip ? self.width / 2 : 6px;
+    background: !root.enabled
+        ? transparent
+        : (ta.pressed
+            ? (root.danger ? #c42b1ce6 : #ffffff22)
+            : (ta.has-hover
+                ? (root.danger ? #c42b1c : #ffffff14)
+                : (root.chip ? #ffffff0f : transparent)));
+
+    ta := TouchArea {
+        clicked => { if (root.enabled) { root.clicked(); } }
+    }
+    LucideIcon {
+        src: root.icon;
+        size: root.icon-size;
+        tone: root.danger && ta.has-hover && root.enabled ? #ffffff : root.tone;
+        opacity: !root.enabled ? 0.3 : (root.active ? 1 : 0.78);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+// 底部「译」开关（原版 #npf-translation）
+// S141：开启态常驻浅底 + 加粗（原版 .translation-toggle[aria-pressed=true]
+// background: color-mix(text 12%, transparent) / font-weight 600）；关闭态只在悬停时有底框。
+component TranslationButton inherits Rectangle {
+    in property <string> label: "译";
+    in property <bool> on: false;
+    in property <bool> enabled: true;
+    in property <color> tone: #f5f5f5;
+    callback toggled();
+
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    background: root.on
+        ? (ta.pressed ? #ffffff30 : (ta.has-hover ? #ffffff28 : #ffffff1f))
+        : (ta.pressed ? #ffffff28 : (ta.has-hover ? #ffffff14 : transparent));
+
+    ta := TouchArea { clicked => { if (root.enabled) { root.toggled(); } } }
+    Text {
+        text: root.label;
+        color: root.tone;
+        opacity: !root.enabled ? 0.25 : (root.on ? 1 : 0.55);
+        font-size: 13px;
+        font-weight: root.on ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: parent.width;
+        height: parent.height;
+    }
+}
+
+// ── 背景模式选择里的单个预览 ─────────────────────────────────────────────────
+// 原版是「用当前封面画的小样」：16:9 卡 + 图下标签，选中卡套一圈白边。
+// 之前这里是抽象色块，看不出选了哪个构图。
+component MiniCover inherits Rectangle {
+    in property <image> cover;
+    in property <color> fallback: #333333;
+    in property <length> radius: 3px;
+
+    border-radius: root.radius;
+    clip: true;
+    background: root.fallback;
+
+    Image {
+        source: root.cover;
+        width: parent.width;
+        height: parent.height;
+        image-fit: ImageFit.cover;
+        visible: root.cover.width > 0;
+    }
+}
+
+component NpModeChoice inherits Rectangle {
+    in property <string> label: "";
+    in property <int> kind: 0;
+    in property <bool> active: false;
+    in property <image> cover;
+    in property <color> base: #2a2a2c;
+    in property <color> soft: #3a3a3c;
+    in property <color> accent: #e0e0e0;
+    in property <color> record: #8f8f95;
+    callback picked();
+
+    height: 88px;
+    width: 116px;
+
+    VerticalLayout {
+        spacing: 4px;
+
+        Rectangle {
+            height: 66px;
+            width: 116px;
+            border-radius: 8px;
+            clip: true;
+            background: @linear-gradient(120deg, root.soft 0%, root.base 100%);
+            border-width: root.active ? 2px : 1px;
+            border-color: root.active ? #ffffffdd : #ffffff12;
+
+            // 0 封面 / 9 图片背景：方封
+            if root.kind == 0 : MiniCover {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 34px;
+                height: 34px;
+                cover: root.cover;
+                fallback: root.record;
+            }
+            if root.kind == 9 : Rectangle {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                background: transparent;
+                MiniCover {
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
+                    cover: root.cover;
+                    fallback: root.soft;
+                    radius: 0px;
+                    opacity: 0.42;
+                }
+                Rectangle {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    background: @linear-gradient(120deg, #00000000 0%, root.base 100%);
+                }
+            }
+
+            // 2 唱片：方封 + 右侧探出的白色唱片
+            if root.kind == 2 : Rectangle {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                background: transparent;
+                Rectangle {
+                    x: 62px;
+                    y: 15px;
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 18px;
+                    background: #f0eaea;
+                    opacity: 0.92;
+                }
+                MiniCover {
+                    x: 32px;
+                    y: 15px;
+                    width: 36px;
+                    height: 36px;
+                    cover: root.cover;
+                    fallback: root.record;
+                    radius: 1px;
+                }
+            }
+
+            // 3 彩胶：黑胶圆 + 内嵌封面
+            if root.kind == 3 : Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 10px;
+                width: 46px;
+                height: 46px;
+                border-radius: 23px;
+                background: root.record;
+                MiniCover {
+                    x: 13px;
+                    y: 13px;
+                    width: 20px;
+                    height: 20px;
+                    cover: root.cover;
+                    fallback: root.soft;
+                    radius: 10px;
+                }
+            }
+            // 8 星轨（原版 card-design.css preview-star）：150deg 深空底 + 4 星点
+            // + 48% 环形轨道（0 0 0 5px 光晕）+ 20% 圆封面，文字隐藏。
+            if root.kind == 8 : Rectangle {
+                x: 0px; y: 0px;
+                width: parent.width; height: parent.height;
+                background: @linear-gradient(150deg, #1b2033 0%, #080912 100%);
+                Rectangle { x: parent.width * 0.18; y: parent.height * 0.22; width: 2px; height: 2px; border-radius: 1px; background: #ffffff99; }
+                Rectangle { x: parent.width * 0.70; y: parent.height * 0.16; width: 2px; height: 2px; border-radius: 1px; background: #ffffff77; }
+                Rectangle { x: parent.width * 0.86; y: parent.height * 0.64; width: 2px; height: 2px; border-radius: 1px; background: #ffffff66; }
+                Rectangle { x: parent.width * 0.34; y: parent.height * 0.78; width: 2px; height: 2px; border-radius: 1px; background: #ffffff88; }
+                Rectangle {
+                    x: parent.width * 0.26; y: (parent.height - parent.width * 0.48) / 2;
+                    width: parent.width * 0.48; height: parent.width * 0.48;
+                    border-radius: self.width / 2;
+                    background: transparent;
+                    border-width: 6px;
+                    border-color: #ffffff0a;
+                }
+                Rectangle {
+                    x: parent.width * 0.27; y: (parent.height - parent.width * 0.46) / 2;
+                    width: parent.width * 0.46; height: parent.width * 0.46;
+                    border-radius: self.width / 2;
+                    background: transparent;
+                    border-width: 1px;
+                    border-color: #ffffff38;
+                }
+                MiniCover {
+                    x: parent.width * 0.40; y: (parent.height - parent.width * 0.20) / 2;
+                    width: parent.width * 0.20; height: parent.width * 0.20;
+                    cover: root.cover;
+                    fallback: root.soft;
+                    radius: parent.width * 0.10;
+                }
+            }
+
+            // 4 光晕：外圈柔光 + 圆形封面
+            if root.kind == 4 : Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 8px;
+                width: 50px;
+                height: 50px;
+                border-radius: 25px;
+                border-width: 3px;
+                border-color: root.accent;
+                background: root.accent.with-alpha(0.16);
+                MiniCover {
+                    x: 8px;
+                    y: 8px;
+                    width: 34px;
+                    height: 34px;
+                    cover: root.cover;
+                    fallback: root.soft;
+                    radius: 17px;
+                }
+            }
+
+            // 6 落川：右侧竖条 + 竖排文字块
+            if root.kind == 6 : Rectangle {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                background: transparent;
+                Rectangle {
+                    x: 46px; y: 12px; width: 4px; height: 42px;
+                    border-radius: 2px;
+                    background: root.accent;
+                    opacity: 0.55;
+                }
+                Rectangle {
+                    x: 58px; y: 10px; width: 16px; height: 46px;
+                    border-radius: 2px;
+                    background: root.accent;
+                    opacity: 0.75;
+                }
+                Rectangle {
+                    x: 78px; y: 16px; width: 10px; height: 34px;
+                    border-radius: 2px;
+                    background: root.accent;
+                    opacity: 0.35;
+                }
+            }
+
+            // 1 大字 / 5 信笺 / 7 雾屿：文字条（信笺居中大字，雾屿更淡）
+            if root.kind == 1 || root.kind == 5 || root.kind == 7 : VerticalLayout {
+                x: 12px;
+                y: 8px;
+                width: 92px;
+                height: 50px;
+                spacing: root.kind == 5 ? 6px : 7px;
+                alignment: center;
+                Rectangle { height: root.kind == 5 ? 8px : 6px; width: 88px; border-radius: 3px; background: root.accent; opacity: root.kind == 7 ? 0.6 : 1; }
+                Rectangle { height: 5px; width: 62px; border-radius: 3px; background: root.accent; opacity: root.kind == 7 ? 0.28 : 0.4; }
+                Rectangle { height: 5px; width: 74px; border-radius: 3px; background: root.accent; opacity: root.kind == 7 ? 0.18 : 0.25; }
+            }
+        }
+
+        Text {
+            text: root.label;
+            height: 16px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: 11px;
+            color: root.active ? Theme.text : Theme.text-secondary;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea { clicked => { root.picked(); } }
+}
+
+// ── 歌名 / 歌手 / 专辑 / 标签 ────────────────────────────────────────────────
+component SongHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album;
+    in property <string> tier: "";
+    in property <[NpTag]> tags;
+    in property <bool> centered: false;
+    in property <bool> compact: false;
+    in property <length> left-pad: 0px;
+    // 图片背景（skin）：原版 .listening-lyrics padding 12px 6vw 0 4vw，
+    // 文字左右都要留出内边距，否则歌手名与歌词会贴到窗口边缘被裁。
+    in property <length> right-pad: 8px;
+    in property <color> tone: #f5f5f5;
+    in property <color> secondary: #d0d0d0;
+    // 原版 --song-size: clamp(18px, 1.25vw, 24px)，按窗口宽算（按列宽算会永远落底档）
+    in property <length> title-size: 18px;
+    callback open-artist();
+    callback open-album();
+
+    background: transparent;
+
+    // 绝对定位而不是布局：歌手 / 专辑要各自带点击区，touch 区在布局里不能设 x/y。
+    private property <length> pad: root.compact ? 84px : root.left-pad;
+
+    // 标题：原版 h2 { font-size: var(--song-size); line-height: 1.5; font-weight: 500 }
+    // 用 --text 中性色，不跟歌词的场景取色（歌名不该被封面染色）
+    Text {
+        x: root.pad;
+        y: 0px;
+        width: parent.width - root.pad - root.right-pad;
+        height: root.compact ? 32px : root.title-size * 1.5;
+        text: root.title;
+        color: Theme.text;
+        font-size: root.compact ? 22px : root.title-size;
+        font-weight: 500;
+        overflow: elide;
+        vertical-alignment: center;
+        horizontal-alignment: root.centered ? center : left;
+    }
+
+    // 歌手（可点击进入歌手页）：原版 .listening-song > .entity-link 是 12px、color:inherit
+    // （与歌名同色，只靠字号和字重区分），旧版给到 0.72 的 secondary 在照片背景上几乎看不清
+    Text {
+        x: root.pad;
+        y: root.compact ? 34px : root.title-size * 1.5 + 5px;
+        width: parent.width - root.pad - root.right-pad;
+        height: 18px;
+        text: root.artist;
+        color: Theme.text;
+        opacity: artist-ta.has-hover ? 0.8 : 1;
+        font-size: 12px;
+        overflow: elide;
+        vertical-alignment: center;
+        horizontal-alignment: root.centered ? center : left;
+    }
+    artist-ta := TouchArea {
+        x: root.pad;
+        y: root.compact ? 34px : root.title-size * 1.5 + 5px;
+        width: parent.width - root.pad - root.right-pad;
+        height: 18px;
+        clicked => { root.open-artist(); }
+    }
+
+    // 专辑 + 标签 chips：原版 #npf-album / #npf-tags 在听歌页是 display:none——
+    // 专辑名常与歌名重复，格式/kHz/位深属于列表信息，堆在标题下只会把整块挤乱
+    // （台账 np.018/019 曾按「显示出来」实现，实测与参考版不符，这里回到隐藏）。
+
+
+}
+
+// ── 逐字原文：一字一只 Text，各自按自己的时间戳点亮 ──────────────────────────
+// 原版是 `background-clip:text` 双色渐变，字形边界就是字边界。Slint 不能按字形
+// 裁剪，旧版改成「整层文本按整行进度水平裁切」——列宽远大于句子宽度，短句大半
+// 时间在扫空白，长句又提前点亮，所以看起来「根本不准」。这里改按字上色：每只
+// Text 的起点来自原生 word_lines 或按字权重模拟的时间轴，与字边界严格对齐。
+component WordRun inherits HorizontalLayout {
+    in property <[LyricWord]> words;
+    in property <int> clock-ms: 0;
+    in property <length> text-size: 21px;
+    in property <color> tone: #f5f5f5;
+    // 未唱色 = 原版 color-mix(scene-lyric 45%, scene-base)
+    in property <color> rested: #6c6c6c;
+    in property <bool> centered: false;
+
+    spacing: 0px;
+    alignment: root.centered ? center : start;
+
+    for word in root.words : Text {
+        text: word.text;
+        font-size: root.text-size;
+        font-weight: 650;
+        vertical-alignment: center;
+        wrap: no-wrap;
+        // int / int 在 Slint 里是整数除法，务必乘 1.0 走浮点，否则每格只有 0 / 1。
+        // Color.mix(other, f) 的 f 是「自身」权重：f=1 才是未唱色，所以要 1 - 进度。
+        color: root.tone.mix(
+            root.rested,
+            min(1, max(0, (root.clock-ms - word.start-ms) / (max(1, word.dur-ms) * 1.0)))
+        );
+    }
+}
+
+// ── 歌词文本体：单语一行 / 双语两行（原文 + 译文），永不换行、末尾省略 ────
+// 行高是「跟随当前句」能精确落位的前提，按原版口径由字号推导：
+//   .lyric-main-line padding 9px 0 + .lyric-text line-height 1.3
+//   双语再叠 .lyric-translation（1em / line-height 1.4 / margin-top 1px）
+// 长句用省略号而不是折行，否则折行会把下一行顶开、滚动定位随之漂移。
+component LineBody inherits Rectangle {
+    in property <string> text;
+    in property <string> translation;
+    in property <bool> bilingual: false;
+    in property <length> text-size: 21px;
+    in property <bool> centered: false;
+    in property <length> row-w: 600px;
+    in property <color> tone: #f5f5f5;
+    in property <int> weight: 400;
+    in property <[LyricWord]> words;
+    in property <bool> word: false;
+    in property <int> clock-ms: 0;
+    in property <color> rested: #6c6c6c;
+
+    background: transparent;
+
+    // 原文：逐字优先走 WordRun，其余整句一只 Text。
+    // 用独立 bool 而不是在 if 里写 !(a && b)：否定组合条件不稳，两个分支会同时成立
+    private property <bool> per-word: root.word && root.words.length > 0;
+    // S149：原版盒模型中 .lyric-original 自带行高（experience.css 1.65，
+    // bilingual 下 styles.css 覆盖为 1.55），.lyric-text 的 1.45 只作用于译文。
+    if root.per-word : WordRun {
+        x: 0px;
+        y: 10px;
+        width: root.row-w;
+        height: root.text-size * (root.bilingual ? 1.55 : 1.65);
+        words: root.words;
+        clock-ms: root.clock-ms;
+        text-size: root.text-size;
+        tone: root.tone;
+        rested: root.rested;
+        centered: root.centered;
+    }
+    if !root.per-word : Text {
+        x: 0px;
+        y: 10px;
+        width: root.row-w;
+        height: root.text-size * (root.bilingual ? 1.55 : 1.65);
+        text: root.text;
+        font-size: root.text-size;
+        font-weight: root.weight;
+        color: root.tone;
+        vertical-alignment: center;
+        horizontal-alignment: root.centered ? center : left;
+        wrap: no-wrap;
+        overflow: elide;
+    }
+    // 译文：1em（原版同字号），活跃行按 .lyric-line.active .lyric-translation 降回 500
+    if root.bilingual && root.translation != "" : Text {
+        x: 0px;
+        y: 12px + root.text-size * 1.55;
+        width: root.row-w;
+        height: root.text-size * 1.45;
+        text: root.translation;
+        font-size: root.text-size;
+        font-weight: root.weight == 650 ? 500 : root.weight;
+        color: root.tone;
+        vertical-alignment: center;
+        horizontal-alignment: root.centered ? center : left;
+        wrap: no-wrap;
+        overflow: elide;
+    }
+}
+
+// ── 单行歌词：非活跃一行、活跃行按逐字时间轴点亮 ──────────────────────────────
+component LyricLine inherits Rectangle {
+    in property <LyricRow> line-row;
+    in property <length> text-size: 21px;
+    in property <length> row-w: 600px;
+    in property <bool> active: false;
+    in property <bool> bilingual: false;
+    in property <bool> centered: false;
+    in property <bool> word: false;
+    in property <int> clock-ms: 0;
+    in property <color> tone: #f5f5f5;
+    in property <color> base: #3b3b3b;
+    in property <color> secondary: #d0d0d0;
+    // S150：间奏提示（空行 / 纯音乐间隙 ≥5s 仅在该空行活跃时出现，下一句开始即消失）
+    in property <bool> reduce-motion: false;
+    callback seek();
+
+    background: ta.has-hover && !root.interlude ? #ffffff0d : transparent;
+    clip: true;
+
+    private property <bool> two-line: root.bilingual && root.line-row.translation != "";
+    // 未唱色 = 原版 color-mix(scene-lyric 45%, scene-base)
+    // 原版 color-mix(in srgb, scene-lyric 45%, scene-base)：mix 的 factor 权重是「自身」
+    private property <color> rested: root.tone.mix(root.base, 0.45);
+    // S150：时间轴空行且间隙 ≥5 秒 → 活跃期间显示低对比度三点；无时间轴 / 短停顿留白
+    private property <bool> interlude: root.active && root.line-row.synced
+        && root.line-row.text == ""
+        && (root.line-row.next-ms - root.line-row.start-ms) >= 5000;
+    property <int> dot-phase: 0;
+    Timer {
+        interval: 420ms;
+        running: root.interlude && !root.reduce-motion;
+        triggered => { root.dot-phase = Math.mod(root.dot-phase + 1, 3); }
+    }
+
+    ta := TouchArea {
+        clicked => { if (!root.interlude) { root.seek(); } }
+    }
+
+    // 非活跃行：整行 secondary，统一 .5（原版 #np-full .lyric-text { opacity: .5 }）。
+    // 不再按「离当前句的行数」或视口位置逐行淡化——那样越远越糊，整列看着发灰。
+    if !root.active && root.line-row.text != "" : LineBody {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.line-row.text;
+        translation: root.line-row.translation;
+        bilingual: root.two-line;
+        text-size: root.text-size;
+        centered: root.centered;
+        row-w: root.row-w;
+        tone: root.secondary;
+        weight: 400;
+        opacity: ta.has-hover ? 1 : 0.5;
+        animate opacity { duration: Theme.reduce-motion ? 0ms : 220ms; }
+    }
+
+    // S150：三点间奏提示（低对比度；减少动效时静态三颗同亮度圆点）
+    if root.interlude : Rectangle {
+        x: root.centered ? (parent.width - 46px) / 2 : 0px;
+        y: (parent.height - 6px) / 2;
+        width: 46px;
+        height: 6px;
+        background: transparent;
+        Rectangle { x: 0px; width: 6px; height: 6px; border-radius: 3px; background: root.tone; opacity: root.reduce-motion ? 0.4 : (root.dot-phase == 0 ? 0.62 : 0.24); }
+        Rectangle { x: 20px; width: 6px; height: 6px; border-radius: 3px; background: root.tone; opacity: root.reduce-motion ? 0.4 : (root.dot-phase == 1 ? 0.62 : 0.24); }
+        Rectangle { x: 40px; width: 6px; height: 6px; border-radius: 3px; background: root.tone; opacity: root.reduce-motion ? 0.4 : (root.dot-phase == 2 ? 0.62 : 0.24); }
+    }
+
+    // 歌词不加任何荧光衬底。原版雾屿 / 星轨只是 text-shadow
+    // （0 2px 26px / 0 0 24px，颜色 22% 透明）的字形级柔光，字本身不发光；
+    // Slint 没有 text-shadow，此前用「整行宽的径向椭圆」近似，结果雾屿每行一个
+    // 重复的扁椭圆、星轨当前句右侧永远跟着一团光，边界感强且像抹布。
+    // 这里保持字只有一层，柔光交给背景层（且必须无边界）。
+    // 活跃行：逐字按时间点亮（未唱部分=45% 混底），整行模式直接整句 tone
+    if root.active && !root.interlude : LineBody {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.line-row.text;
+        translation: root.line-row.translation;
+        bilingual: root.two-line;
+        text-size: root.text-size;
+        centered: root.centered;
+        row-w: root.row-w;
+        tone: root.tone;
+        weight: 650;
+        words: root.line-row.words;
+        word: root.word;
+        clock-ms: root.clock-ms;
+        rested: root.rested;
+    }
+}
+
+// ── 滚动歌词列表（自绘滚动，跟随当前句）────────────────────────────────────
+// 不用 ListView：它的 content-y 在用户滚轮/拖动后会把外部绑定打断，
+// 之后「跟随当前句」就静默失效。这里用裸 Rectangle + y 偏移，行为完全可控。
+component LyricDrum inherits Rectangle {
+    in property <[LyricRow]> lines;
+    in property <int> active-index: -1;
+    in property <bool> translation-on: false;
+    in property <string> word-mode: "逐字优先";
+    in property <int> clock-ms: 0;
+    in property <length> text-size: 22px;
+    in property <length> row-height: 46px;
+    in property <bool> centered: false;
+    in property <color> tone: #f5f5f5;
+    in property <color> base: #3b3b3b;
+    in property <color> secondary: #d0d0d0;
+    in property <string> empty-hint: "";
+    // 听歌页是否展开（重新打开时清掉手动浏览，立即回跟当前句）
+    in property <bool> page-open: false;
+    // S150：减少动态效果时间奏三点静态显示
+    in property <bool> reduce-motion: false;
+    // S147：手动浏览空闲 3 秒后是否自动回跟（原版仅播放时回跟）
+    in property <bool> playing: false;
+    // 回跟按钮的显隐（用户手动浏览中）
+    out property <bool> manual: false;
+    callback seek-line(int);
+
+    background: transparent;
+    clip: true;
+
+    // 原版 .lyric-drum-inner { padding: 27vh 0 }：首句不贴顶、末句不贴底，
+    // 整列可以在两端各滑过 27% 视口高。少了这段留白，第一句永远钉在容器顶部。
+    property <length> pad-y: root.height * 0.27;
+    property <length> content-h: root.pad-y * 2 + root.lines.length * root.row-height;
+    // 原版 ratio = .41：当前句落在容器 41% 高度处
+    property <float> ratio: 0.41;
+    property <length> target-y: max(
+        0px,
+        min(
+            root.content-h - root.height,
+            root.pad-y + root.active-index * root.row-height + root.row-height / 2 - root.height * root.ratio
+        )
+    );
+    // 滚动位置（唯一真源）与滑动状态
+    property <length> scroll-y: 0;
+    property <bool> gliding: false;
+    // 拖动记录
+    property <length> drag-y: 0px;
+    property <bool> dragging: false;
+    // S147 惯性：松手后按速度继续滑行并衰减（原版原生滚动有惯性）。
+    // drag-v 单位 = 每 16ms 帧的位移（px），coasting 时逐帧衰减到停下或撞到边界。
+    property <float> drag-v: 0.0;
+    property <bool> coasting: false;
+    property <duration> last-move-tick: 0ms;
+    // S147：拖拽后 Slint 的 clicked 仍会在松手时触发，会把 manual 复位并滑回当前句，
+    // 与惯性打架（滑→回弹→再滑）；用这个标记吞掉拖动后的那次点击。
+    property <bool> drag-click-lock: false;
+    // S147：手动浏览空闲计时（原版 LyricFollow idleMs=3000）：拖动/惯性/滚轮都会续期，
+    // 静置 3 秒且正在播放才自动滑回当前句；暂停时不抢滚动。
+    property <duration> last-interaction: 0ms;
+
+    // 开始播放（从暂停恢复）时给手动浏览重新计 3 秒宽限，与原版一致
+    changed playing => {
+        if (root.playing && root.manual) {
+            root.last-interaction = animation-tick();
+        }
+    }
+
+    // 当前句变化：未手动浏览时滑过去
+    changed active-index => {
+        if (root.active-index < 0) {
+            root.manual = false;
+            root.gliding = false;
+            root.coasting = false;
+            root.drag-v = 0.0;
+            root.scroll-y = 0px;
+        } else if (!root.manual) {
+            root.gliding = true;
+        }
+    }
+    // 歌词换了一批（切歌）：直接落位，不闪一下开头
+    changed lines => {
+        root.manual = false;
+        root.gliding = true;
+        root.coasting = false;
+        root.drag-v = 0.0;
+    }
+    // 页面重新展开：清掉上一次的手动浏览，立即回跟
+    changed page-open => {
+        if (root.page-open) {
+            root.manual = false;
+            root.gliding = true;
+            root.coasting = false;
+            root.drag-v = 0.0;
+        }
+    }
+    // 窗口尺寸变化：没在手动浏览就直接重新落位
+    changed width => {
+        if (!root.manual) { root.scroll-y = root.target-y; }
+    }
+    changed height => {
+        if (!root.manual) { root.scroll-y = root.target-y; }
+    }
+
+    // 指数缓动，16ms 一帧；到点收敛
+    Timer {
+        interval: 16ms;
+        running: root.gliding;
+        triggered => {
+            root.scroll-y += (root.target-y - root.scroll-y) * 0.22;
+            if (abs(root.target-y - root.scroll-y) < 0.6px) {
+                root.scroll-y = root.target-y;
+                root.gliding = false;
+            }
+        }
+    }
+    // S147：松手后的惯性滑行 —— 16ms 一帧，速度按 0.92 衰减，到边界或速度耗尽停下
+    Timer {
+        interval: 16ms;
+        running: root.coasting;
+        triggered => {
+            // 惯性期间持续续期：滑行没停就不算“静置”，避免没滑完就被拉回当前句
+            root.last-interaction = animation-tick();
+            let max-scroll = max(0px, root.content-h - root.height);
+            let next-y = root.scroll-y + root.drag-v * 16px;
+            if (next-y <= 0px || next-y >= max-scroll || abs(root.drag-v) < 0.015) {
+                root.scroll-y = max(0px, min(max-scroll, next-y));
+                root.drag-v = 0.0;
+                root.coasting = false;
+            } else {
+                root.scroll-y = next-y;
+                root.drag-v = root.drag-v * 0.92;
+            }
+        }
+    }
+    // S147：手动浏览空闲回跟（原版 LyricFollow：3000ms 无交互且正在播放才恢复跟随）。
+    // 松手/惯性结束后才开始数 3 秒；暂停时不回跟，避免刚松开就被自动拉回去。
+    Timer {
+        interval: 250ms;
+        running: root.manual && root.playing && !root.dragging && !root.coasting;
+        triggered => {
+            if (root.manual && root.playing && !root.dragging && !root.coasting
+                && (animation-tick() - root.last-interaction) >= 3000ms) {
+                if (root.reduce-motion) {
+                    root.manual = false;
+                    root.gliding = false;
+                    root.drag-v = 0.0;
+                    root.scroll-y = root.target-y;
+                } else {
+                    root.follow();
+                }
+            }
+        }
+    }
+
+    // 内容容器：整体上移 scroll-y
+    Rectangle {
+        x: 0px;
+        y: -root.scroll-y;
+        width: parent.width;
+        height: root.content-h;
+        background: transparent;
+
+        for row in root.lines : LyricLine {
+            y: root.pad-y + row.index * root.row-height;
+            width: root.width;
+            height: root.row-height;
+            line-row: row;
+            text-size: root.text-size;
+            row-w: root.width;
+            active: row.index == root.active-index;
+            bilingual: root.translation-on && row.translation != "";
+            centered: root.centered;
+            word: root.word-mode != "整行高亮" && row.synced;
+            clock-ms: root.clock-ms;
+            tone: root.tone;
+            base: root.base;
+            secondary: root.secondary;
+            reduce-motion: root.reduce-motion;
+            seek() => { root.seek-line(row.index); }
+        }
+    }
+
+    // 交互层：覆盖在歌词上，点击跳转、滚轮与拖动接管
+    ta := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.drag-y = self.mouse-y;
+                root.dragging = false;
+                root.drag-click-lock = false;
+                root.coasting = false;
+                root.drag-v = 0.0;
+                root.last-move-tick = animation-tick();
+            }
+            if (e.kind == PointerEventKind.up) {
+                let fresh = (animation-tick() - root.last-move-tick) < 120ms;
+                if (root.dragging) {
+                    // 松手后从这一刻开始算“静置”，有速度才继续惯性滑行
+                    root.last-interaction = animation-tick();
+                    if (fresh && abs(root.drag-v) > 0.5) {
+                        root.coasting = true;
+                    }
+                }
+                root.dragging = false;
+            }
+            EventResult.accept
+        }
+        moved => {
+            if (self.pressed) {
+                if (!root.dragging) {
+                    root.dragging = abs(self.mouse-y - root.drag-y) > 2px;
+                }
+                if (root.dragging) {
+                    let now = animation-tick();
+                    let dt-ms = max(1.0, (now - root.last-move-tick) / 1ms);
+                    let before-y = root.scroll-y;
+                    root.manual = true;
+                    root.gliding = false;
+                    root.coasting = false;
+                    root.drag-click-lock = true;
+                    root.last-interaction = now;
+                    root.scroll-y = max(0px, min(root.content-h - root.height, root.scroll-y - (self.mouse-y - root.drag-y)));
+                    let moved-px = (root.scroll-y - before-y) / 1px;
+                    // 速度平滑一下，避免最后一个抖动事件把惯性方向带偏
+                    root.drag-v = root.drag-v * 0.35 + (moved-px / dt-ms) * 0.65;
+                    root.last-move-tick = now;
+                    root.drag-y = self.mouse-y;
+                }
+            }
+        }
+        clicked => {
+            // S147：拖动松手后 Slint 仍会补一次 clicked，吞掉它，避免误 seek 并立刻滑回当前句
+            if (!root.drag-click-lock) {
+                let idx = floor((self.mouse-y + root.scroll-y - root.pad-y) / max(1px, root.row-height));
+                if (idx >= 0 && idx < root.lines.length) {
+                    root.seek-line(idx);
+                    // 点句跳转后由上层重新跟随（原版 seekLyric 里显式 follow）
+                    root.manual = false;
+                    root.gliding = true;
+                    root.last-interaction = animation-tick();
+                }
+            }
+            root.drag-click-lock = false;
+        }
+        scroll-event(e) => {
+            root.manual = true;
+            root.gliding = false;
+            root.coasting = false;
+            root.drag-v = 0.0;
+            root.last-interaction = animation-tick();
+            root.scroll-y = max(
+                0px,
+                min(root.content-h - root.height, root.scroll-y - e.delta-y)
+            );
+            EventResult.accept
+        }
+    }
+
+    Text {
+        text: root.empty-hint;
+        color: root.tone;
+        opacity: 0.55;
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: parent.width;
+        height: parent.height;
+        visible: root.lines.length == 0;
+    }
+
+    // 回到当前句（原版 .return-current，锚在歌词底部 20px）
+    public function follow() {
+        root.manual = false;
+        root.coasting = false;
+        root.drag-v = 0.0;
+        if (root.reduce-motion) {
+            root.gliding = false;
+            root.scroll-y = root.target-y;
+        } else {
+            root.gliding = true;
+        }
+    }
+
+    if root.manual && root.lines.length > 0 : Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height - 46px;
+        width: 112px;
+        height: 30px;
+        border-radius: 15px;
+        background: back.has-hover ? #ffffff2b : #ffffff1a;
+        border-width: 1px;
+        border-color: #ffffff26;
+
+        back := TouchArea {
+            clicked => { root.follow(); }
+        }
+        Text {
+            text: "回到当前句";
+            color: root.tone;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            width: parent.width;
+            height: parent.height;
+        }
+    }
+}
+
+// ── 信笺：只显示当前句，大字居中 ────────────────────────────────────────────
+
+component LetterLyrics inherits Rectangle {
+    in property <[LyricRow]> lines;
+    in property <int> active-index: -1;
+    in property <bool> translation-on: false;
+    in property <color> tone: #f5f5f5;
+    in property <string> empty-hint: "";
+    in property <int> clock-ms: 0;
+    in property <color> secondary: #d0d0d0;
+
+    background: transparent;
+    clip: true;
+
+    private property <bool> has-line: root.active-index >= 0 && root.active-index < root.lines.length;
+    private property <int> chars: root.has-line ? root.lines[root.active-index].chars : 0;
+    // letterDensity 用字素权重（Latin 0.5 / CJK 1.0），阈值 >110 long / >48 compact；
+    // 这里用字符数近似，Latin 短句不该被判成 compact（那会把大字压成小字）。
+    // 系数按「视口 5.3vw / 3.4vw / 2.2vw」折算到面板宽度，别再拿 pane 宽当 vw。
+    private property <length> text-size: root.chars > 110
+        ? max(24px, min(42px, root.width * 0.028))
+        : root.chars > 60
+        ? max(34px, min(64px, root.width * 0.042))
+        : max(44px, min(88px, root.width * 0.062));
+    private property <length> line-h: root.text-size * 1.55;
+    private property <length> box-h: max(root.line-h * 3, root.height * 0.62);
+    private property <length> box-y: (root.height - 40px - root.box-h) / 2;
+
+    // letterDepth 只作用于透明度：scale 那一路会让等宽网格持续收缩，
+    // 看起来整句在漂移，原版是静止的纸面。末尾 min(420,span*.08) 平滑淡出。
+    private property <float> span-ms: root.has-line
+        ? max(1, min(12000, root.lines[root.active-index].next-ms - root.lines[root.active-index].start-ms)) : 1;
+    private property <float> progress: root.has-line
+        ? max(0, min(1, (root.clock-ms - root.lines[root.active-index].start-ms) / root.span-ms)) : 0;
+    private property <float> fade-span: min(420, root.span-ms * 0.08);
+    private property <float> fade: max(0, min(1,
+        (root.clock-ms - (root.has-line ? root.lines[root.active-index].start-ms : 0)
+            - root.span-ms + root.fade-span) / root.fade-span));
+    private property <float> smoothed-fade: root.fade * root.fade * (3 - 2 * root.fade);
+    // letterClarity 的整句级近似：行首 260ms 由 .55 渐显到 1，不做字形副本。
+    private property <float> clarity: root.has-line
+        ? max(0, min(1, (root.clock-ms - root.lines[root.active-index].start-ms) / 260)) : 1;
+    private property <float> ink: (0.55 + 0.45 * root.clarity)
+        * (1 - 0.16 * root.progress) * (1 - root.smoothed-fade);
+
+    // 原版 .lyric-drum-inner：padding 0 6% 40px、align-content:center，
+    // 整句一只 Text 自动换行居中（.lyric-phrase white-space:pre-wrap）；
+    // 之前按 words 铺等宽网格，原生逐字单元是整段文本时会把整句重复画出多份。
+    if root.has-line : Text {
+        x: root.width * 0.06;
+        y: root.box-y;
+        width: root.width * 0.88;
+        height: root.box-h;
+        text: root.lines[root.active-index].text;
+        color: root.tone;
+        opacity: root.ink;
+        font-family: "KaiTi";
+        font-size: root.text-size;
+        letter-spacing: root.text-size * 0.12;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+
+    // 译文：原版 #letter-translation 固定在纸面底部，250ms 淡入，不与大字同框。
+    if root.translation-on && root.has-line
+        && root.lines[root.active-index].translation != "" : Text {
+        x: root.width * 0.12;
+        y: root.height * 0.84;
+        width: root.width * 0.76;
+        height: max(20px, root.text-size * 0.55);
+        text: root.lines[root.active-index].translation;
+        color: root.secondary;
+        opacity: root.ink;
+        font-size: max(13px, min(18px, root.width * 0.011));
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+
+    Text {
+        text: root.empty-hint;
+        color: root.tone;
+        opacity: 0.55;
+        font-size: 16px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: parent.width;
+        height: parent.height;
+        visible: !root.has-line;
+    }
+}
+
+// ── 落川：vertical-rl 的"川"字三竖列 ──────────────────────────────────────
+// 原版 listening.css:143 为 writing-mode:vertical-rl 的绝对定位三槽，
+// river-layout.js 的 riverSlot：center=当前、right=过去、left=未来（古法右起、
+// 时间向左流）。Slint 没有 writing-mode，用逐段 Text 竖排还原：段内自上而下，
+// 块流自右向左续列，列容量由 riverFit/riverGroups 的口径算。
+component RiverColumn inherits Rectangle {
+    in property <string> text: "";
+    in property <string> vertical-text: "";
+    in property <length> font-size: 30px;
+    in property <int> capacity: 12;
+    in property <int> cols: 1;
+    in property <color> tone: #f5f5f5;
+    in property <bool> cjk: false;
+
+    private property <length> col-w: root.font-size * 1.6;
+    private property <length> advance: root.font-size * 1.12;
+    width: max(1px, root.cols * root.col-w);
+    height: root.capacity * root.advance;
+    background: transparent;
+
+    // 原版 writing-mode:vertical-rl：Latin 整段 sideways（字躺倒、连续成句），
+    // 长句自动换行成左边的续列。Slint 无 writing-mode，用「先横排、再整体
+    // 顺时针转 90°」等价实现：向右排字→向下排字，向下换行→向左换列。
+    // 之前把感知词段逐个塞进 advance 高度的格子，Latin 长词被 elide 成
+    // "y…" / "l… t…"，整句碎成片段，这就是截图里的破碎竖列。
+    if !root.cjk : Text {
+        x: parent.width / 2 - parent.height / 2;
+        y: parent.height / 2 - parent.width / 2;
+        width: parent.height;
+        height: parent.width;
+        text: root.text;
+        color: root.tone;
+        font-family: "SimSun";
+        font-size: root.font-size;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        transform-rotation: 90deg;
+    }
+    // CJK 直立竖列：逐段用换行连成串，多行 Text 即为「字正立、自上而下」。
+    if root.cjk : Text {
+        x: 0px; y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.vertical-text;
+        color: root.tone;
+        font-family: "SimSun";
+        font-size: root.font-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+component RiverLyrics inherits Rectangle {
+    in property <[LyricRow]> lines;
+    in property <int> active-index: -1;
+    in property <bool> translation-on: false;
+    in property <color> tone: #f5f5f5;
+    in property <string> empty-hint: "";
+    in property <bool> reduce-motion: false;
+
+    background: transparent;
+    clip: true;
+
+    private property <bool> has-center: root.active-index >= 0 && root.active-index < root.lines.length;
+    private property <bool> has-right: root.active-index > 0;
+    private property <bool> has-left: root.active-index >= 0 && root.active-index + 1 < root.lines.length;
+    // 原版 riverFit：主列 clamp(30,2.9vw,58)，侧列 clamp(23,1.9vw,38)，下限 24
+    private property <length> center-size: max(30px, min(58px, root.width * 0.029));
+    private property <length> side-size: max(24px, min(38px, root.width * 0.019));
+    private property <length> tr-size: root.center-size * 0.72;
+    private property <int> center-cap: max(3, Math.floor(root.height * 0.92 / (root.center-size * 1.12)));
+    private property <int> side-cap: max(3, Math.floor(root.height * 0.92 / (root.side-size * 1.12)));
+    private property <int> tr-cap: max(3, Math.floor(root.height * 0.92 / (root.tr-size * 1.12)));
+    // riverStride：主列半径 + 24px 视觉隙 + 邻列半径（用列数 × 列宽估实测宽度）
+    private property <int> center-n: root.has-center ? root.lines[root.active-index].chars : 0;
+    private property <int> right-n: root.has-right ? root.lines[root.active-index - 1].chars : 0;
+    private property <int> left-n: root.has-left ? root.lines[root.active-index + 1].chars : 0;
+    private property <int> center-cols: Math.ceil(root.center-n / root.center-cap);
+    private property <int> right-cols: Math.ceil(root.right-n / root.side-cap);
+    private property <int> left-cols: Math.ceil(root.left-n / root.side-cap);
+    private property <length> center-w: max(1px, root.center-cols * root.center-size * 1.6);
+    private property <length> side-w: max(1px, root.right-cols * root.side-size * 1.6);
+    private property <length> stride: root.center-w / 2 + 24px + root.side-w / 2;
+    private property <int> tr-n: root.has-center ? root.lines[root.active-index].v-translation.length : 0;
+    private property <length> tr-w: Math.ceil(root.tr-n / root.tr-cap) * root.tr-size * 1.6;
+
+    // 瀑落：原版 river-fall 720ms 的 clip-path inset(0 0 100% 0) 自上而下展开，
+    // 主列"挂前川"不滑移；这里用 clip:true 的容器高度渐增实现同一裁切。
+    property <float> fall: 1;
+    changed active-index => { if (!root.reduce-motion) { root.fall = 0; } }
+    Timer {
+        interval: 16ms;
+        running: root.fall < 1;
+        triggered => { root.fall = min(1, root.fall + 0.022); }
+    }
+    private property <length> fall-h: root.reduce-motion ? root.height : root.height * root.fall;
+
+    // 过去列（右）：opacity .5、top 52%
+    if root.has-right : Rectangle {
+        x: root.width / 2 + root.stride - root.side-w / 2;
+        y: root.height * 0.52 - root.side-cap * root.side-size * 1.12 / 2;
+        width: root.side-w;
+        height: root.side-cap * root.side-size * 1.12;
+        opacity: 0.5;
+        background: transparent;
+        animate x, opacity { duration: root.reduce-motion ? 0ms : 380ms; easing: ease-out; }
+        RiverColumn {
+            x: 0px; y: 0px;
+            text: root.lines[root.active-index - 1].text;
+            font-size: root.side-size;
+            capacity: root.side-cap;
+            cols: Math.ceil(root.right-n / root.side-cap);
+            tone: root.tone;
+        }
+    }
+    // 未来列（左）：opacity .32、top 47%
+    if root.has-left : Rectangle {
+        x: root.width / 2 - root.stride - root.side-w / 2;
+        y: root.height * 0.47 - root.side-cap * root.side-size * 1.12 / 2;
+        width: root.side-w;
+        height: root.side-cap * root.side-size * 1.12;
+        opacity: 0.32;
+        background: transparent;
+        animate x, opacity { duration: root.reduce-motion ? 0ms : 380ms; easing: ease-out; }
+        RiverColumn {
+            x: 0px; y: 0px;
+            text: root.lines[root.active-index + 1].text;
+            font-size: root.side-size;
+            capacity: root.side-cap;
+            cols: Math.ceil(root.left-n / root.side-cap);
+            tone: root.tone;
+        }
+    }
+    // 主列（中）：浓墨居中、top 50%、z 最高；瀑落裁切只作用在这列
+    if root.has-center : Rectangle {
+        x: root.width / 2 - root.center-w / 2;
+        y: root.height * 0.50 - root.center-cap * root.center-size * 1.12 / 2;
+        width: root.center-w;
+        height: root.center-cap * root.center-size * 1.12;
+        background: transparent;
+        Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width;
+            height: root.fall-h;
+            clip: true;
+            background: transparent;
+            RiverColumn {
+                x: 0px; y: 0px;
+                text: root.lines[root.active-index].text;
+                font-size: root.center-size;
+                capacity: root.center-cap;
+                cols: root.center-cols;
+                tone: root.tone;
+            }
+        }
+    }
+    // 译文：竖列内另起一竖列（原版 margin 0 .7em 0 0; font-size .72em），
+    // 独立均衡断列，不与原文同列，长译文不再被挤掉。
+    if root.translation-on && root.has-center
+        && root.lines[root.active-index].v-translation.length > 0 : Rectangle {
+        x: root.width / 2 - root.center-w / 2 - root.tr-w - root.center-size * 0.7;
+        y: root.height * 0.50 - root.tr-cap * root.tr-size * 1.12 / 2;
+        width: root.tr-w;
+        height: root.tr-cap * root.tr-size * 1.12;
+        opacity: 0.72;
+        background: transparent;
+        RiverColumn {
+            x: 0px; y: 0px;
+            vertical-text: root.lines[root.active-index].v-tr-vertical;
+            cjk: true;
+            font-size: root.tr-size;
+            capacity: root.tr-cap;
+            cols: Math.ceil(root.tr-n / root.tr-cap);
+            tone: root.tone;
+        }
+    }
+
+    Text {
+        text: root.empty-hint;
+        color: root.tone;
+        opacity: 0.55;
+        font-size: 16px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: parent.width;
+        height: parent.height;
+        visible: !root.has-center;
+    }
+}
+
+// ── 右侧歌词面板：歌名 + 指定形态的歌词区 ───────────────────────────────────
+component LyricsPane inherits Rectangle {
+    in property <[LyricRow]> lines;
+    in property <int> active-index: -1;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album;
+    in property <string> tier: "";
+    in property <[NpTag]> tags;
+    in property <string> empty-hint;
+    in property <int> kind: 0; // 0 列表 / 1 信笺 / 2 落川
+    in property <bool> centered: false;
+    in property <bool> compact: false;
+    in property <bool> translation-on: false;
+    in property <bool> cover-collapsed: false;
+    in property <bool> page-open: false;
+    // 图片背景（skin）：歌词区左右内边距，对齐 .listening-lyrics 的 4vw / 6vw。
+    in property <length> pad-left: 0px;
+    in property <length> pad-right: 0px;
+    in property <bool> river-mode: false;
+    in property <string> word-mode: "逐字优先";
+    in property <int> clock-ms: 0;
+    in property <length> text-size: 21px;
+    in property <length> row-height: 46px;
+    in property <length> title-size: 18px;
+    in property <bool> reduce-motion: false;
+    in property <color> tone: #f5f5f5;
+    in property <color> base: #3b3b3b;
+    in property <color> secondary: #d0d0d0;
+    out property <bool> lyrics-manual;
+    callback seek-line(int);
+    callback open-artist();
+    callback open-album();
+
+    background: transparent;
+
+    SongHeader {
+        y: 0px;
+        width: parent.width;
+        height: root.compact ? 88px : 90px;
+        title: root.title;
+        artist: root.artist;
+        album: root.album;
+        tier: root.tier;
+        tags: root.tags;
+        centered: root.centered;
+        compact: root.compact;
+        left-pad: root.compact ? 0px : root.pad-left + (root.river-mode ? 64px : 0px);
+        right-pad: root.compact ? 8px : (root.pad-right > 0px ? root.pad-right : 8px);
+        title-size: root.title-size;
+        tone: root.tone;
+        secondary: root.secondary;
+        open-artist() => { root.open-artist(); }
+        open-album() => { root.open-album(); }
+    }
+
+    drum := LyricDrum {
+        visible: root.kind == 0;
+        x: root.pad-left;
+        y: root.compact ? 88px : 90px;
+        width: parent.width - root.pad-left - root.pad-right;
+        height: parent.height - (root.compact ? 88px : 90px);
+        lines: root.lines;
+        active-index: root.active-index;
+        translation-on: root.translation-on;
+        word-mode: root.word-mode;
+        clock-ms: root.clock-ms;
+        text-size: root.text-size;
+        row-height: root.row-height;
+        centered: root.centered;
+        tone: root.tone;
+        base: root.base;
+        secondary: root.secondary;
+        empty-hint: root.empty-hint;
+        page-open: root.page-open;
+        seek-line(index) => { root.seek-line(index); }
+    }
+    // 把「是否手动浏览」冒泡到页面（回到当前句按钮、Esc 行为都看它）
+    lyrics-manual: drum.manual;
+
+    LetterLyrics {
+        visible: root.kind == 1;
+        x: root.pad-left;
+        y: root.compact ? 88px : 90px;
+        width: parent.width - root.pad-left - root.pad-right;
+        height: parent.height - (root.compact ? 88px : 90px);
+        lines: root.lines;
+        active-index: root.active-index;
+        translation-on: root.translation-on;
+        clock-ms: root.clock-ms;
+        tone: root.tone;
+        secondary: root.secondary;
+        empty-hint: root.empty-hint;
+    }
+
+    RiverLyrics {
+        visible: root.kind == 2;
+        x: root.pad-left;
+        y: root.compact ? 88px : 90px;
+        width: parent.width - root.pad-left - root.pad-right;
+        height: parent.height - (root.compact ? 88px : 90px);
+        lines: root.lines;
+        active-index: root.active-index;
+        translation-on: root.translation-on;
+        tone: root.tone;
+        empty-hint: root.empty-hint;
+        reduce-motion: root.reduce-motion;
+    }
+}
+
+// ── 封面构图：方封、方封 + 唱片、彩胶、光晕、星轨 ───────────────────────────
+component CoverStage inherits Rectangle {
+    in property <bool> hide-front: false;
+    in property <image> cover;
+    in property <length> stage-size: 260px;
+    in property <int> mode: 0;
+    in property <float> angle: 0;
+    in property <color> base: #3b3b3b;
+    in property <color> soft: #4d4d4d;
+    in property <color> accent: #e0e0e0;
+    in property <color> record: #a3a3a3;
+    in property <float> energy: 0;
+
+    width: root.stage-size;
+    height: root.stage-size;
+    background: transparent;
+
+    // #35：阴影改由静态底衬画。旋转元素上直接挂 drop-shadow 会让 Skia 每帧重算
+    // 带透明圆角的阴影，边缘出现颗粒/噪点；把阴影与旋转分离后画面稳定。
+    if root.mode == 2 : Rectangle {
+        x: root.stage-size * 0.55;
+        y: root.stage-size * 0.055;
+        width: root.stage-size * 0.89;
+        height: root.stage-size * 0.89;
+        border-radius: self.width / 2;
+        background: #00000044;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000055;
+        drop-shadow-offset-y: 8px;
+    }
+
+    // 唱片：封套后面旋转的半透明彩盘（vinyl）
+    if root.mode == 2 : Rectangle {
+        x: root.stage-size * 0.55;
+        y: root.stage-size * 0.055;
+        width: root.stage-size * 0.89;
+        height: root.stage-size * 0.89;
+        border-radius: self.width / 2;
+        background: root.record;
+        border-width: 1px;
+        border-color: #ffffff35;
+        clip: true;
+        transform-rotation: root.angle * 1deg;
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: self.width / 2;
+            background: @conic-gradient(#ffffff20 0deg, #ffffff28 18deg, #00000010 38deg, #00000000 50deg,
+                #00000000 70deg, #ffffff08 104deg, #ffffff20 135deg, #ffffff36 170deg,
+                #ffffff18 200deg, #00000010 225deg, #00000000 234deg, #00000012 262deg,
+                #00000022 294deg, #ffffff18 330deg, #ffffff20 360deg);
+        }
+        // 唱片中心贴纸
+        Rectangle {
+            x: parent.width * 0.28;
+            y: parent.height * 0.28;
+            width: parent.width * 0.44;
+            height: parent.height * 0.44;
+            border-radius: self.width / 2;
+            clip: true;
+            background: #0b090e;
+            border-width: 1px;
+            border-color: #ffffff18;
+
+            Image {
+                source: root.cover;
+                width: parent.width;
+                height: parent.height;
+                image-fit: ImageFit.cover;
+                visible: root.cover.width > 0;
+            }
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * 0.045;
+            height: parent.width * 0.045;
+            border-radius: self.width / 2;
+            background: root.base;
+            border-width: 1px;
+            border-color: #d3c4d8;
+        }
+    }
+
+    // 方封（封面 / 唱片模式）
+    if root.mode == 0 || root.mode == 2 : Rectangle {
+        opacity: root.hide-front ? 0 : 1;
+        x: 0px;
+        y: 0px;
+        width: root.stage-size;
+        height: root.stage-size;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: #ffffff12;
+        clip: true;
+        background: #08080a;
+        drop-shadow-blur: 34px;
+        drop-shadow-color: #00000088;
+        drop-shadow-offset-y: 14px;
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: @linear-gradient(145deg, root.soft 0%, root.base 100%);
+            visible: root.cover.width <= 0;
+        }
+        Image {
+            source: root.cover;
+            width: parent.width;
+            height: parent.height;
+            image-fit: ImageFit.contain;
+            visible: root.cover.width > 0;
+        }
+        LucideIcon {
+            src: @image-url("icons/disc-3.svg");
+            size: root.stage-size * 0.26;
+            tone: #ffffff44;
+            visible: root.cover.width <= 0;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    // 彩胶：整张圆盘旋转，中心是封面
+    // #35：静态阴影底衬，旋转盘本身不再带 shadow。
+    if root.mode == 3 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.stage-size;
+        height: root.stage-size;
+        border-radius: self.width / 2;
+        background: #00000055;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000066;
+    }
+    if root.mode == 3 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.stage-size;
+        height: root.stage-size;
+        border-radius: self.width / 2;
+        background: root.record;
+        clip: true;
+        transform-rotation: root.angle * 1deg;
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: self.width / 2;
+            // 增加过渡色阶，减少旋转时硬边渐变产生的摩尔纹/颗粒感。
+            background: @conic-gradient(#ffffff20 0deg, #ffffff2c 20deg, #00000018 50deg, #00000022 70deg,
+                #ffffff18 108deg, #ffffff30 137deg, #ffffff18 165deg,
+                #0000000d 205deg, #00000011 216deg, #00000018 250deg,
+                #ffffff18 280deg, #ffffff24 295deg, #ffffff18 330deg, #ffffff20 360deg);
+        }
+        Rectangle {
+            x: parent.width * 0.22;
+            y: parent.height * 0.22;
+            width: parent.width * 0.56;
+            height: parent.height * 0.56;
+            border-radius: self.width / 2;
+            clip: true;
+            background: #08080a;
+            border-width: 1px;
+            border-color: #ffffff20;
+
+            Image {
+                source: root.cover;
+                width: parent.width;
+                height: parent.height;
+                image-fit: ImageFit.cover;
+                visible: root.cover.width > 0;
+            }
+            LucideIcon {
+                src: @image-url("icons/disc-3.svg");
+                size: parent.width * 0.45;
+                tone: #ffffff55;
+                visible: root.cover.width <= 0;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        // 粒子光环（原版 .disc-aura）
+        Rectangle {
+            x: -root.stage-size * 0.1;
+            y: -root.stage-size * 0.1;
+            width: root.stage-size * 1.2;
+            height: root.stage-size * 1.2;
+            border-radius: self.width / 2;
+            background: transparent;
+            border-width: 9px;
+            border-color: root.accent.mix(#ffffff, 0.15);
+            opacity: 0.09;
+        }
+    }
+
+    // 光晕：原版 .cover-halo 是 conic 四色渐变环 + blur(12px) + 32s 自转，
+    // 不是描边灯管/彩色灯珠。Slint 无 mask/blur，用大一圈的 conic 圆盘被
+    // 圆封挖空成环来近似；羽化靠低透明度 + 后续封面阴影。
+    // 原版 blur(12px) 把外沿羽化掉；Slint 无 blur，用三层同色 conic 圆盘
+    // 由大到小、由淡到浓叠出柔边（之前单层 1.24 倍是清晰的硬边大圆盘）。
+    if root.mode == 4 : Rectangle {
+        x: -root.stage-size * 0.22;
+        y: -root.stage-size * 0.22;
+        width: root.stage-size * 1.44;
+        height: root.stage-size * 1.44;
+        border-radius: self.width / 2;
+        opacity: 0.07;
+        background: @conic-gradient(#00000000 0deg, root.record 55deg, #00000000 162deg,
+            root.soft 255deg, #00000000 306deg, #00000000 360deg);
+        transform-rotation: root.angle * 1deg;
+    }
+    if root.mode == 4 : Rectangle {
+        x: -root.stage-size * 0.17;
+        y: -root.stage-size * 0.17;
+        width: root.stage-size * 1.34;
+        height: root.stage-size * 1.34;
+        border-radius: self.width / 2;
+        opacity: 0.14;
+        background: @conic-gradient(#00000000 0deg, root.record 55deg, #00000000 162deg,
+            root.soft 255deg, #00000000 306deg, #00000000 360deg);
+        transform-rotation: root.angle * 1deg;
+    }
+    if root.mode == 4 : Rectangle {
+        x: -root.stage-size * 0.12;
+        y: -root.stage-size * 0.12;
+        width: root.stage-size * 1.24;
+        height: root.stage-size * 1.24;
+        border-radius: self.width / 2;
+        opacity: 0.34;
+        background: @conic-gradient(#00000000 0deg, root.record 55deg, #00000000 162deg,
+            root.soft 255deg, #00000000 306deg, #00000000 360deg);
+        transform-rotation: root.angle * 1deg;
+    }
+    if root.mode == 4 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.stage-size;
+        height: root.stage-size;
+        border-radius: self.width / 2;
+        background: #08080a;
+        border-width: 8px;
+        border-color: root.accent.mix(root.record, 0.55);
+        clip: true;
+
+        // 原版 halo 封图不转（scene-compositions.css 覆盖 listening.css 的 24s 自转），
+        // 转的是外圈 .cover-halo。
+        Image {
+            source: root.cover;
+            width: root.stage-size;
+            height: root.stage-size;
+            image-fit: ImageFit.cover;
+            visible: root.cover.width > 0;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        LucideIcon {
+            src: @image-url("icons/disc-3.svg");
+            size: parent.width * 0.3;
+            tone: #ffffff55;
+            visible: root.cover.width <= 0;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    // 星轨刻度环：原版 .cover-halo = repeating-conic(0.5°亮线/每 10° 一格)
+    // + conic 四色底，经双环 radial mask 限在 66–71% / 84–92% 两圈，
+    // opacity calc(.42 + --spectrum-energy*.45)、star-orbit 90s 反向。
+    // Slint 无 mask，改用 36 根按角度摆在环带上的短刻度 + 细外环描边，
+    // 位置比"conic 辐条"准确（后者是杀马特灯珠/太阳光芒）。
+    if root.mode == 8 : Rectangle {
+        x: -root.stage-size * 0.14;
+        y: -root.stage-size * 0.14;
+        width: root.stage-size * 1.28;
+        height: root.stage-size * 1.28;
+        background: transparent;
+        opacity: 0.42 + root.energy * 0.45;
+        transform-rotation: -root.angle * 0.33deg;
+
+        // 四色 conic 底（圆封随后盖住中心，只在环带外侧留下彩色薄晕）
+        Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width; height: parent.height;
+            border-radius: self.width / 2;
+            opacity: 0.42;
+            background: @conic-gradient(#00000000 0deg, root.accent.with-alpha(0.42) 90deg,
+                #00000000 136.8deg, root.soft.with-alpha(0.58) 280.8deg, #00000000 360deg);
+        }
+        // 主环 66–71%：36 根径向短刻度（每 10° 一格、0.5° 亮线）
+        for t in [
+            { c: 1.00000, s: 0.00000, a: 0 }, { c: 0.98481, s: 0.17365, a: 10 }, { c: 0.93969, s: 0.34202, a: 20 }, { c: 0.86603, s: 0.50000, a: 30 },
+            { c: 0.76604, s: 0.64279, a: 40 }, { c: 0.64279, s: 0.76604, a: 50 }, { c: 0.50000, s: 0.86603, a: 60 }, { c: 0.34202, s: 0.93969, a: 70 },
+            { c: 0.17365, s: 0.98481, a: 80 }, { c: 0.00000, s: 1.00000, a: 90 }, { c: -0.17365, s: 0.98481, a: 100 }, { c: -0.34202, s: 0.93969, a: 110 },
+            { c: -0.50000, s: 0.86603, a: 120 }, { c: -0.64279, s: 0.76604, a: 130 }, { c: -0.76604, s: 0.64279, a: 140 }, { c: -0.86603, s: 0.50000, a: 150 },
+            { c: -0.93969, s: 0.34202, a: 160 }, { c: -0.98481, s: 0.17365, a: 170 }, { c: -1.00000, s: 0.00000, a: 180 }, { c: -0.98481, s: -0.17365, a: 190 },
+            { c: -0.93969, s: -0.34202, a: 200 }, { c: -0.86603, s: -0.50000, a: 210 }, { c: -0.76604, s: -0.64279, a: 220 }, { c: -0.64279, s: -0.76604, a: 230 },
+            { c: -0.50000, s: -0.86603, a: 240 }, { c: -0.34202, s: -0.93969, a: 250 }, { c: -0.17365, s: -0.98481, a: 260 }, { c: -0.00000, s: -1.00000, a: 270 },
+            { c: 0.17365, s: -0.98481, a: 280 }, { c: 0.34202, s: -0.93969, a: 290 }, { c: 0.50000, s: -0.86603, a: 300 }, { c: 0.64279, s: -0.76604, a: 310 },
+            { c: 0.76604, s: -0.64279, a: 320 }, { c: 0.86603, s: -0.50000, a: 330 }, { c: 0.93969, s: -0.34202, a: 340 }, { c: 0.98481, s: -0.17365, a: 350 }
+        ] : Rectangle {
+            x: parent.width / 2 + t.c * parent.width * 0.44 - self.width / 2;
+            y: parent.height / 2 + t.s * parent.width * 0.44 - self.height / 2;
+            width: 1px;
+            height: parent.width * 0.028;
+            background: #ffffff70;
+            transform-rotation: (t.a + 90) * 1deg;
+        }
+        // 细外环 84–92%：1px 描边（原版第二道 mask 环）
+        Rectangle {
+            x: parent.width * 0.016;
+            y: parent.height * 0.016;
+            width: parent.width * 0.968;
+            height: parent.height * 0.968;
+            border-radius: self.width / 2;
+            background: transparent;
+            border-width: 1px;
+            border-color: #ffffff60;
+            opacity: 0.5;
+        }
+    }
+    // 星轨圆封：原版 0 0 0 6px #ffffff08 细白环 + 0 18px 48px #0006 向下投影，
+    // 不用封面色柔光（那会把深空底染亮）。阴影与旋转分离，避免每帧重算。
+    if root.mode == 8 : Rectangle {
+        x: -6px; y: -6px;
+        width: root.stage-size + 12px;
+        height: root.stage-size + 12px;
+        border-radius: self.width / 2;
+        background: #00000066;
+        drop-shadow-blur: 48px;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-y: 18px;
+    }
+    if root.mode == 8 : Rectangle {
+        x: -6px; y: -6px;
+        width: root.stage-size + 12px;
+        height: root.stage-size + 12px;
+        border-radius: self.width / 2;
+        background: transparent;
+        border-width: 6px;
+        border-color: #ffffff08;
+    }
+    if root.mode == 8 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.stage-size;
+        height: root.stage-size;
+        border-radius: self.width / 2;
+        background: #08080a;
+        border-width: 1px;
+        border-color: root.accent.with-alpha(0.48);
+        clip: true;
+
+        Image {
+            source: root.cover;
+            width: parent.width;
+            height: parent.height;
+            image-fit: ImageFit.cover;
+            visible: root.cover.width > 0;
+        }
+        LucideIcon {
+            src: @image-url("icons/disc-3.svg");
+            size: parent.width * 0.3;
+            tone: #ffffff55;
+            visible: root.cover.width <= 0;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+}
+
+// ── 浮层里的通用零件 ────────────────────────────────────────────────────────
+component SheetRow inherits Rectangle {
+    in property <string> label: "";
+    in property <string> detail: "";
+    in property <image> icon;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 46px;
+    border-radius: 8px;
+    background: !root.enabled
+        ? transparent
+        : (row-ta.pressed ? Theme.bg-active : (row-ta.has-hover ? Theme.bg-hover : transparent));
+
+    row-ta := TouchArea {
+        clicked => { if (root.enabled) { root.clicked(); } }
+    }
+
+    HorizontalLayout {
+        x: 10px;
+        y: 0px;
+        width: parent.width - 20px;
+        height: parent.height;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        alignment: start;
+
+        LucideIcon {
+            src: root.icon;
+            size: 16px;
+            tone: !root.enabled ? Theme.text-muted : (root.danger ? Theme.danger : Theme.text-secondary);
+            opacity: root.enabled ? 1 : 0.5;
+        }
+        Text {
+            text: root.label;
+            color: !root.enabled ? Theme.text-muted : (root.danger ? Theme.danger : Theme.text);
+            opacity: root.enabled ? 1 : 0.6;
+            font-size: 13px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        Text {
+            text: root.detail;
+            color: Theme.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// ── 页面 ────────────────────────────────────────────────────────────────────
+export component ListeningPage inherits Rectangle {
+    // A3：封面飞行期间隐藏静态大封面（opacity 控制，坐标仍可采样）。
+    in property <bool> cover-hidden: false;
+    // 覆盖全屏 + 空闲：AppWindow 据此在最顶层铺一层光标隐藏（对齐原版
+    // body.cover-fullscreen #np-full.npf-idle { cursor: none }）。
+    out property <bool> idle-active: root.idle && root.visible && root.cover-fullscreen;
+    // 顶层光标层的唤醒入口：任何移动/按下/滚轮都把空闲计时重置。
+    public function wake-now() { root.wake(); }
+    in property <float> entry-progress: 1;
+    in property <image> wallpaper-frame;
+    in property <image> cover;
+    in property <string> title: "";
+    in property <string> artist: "";
+    in property <string> album: "";
+    in property <string> tier: "";
+    in property <[NpTag]> tags;
+    in property <[LyricRow]> lines;
+    in property <int> active-index: -1;
+    in property <bool> playing: false;
+    in property <float> progress: 0;
+    in property <string> position-text: "0:00";
+    in property <string> duration-text: "0:00";
+    // S144：进度条悬停 / 拖动时的时间与原文歌词气泡（由 AppWindow 的 hover-ratio 回调填充）
+    in property <string> seek-hover-time: "";
+    in property <string> seek-hover-lyric: "";
+    in property <string> empty-hint: "暂无歌词";
+
+    in property <int> bg-mode: 0;
+    // set-look.012：只展示设置里勾选的模式；空数组时全部显示（兼容未初始化）。
+    in property <[bool]> bg-mode-enabled;
+    in property <bool> translation-on: false;
+    in property <bool> translation-available: false;
+    // 副轨二选一：translation-on 是总开关；romaji-on 决定显示罗马音（true）还是译文（false）。
+    in property <bool> romaji-on: false;
+    in property <bool> romaji-available: false;
+    in property <bool> liked: false;
+    in property <bool> desktop-lyrics: false;
+    in property <bool> queue-open: false;
+    in property <float> volume: 0.8;
+    in property <bool> muted: false;
+    in property <string> volume-percent: "80%";
+    in property <string> mode-glyph: "arrow-right";
+    in property <bool> cover-fullscreen: false;
+    in property <bool> window-maximized: false;
+    // 听歌页逻辑开关（接 AppWindow.listening；与内层 page-open=root.visible 的动画态区分）：
+    // 整页拖拽层只认逻辑状态，不借用淡入淡出动画的 visible/opacity。
+    in property <bool> page-active: false;
+
+    in property <color> scene-base: #3b3b3b;
+    in property <color> scene-soft: #4d4d4d;
+    in property <color> scene-accent: #e0e0e0;
+    in property <color> scene-lyric: #f5f5f5;
+    in property <color> scene-record: #a3a3a3;
+    in property <[float]> spectrum;
+    // 频谱能量：原版 visualizer 每帧写 --spectrum-energy，星轨刻度环/雾层据此提亮。
+    in property <float> spectrum-energy: 0;
+
+    // 歌词时钟（毫秒）与校准状态
+    in property <int> clock-ms: 0;
+    in property <int> lyric-delay: 0;
+    in property <string> lyric-delay-text: "0.0 秒";
+    in property <string> lyric-timing-label: "";
+    in property <string> lyric-status: "";
+    in property <string> word-mode: "逐字优先";
+    in property <bool> plugins-ok: false;
+    in property <string> speed-label: "1.00×";
+    in property <string> speed-default: "1";
+    in property <string> sleep-label: "关闭";
+    // S072–S075：播放工具读数（与播放条菜单共用同一份引擎快照）
+    in property <string> stop-condition: "off";
+    in property <string> ab-summary: "未设置循环";
+    in property <string> timer-status: "没有停止任务";
+    in property <float> position-ms: 0;
+    in property <float> duration-ms: 0;
+    in property <string> ab-a-default: "0.0";
+    in property <string> ab-b-default: "0.0";
+    in property <float> timer-progress: 0.0;
+    in property <string> output-actual: "实际输出：—";
+    in property <string> output-selected: "跟随系统默认";
+    in property <string> output-preferred: "";
+    in property <[OutputOption]> output-options;
+    in property <string> output-status: "";
+    in property <string> menu-error: "";
+    in property <bool> reduce-motion: false;
+    in property <bool> has-mv: false;
+    // 后台控制子页（S095）：托盘/快捷键状态与录入回调，由 AppWindow 透传。
+    in property <bool> bg-close-tray: false;
+    in property <bool> bg-shortcuts: false;
+    in property <string> sc-toggle: "Ctrl+Alt+Space";
+    in property <string> sc-next: "Ctrl+Alt+Right";
+    in property <string> sc-previous: "Ctrl+Alt+Left";
+    in property <string> sc-show: "Ctrl+Alt+Home";
+    in property <string> sc-lyrics: "Ctrl+Alt+L";
+    in property <string> sc-recording: "";
+    in property <string> bg-status: "";
+    callback bg-set-close-tray(bool);
+    callback bg-set-shortcuts(bool);
+    callback bg-record(string);
+    callback bg-cancel-record();
+    callback bg-save();
+    callback bg-reset();
+
+    // 歌词下载面板数据
+    in property <[NpPick]> lyric-picks;
+    in property <int> lyric-search-state: 0; // 0 空闲 / 1 搜索中 / 2 有结果 / 3 空 / 4 失败
+    in property <string> lyric-search-note: "";
+    // 已保存歌词版本（切换 / 删除）
+    in property <[LyricVersionRow]> lyric-versions;
+
+    callback collapse();
+    callback toggle();
+    callback next();
+    callback prev();
+    callback seek(float);
+    callback hover-ratio(float);
+    callback seek-line(int);
+    callback pick-bg(int);
+    callback toggle-translation();
+    callback toggle-romaji();
+    callback toggle-favorite();
+    callback toggle-desktop-lyrics();
+    callback toggle-queue();
+    callback cycle-mode();
+    callback set-volume(float);
+    callback toggle-mute();
+    callback window-minimize();
+    callback window-maximize();
+    callback window-close();
+    callback toggle-cover-fullscreen();
+    // 歌词：时间校准 / 导出 / 导入 / 打开下载
+    callback adjust-delay(int);
+    callback reset-delay();
+    callback export-lyrics();
+    callback import-lyrics();
+    callback search-lyrics();
+    callback apply-lyric-pick(int);
+    // 歌词多版本：切换某版本 / 删除某版本
+    callback use-lyric-version(string);
+    callback delete-lyric-version(string);
+    callback open-artist();
+    callback open-album();
+    // 更多菜单里的直达动作（键名见 main.rs 的 np_action）
+    callback np-action(string);
+
+    // 内部状态：背景面板、覆盖全屏静止隐藏、唱片旋转角
+    property <bool> bg-panel-open: false;
+    // 背景模式面板：只排设置里启用的项。逐项布尔避免数组动态下标，
+    // 空数组沿用旧口径（全部显示）；未启用的项不占行，面板高度按行数收。
+    property <bool> bg0: root.bg-mode-enabled.length == 0 || root.bg-mode-enabled[0];
+    property <bool> bg1: root.bg-mode-enabled.length == 0 || root.bg-mode-enabled[1];
+    property <bool> bg2: root.bg-mode-enabled.length == 0 || root.bg-mode-enabled[2];
+    property <bool> bg3: root.bg-mode-enabled.length == 0 || root.bg-mode-enabled[3];
+    property <bool> bg4: root.bg-mode-enabled.length == 0 || root.bg-mode-enabled[4];
+    property <bool> bg5: root.bg-mode-enabled.length == 0 || root.bg-mode-enabled[5];
+    property <bool> bg6: root.bg-mode-enabled.length == 0 || root.bg-mode-enabled[6];
+    property <bool> bg7: root.bg-mode-enabled.length == 0 || root.bg-mode-enabled[7];
+    property <bool> bg8: root.bg-mode-enabled.length == 0 || root.bg-mode-enabled[8];
+    property <bool> bg9: root.bg-mode-enabled.length == 0 || root.bg-mode-enabled[9];
+    property <int> bg-choice-count:
+        (root.bg0 ? 1 : 0) + (root.bg1 ? 1 : 0) + (root.bg2 ? 1 : 0)
+        + (root.bg3 ? 1 : 0) + (root.bg4 ? 1 : 0) + (root.bg5 ? 1 : 0)
+        + (root.bg6 ? 1 : 0) + (root.bg7 ? 1 : 0) + (root.bg8 ? 1 : 0)
+        + (root.bg9 ? 1 : 0);
+    property <int> bg-choice-rows: max(1, Math.ceil(root.bg-choice-count / 3));
+    // 某张卡在重排后的位次（0 起），用于绝对定位 x/y；未启用的卡不调用。
+    function bg-rank(i: int) -> int {
+        return (i >= 0 && root.bg0 ? 1 : 0) + (i >= 1 && root.bg1 ? 1 : 0)
+            + (i >= 2 && root.bg2 ? 1 : 0) + (i >= 3 && root.bg3 ? 1 : 0)
+            + (i >= 4 && root.bg4 ? 1 : 0) + (i >= 5 && root.bg5 ? 1 : 0)
+            + (i >= 6 && root.bg6 ? 1 : 0) + (i >= 7 && root.bg7 ? 1 : 0)
+            + (i >= 8 && root.bg8 ? 1 : 0) + (i >= 9 && root.bg9 ? 1 : 0) - 1;
+    }
+    // 空闲态：鼠标/按键静止 3 秒后置 true（顶栏底栏淡出 + 光标隐藏），
+    // 任何移动/按下/滚轮立即唤醒。对齐原版 player.js coverWake() 的 3s 计时。
+    // 之前是外部 in property（app-window.controls-idle 恒 false），等于永不生效。
+    property <bool> idle: false;
+    property <duration> idle-last-tick: 0ms;
+    property <bool> idle-armed: false;
+    // 唤醒：只有覆盖全屏才计时（原版 player.js coverWake() 仅在 coverOn() 时启动）。
+    function wake() {
+        root.idle = false;
+        root.idle-last-tick = animation-tick();
+        root.idle-armed = root.visible && root.cover-fullscreen;
+    }
+    changed cover-fullscreen => {
+        if (root.cover-fullscreen) { root.wake(); } else { root.idle = false; root.idle-armed = false; }
+    }
+    Timer {
+        interval: 250ms;
+        running: root.idle-armed && !root.idle;
+        triggered => {
+            if (animation-tick() - root.idle-last-tick >= 3000ms) { root.idle = true; }
+        }
+    }
+    property <float> angle: 0;
+    property <bool> record-rotating: root.visible && root.playing && !root.reduce-motion
+        && !root.squeezed && !root.single-col
+        && (root.bg-mode == 2 || root.bg-mode == 3 || root.bg-mode == 4 || root.bg-mode == 8);
+    property <duration> record-last-tick: 0ms;
+    changed record-rotating => { root.record-last-tick = animation-tick(); }
+    // 雾屿雾气漂移：原版 mist-drift 26s ease-in-out infinite alternate，
+    // 用 Timer 交替翻转目标位 + animate x/y 做来回缓动。
+    property <bool> mist-drift: false;
+    Timer {
+        interval: 26s;
+        running: root.bg-mode == 7 && !root.reduce-motion;
+        triggered => { root.mist-drift = !root.mist-drift; }
+    }
+    // 点封面收起（等价原版 listening-compact）
+    property <bool> compact: false;
+    // 队列抽出时等价原版 syncListeningLayout 的 listening-compact：封面缩成 64px 小图、
+    // 歌词内容收窄让位（单列模式除外）。封面取色背景（bg-mode 9 等）仍铺满窗口。
+    property <bool> squeezed: root.compact || (root.queue-open && !root.single-col);
+    // 浮层：0 无 / 1 更多菜单 / 2 歌词设置 / 3 歌词来源与下载
+    property <int> sheet: 0;
+    // 更多菜单当前分页；歌词设置由窗口级居中弹窗承接。
+    in-out property <int> menu-page: 0;
+    property <bool> volume-open: false;
+    property <bool> volume-hovered: false;
+    property <bool> volume-icon-hovered: false;
+    property <bool> volume-hot: root.volume-icon-hovered || root.volume-hovered;
+    property <bool> volume-close-armed: false;
+    changed volume-hot => {
+        if (root.volume-hot && root.visible && root.sheet == 0) {
+            root.volume-open = true;
+            root.volume-close-armed = false;
+        } else if (root.volume-open) { root.volume-close-armed = true; }
+    }
+    Timer {
+        interval: 160ms;
+        running: root.volume-close-armed;
+        triggered => { root.volume-open = false; root.volume-close-armed = false; }
+    }
+    changed sheet => { root.volume-open = false; }
+    changed visible => {
+        root.volume-open = false;
+        if (!root.visible) { root.sheet = 0; root.bg-panel-open = false; }
+        // 离开听歌页就退出空闲态（光标隐藏层随之消失）
+        root.idle = false;
+        root.idle-armed = false;
+    }
+    // 长按连发抑制标记
+    property <bool> repeat-armed: false;
+
+    property <bool> narrow: root.width < 1100px || root.height < 700px;
+    // 顶栏右侧动作组宽度：7 个 32px 键 + 1px 分隔 + 8 个间隙，可选的状态文本 152
+    // 4 个主键 + 3 个 10px 间隙 + 分隔（10+1+10）+ 3 个窗口键（间距 0，原版 .npf-window-controls gap:0）
+    property <length> top-actions-w: root.narrow ? 227px : 275px;
+    // S072：「更多」是动作组第 3 个 32px 键，按顶栏布局算锚点（浮层贴按钮下缘 10px）
+    property <length> np-more-x: root.width - 22px - root.top-actions-w + 64px + (root.narrow ? 8px : 20px);
+    property <length> np-more-y: root.narrow ? 6px : 10px;
+    property <bool> centered-mode: root.bg-mode == 1 || root.bg-mode == 5 || root.bg-mode == 7;
+    property <bool> single-col: root.bg-mode == 1 || root.bg-mode == 5 || root.bg-mode == 6 || root.bg-mode == 7 || root.bg-mode == 9;
+    // 歌词字号取 scene-compositions.css 的 --reading-size: clamp(22px, 1.7vw, 32px)；
+    // 封面收起（listening-compact）时 layout-space.css 抬到 clamp(21px, 2.1vw, 32px)。
+    property <length> reading: max(22px, min(32px, root.width * 0.017));
+    // --song-size: clamp(18px, 1.25vw, 24px)
+    property <length> song-size: max(18px, min(24px, root.width * 0.0125));
+    property <length> lyric-size: root.squeezed
+        ? max(21px, min(32px, root.width * 0.021))
+        : root.reading;
+    // 行高按原版真实层叠盒模型（Headless Edge 实测 computed style）：
+    //   #np-full .lyric-main-line { padding: 10px 0 }
+    //   experience.css .lyric-line { margin-bottom: 18px }
+    //   .lyric-original line-height: 1.65（单语）/ 1.55（.bilingual）
+    //   .lyric-translation line-height: 1.45 + margin-top: 2px
+    //   .lyric-main-line.bilingual { margin-bottom: 24px }
+    // → 单语 pitch = 1.65*字号 + 20 + 18；双语 pitch = (1.55+1.45)*字号 + 2 + 20 + 24
+    property <length> lyric-box: root.lyric-size * 1.45;
+    property <length> row-h-single: root.lyric-size * 1.65 + 38px;
+    property <length> row-h-bilingual: root.lyric-size * 3.0 + 46px;
+    property <length> row-h: root.translation-on ? root.row-h-bilingual : root.row-h-single;
+
+    property <length> panes-top: root.narrow ? 66px : 82px;
+    property <length> panes-bottom: root.narrow ? 94px : 100px;
+    property <length> panes-h: root.height - root.panes-top - root.panes-bottom;
+
+    // 队列抽出 / 封面收起时，原版只收窄内容窗格，顶栏 / 底栏 / 场景仍铺满窗口。
+    // 抽屉宽度对齐原版 --queue-width：默认 358px，窗口 ≤1100px 降为 320px。
+    // 与 app-window 的 qp.width 用同一断点，内嵌页舞台与抽屉不重叠。
+    property <length> queue-w: root.width <= 1100px ? 320px : 358px;
+    property <length> stage-w: root.width - (root.queue-open ? root.queue-w : 0px);
+
+    property <length> left-w: root.squeezed ? 0px : root.stage-w * 0.5;
+    property <length> lyrics-x: root.bg-mode == 6
+        ? max(root.stage-w * 0.06, (root.stage-w - 1240px) / 2)
+        : root.single-col
+        ? max(root.stage-w * 0.08, (root.stage-w - 1120px) / 2)
+        : (root.squeezed ? 32px : root.left-w + root.stage-w * 0.0365);
+    property <length> lyrics-w: root.single-col
+        ? root.stage-w - 2 * max(root.stage-w * 0.08, (root.stage-w - 1120px) / 2)
+        : (root.squeezed ? root.stage-w - 96px : root.stage-w - root.lyrics-x - root.stage-w * 0.05);
+
+    out property <bool> has-flight-target: !root.single-col
+        && (root.bg-mode == 0 || root.bg-mode == 2 || root.bg-mode == 3
+            || root.bg-mode == 4 || root.bg-mode == 8);
+    out property <length> cover-radius: root.squeezed || root.bg-mode == 0 || root.bg-mode == 2
+        ? 6px : root.cover-size / 2;
+    out property <length> cover-size: root.squeezed ? 64px : root.bg-mode == 2
+        ? min(root.width * 0.20, min(max(180px, root.height - 240px) * 0.62, 420px))
+        : root.bg-mode == 4
+        ? min(root.width * 0.25, min(max(180px, root.height - 240px) * 0.73, 500px))
+        : root.bg-mode == 8
+        ? min(root.width * 0.22, min(max(180px, root.height - 240px) * 0.72, 480px))
+        : min(root.width * 0.26, min(max(180px, root.height - 240px) * 0.76, 520px));
+
+    out property <length> cover-x: root.squeezed ? 32px : root.left-w / 2 - root.cover-size / 2
+        + (root.bg-mode == 2 ? root.stage-w * 0.035 : root.stage-w * 0.07);
+    out property <length> cover-y: root.squeezed ? root.panes-top + 8px : root.panes-top + (root.panes-h - root.cover-size) / 2
+        - ((root.bg-mode == 2 || root.bg-mode == 4) ? root.height * 0.026 : 0px);
+    animate cover-size, cover-x, cover-y, lyrics-x, lyrics-w {
+        duration: Theme.reduce-motion || root.reduce-motion ? 0ms : 300ms;
+        easing: ease-in-out;
+    }
+
+    property <length> small-cover: max(72px, min(138px, root.width * 0.064));
+    // S146：频谱条高度（更明显；底部仍锚在进度线处向上生长）
+    property <length> spectrum-h: max(30px, min(48px, root.height * 0.054));
+    // S144/S145：进度条交互状态。seek-hover = 悬停位置比例（-1 表示未悬停），
+    // seeking = 按住拖动中（预览值 seek-preview 在松开时提交 root.seek）；
+    // knob-hidden = 松手后圆球隐藏，直到指针再次移动。
+    property <float> seek-hover: -1.0;
+    property <float> seek-preview: 0.0;
+    property <bool> seeking: false;
+    property <bool> knob-hidden: false;
+    property <float> visual-progress: root.seeking ? root.seek-preview : root.progress;
+
+    // 场景光斑（Slint 的 radial-gradient 半径/圆心都只认长度，这里预先换算）
+    property <length> glow1-rx: root.width * 0.80;
+    property <length> glow1-ry: root.height * 0.85;
+    property <length> glow1-cx: root.width * 0.89;
+    property <length> glow1-cy: root.height * 0.12;
+    property <length> glow2-rx: root.width * 0.62;
+    property <length> glow2-ry: root.height * 0.66;
+    property <length> glow2-cx: root.width * 0.11;
+    property <length> glow2-cy: root.height * 0.02;
+    property <length> glow3-rx: root.width * 0.55;
+    property <length> glow3-ry: root.height * 0.40;
+    property <length> glow3-cx: root.width * 0.30;
+    property <length> glow3-cy: root.height * 0.54;
+    property <length> glow4-rx: root.width * 0.50;
+    property <length> glow4-ry: root.height * 0.35;
+    property <length> glow4-cx: root.width * 0.74;
+    property <length> glow4-cy: root.height * 0.68;
+
+    // 场景底：base 打底 + 两团 soft 光斑 + 轻微压暗
+    background: root.bg-mode == 9 && root.wallpaper-frame.width > 0 ? transparent : root.scene-base;
+
+    // #31：听歌页整页盖住标题栏，普通播放页的空白处仍要能拖动窗口；
+    // 真·全局全屏（cover-fullscreen）下禁用，保持全屏窗不可拖动。
+    // 放在最底层，封面/歌词/按钮等 TouchArea 在上层照常优先接收事件。
+    WindowMoveArea {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        enabled: root.page-active && !root.cover-fullscreen;
+    }
+
+    // 雾屿底色 = 纯 scene-base（原版 .scene-wash 的最后一层就是 var(--scene-base)，
+    // 那个 72%×58% 的「中心亮盘」在纯底色上视觉上等于不存在）。这里跳过通用的
+    // 165deg 暗梯度，否则整页出现一条斜向明暗分界，就是「分层 / 边界感」的来源。
+    if root.bg-mode == 7 : Rectangle {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        background: root.scene-base;
+    }
+    if (root.bg-mode != 9 || root.wallpaper-frame.width <= 0) && root.bg-mode != 7 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(165deg, root.scene-base 0%, root.scene-base.mix(#000000, 0.72) 100%);
+    }
+    // 星轨：原版深空底 = 封面暗调 + 68%×58% 椭圆色晕 + 160deg 深空渐变。
+    if root.bg-mode == 8 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(160deg, root.scene-base.mix(#05060b, 0.78) 0%, root.scene-soft.mix(#07080f, 0.28) 100%);
+    }
+    if root.bg-mode == 8 : Rectangle {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        background: @radial-gradient(ellipse parent.width * 0.68 parent.height * 0.58
+            at parent.width * 0.72 parent.height * 0.32,
+            root.scene-soft.with-alpha(0.55) 0%, #00000000 74%);
+    }
+    // 图片背景：封面铺满（原版 .scene-photo.is-current opacity .9）
+    if root.bg-mode == 9 && root.wallpaper-frame.width <= 0 : Image {
+        x: -parent.width * 0.12;
+        y: 0px;
+        width: parent.width * 1.12;
+        height: parent.height;
+        source: root.cover;
+        image-fit: ImageFit.cover;
+        opacity: 0.9;
+    }
+    // 动态壁纸帧直接铺在本页：之前只画在 AppWindow 底层，被听歌页的不透明
+    // 场景层盖住，等于「图片背景没有铺底」。图层顺序对齐原版 .scene-photo。
+    if root.bg-mode == 9 && root.wallpaper-frame.width > 0 : Image {
+        x: -parent.width * 0.12;
+        y: 0px;
+        width: parent.width * 1.12;
+        height: parent.height;
+        source: root.wallpaper-frame;
+        image-fit: ImageFit.cover;
+        opacity: 0.9;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        visible: root.bg-mode != 9 && root.bg-mode != 8 && root.bg-mode != 7;
+        opacity: 0.72;
+        background: @radial-gradient(ellipse root.glow1-rx root.glow1-ry at root.glow1-cx root.glow1-cy, root.scene-soft 0%, #00000000 65%);
+    }
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        visible: root.bg-mode != 9 && root.bg-mode != 8 && root.bg-mode != 7;
+        opacity: 0.5;
+        background: @radial-gradient(ellipse root.glow2-rx root.glow2-ry at root.glow2-cx root.glow2-cy, root.scene-soft 0%, #00000000 70%);
+    }
+
+    // 雾屿：雾只从上下两端极淡地漫入，中段留白给歌词。原版底色均匀，
+    // 不含任何可辨的椭圆光斑；通用双圆斑与中心亮盘一律不叠（见上面的 visible
+    // 条件与纯色底），否则每句歌词背后都像糊了一块抹布。
+    if root.bg-mode == 7 : Rectangle {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        background: @linear-gradient(180deg, root.scene-soft.with-alpha(0.22) 0%, #00000000 44%,
+            #00000000 58%, root.scene-soft.with-alpha(0.16) 100%);
+    }
+    // 漂移雾气：半径远大于画面、渐变在视野之外才归零，画面里只剩极缓的亮度
+    // 起伏，没有椭圆轮廓（对应原版 blur(30px) 的大气层，Slint 无 blur 只能靠羽化）。
+    if root.bg-mode == 7 : Rectangle {
+        x: root.mist-drift ? parent.width * 0.03 : -parent.width * 0.02;
+        y: root.mist-drift ? -parent.height * 0.02 : parent.height * 0.01;
+        width: parent.width; height: parent.height;
+        opacity: 0.30 + root.spectrum-energy * 0.20;
+        background: @radial-gradient(ellipse parent.width * 1.20 parent.height * 1.10
+            at parent.width * 0.24 parent.height * 0.18,
+            root.scene-accent.with-alpha(0.09) 0%, #00000000 68%);
+        animate x, y { duration: 26s; easing: ease-in-out; }
+    }
+    if root.bg-mode == 7 : Rectangle {
+        x: root.mist-drift ? -parent.width * 0.03 : parent.width * 0.02;
+        y: root.mist-drift ? parent.height * 0.02 : -parent.height * 0.01;
+        width: parent.width; height: parent.height;
+        opacity: 0.30 + root.spectrum-energy * 0.20;
+        background: @radial-gradient(ellipse parent.width * 1.15 parent.height * 1.05
+            at parent.width * 0.78 parent.height * 0.82,
+            root.scene-soft.with-alpha(0.12) 0%, #00000000 68%);
+        animate x, y { duration: 26s; easing: ease-in-out; }
+    }
+
+    // 星轨：静态星点
+    if root.bg-mode == 8 : Rectangle {
+        x: root.width * 0.14; y: root.height * 0.20; width: 2px; height: 2px; border-radius: 1px; background: #ffffffaa;
+    }
+    if root.bg-mode == 8 : Rectangle {
+        x: root.width * 0.76; y: root.height * 0.14; width: 2px; height: 2px; border-radius: 1px; background: #ffffff88;
+    }
+    if root.bg-mode == 8 : Rectangle {
+        x: root.width * 0.88; y: root.height * 0.62; width: 1px; height: 1px; border-radius: 1px; background: #ffffff70;
+    }
+    if root.bg-mode == 8 : Rectangle {
+        x: root.width * 0.34; y: root.height * 0.80; width: 2px; height: 2px; border-radius: 1px; background: #ffffff8c;
+    }
+    if root.bg-mode == 8 : Rectangle {
+        x: root.width * 0.58; y: root.height * 0.38; width: 1px; height: 1px; border-radius: 1px; background: #ffffff55;
+    }
+
+    // 图片背景：右侧压暗保证歌词可读
+    if root.bg-mode == 9 && root.wallpaper-frame.width <= 0 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(90deg, root.scene-base.with-alpha(0.15) 0%, root.scene-base.with-alpha(0.82) 54%, root.scene-base 100%);
+    }
+    if root.bg-mode == 9 && root.wallpaper-frame.width > 0 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(90deg, #00000000 0%, root.scene-base.with-alpha(0.82) 54%, root.scene-base 100%);
+    }
+
+    // Window-level input observation keeps the first gesture on its target.
+    if root.cover-fullscreen : TouchArea {
+        width: root.width;
+        height: root.height;
+        scroll-event(e) => { EventResult.accept }
+    }
+    Timer {
+        interval: 16ms;
+        running: root.record-rotating;
+        triggered => {
+            root.angle = Math.mod(root.angle + (animation-tick() - root.record-last-tick) / 1s * 12, 360);
+            root.record-last-tick = animation-tick();
+        }
+    }
+
+    // 封面构图（收起封面时→只画左下角小封）
+    if !root.squeezed && !root.single-col : CoverStage {
+        x: root.cover-x;
+        y: root.cover-y;
+        cover: root.cover;
+        stage-size: root.cover-size;
+        hide-front: root.cover-hidden;
+        opacity: root.cover-hidden && root.bg-mode != 2 ? 0 : 1;
+        mode: root.bg-mode;
+        angle: root.angle;
+        base: root.scene-base;
+        soft: root.scene-soft;
+        accent: root.scene-accent;
+        record: root.scene-record;
+        energy: root.spectrum-energy;
+    }
+
+    // 封面点击（大封面 + 收起后的小封都可以点，来回切换）
+    if !root.squeezed && !root.single-col && root.bg-mode != 5 && root.bg-mode != 6 : TouchArea {
+        x: root.cover-x;
+        y: root.cover-y;
+        width: root.cover-size;
+        height: root.cover-size;
+        clicked => { root.compact = true; }
+    }
+
+    // 信笺：右上角邮票小方封。原版 [data-fullscreen-mode=letter] .listening-art
+    // 是无圆角纸底 + 齿孔 mask + 内缩 8px 的图，::after 再压一枚旋转 -24° 的
+    // postmark.svg（opacity .25）。Slint 无 mask，用浅色纸底 + 四边小圆齿近似。
+    if root.bg-mode == 5 : Rectangle {
+        x: root.stage-w - root.small-cover - 22px;
+        y: root.panes-top + 12px;
+        width: root.small-cover;
+        height: root.small-cover;
+        background: Theme.text.mix(root.scene-base, 0.14);
+
+        Image {
+            x: 8px; y: 8px;
+            width: parent.width - 16px;
+            height: parent.height - 16px;
+            source: root.cover;
+            image-fit: ImageFit.cover;
+            visible: root.cover.width > 0;
+        }
+        Rectangle {
+            x: 8px; y: 8px;
+            width: parent.width - 16px;
+            height: parent.height - 16px;
+            background: @linear-gradient(145deg, root.scene-soft 0%, root.scene-base 100%);
+            visible: root.cover.width <= 0;
+        }
+        // 齿孔：沿四边铺小圆点，颜色取场景底色
+        for i in Math.floor(root.small-cover / 10px) : Rectangle {
+            x: i * 10px + 2px;
+            y: -2px;
+            width: 5px; height: 5px;
+            border-radius: 2.5px;
+            background: root.scene-base;
+        }
+        for i in Math.floor(root.small-cover / 10px) : Rectangle {
+            x: i * 10px + 2px;
+            y: parent.height - 3px;
+            width: 5px; height: 5px;
+            border-radius: 2.5px;
+            background: root.scene-base;
+        }
+        for i in Math.floor(root.small-cover / 10px) : Rectangle {
+            x: -2px;
+            y: i * 10px + 2px;
+            width: 5px; height: 5px;
+            border-radius: 2.5px;
+            background: root.scene-base;
+        }
+        for i in Math.floor(root.small-cover / 10px) : Rectangle {
+            x: parent.width - 3px;
+            y: i * 10px + 2px;
+            width: 5px; height: 5px;
+            border-radius: 2.5px;
+            background: root.scene-base;
+        }
+    }
+    // 邮戳：压在邮票左下，旋转 -24°、低透明度（原版 .listening-cover::after）
+    if root.bg-mode == 5 : Image {
+        x: root.stage-w - root.small-cover - 22px - root.small-cover * 0.42;
+        y: root.panes-top + 12px + root.small-cover * 0.8;
+        width: root.small-cover * 0.82;
+        height: root.small-cover * 0.82;
+        source: @image-url("icons/postmark.svg");
+        opacity: 0.25;
+        transform-rotation: -24deg;
+    }
+
+    // 落川：左上角小方封
+    if root.bg-mode == 6 : Rectangle {
+        x: max(root.stage-w * 0.06, (root.stage-w - 1240px) / 2);
+        y: root.panes-top + 12px;
+        width: 52px;
+        height: 52px;
+        border-radius: 8px;
+        clip: true;
+        background: root.scene-soft;
+        border-width: 1px;
+        border-color: #ffffff24;
+
+        Image {
+            source: root.cover;
+            width: parent.width;
+            height: parent.height;
+            image-fit: ImageFit.cover;
+            visible: root.cover.width > 0;
+        }
+    }
+
+    // 收起封面后的小封（左上 64px，等价原版 .listening-compact .listening-cover）
+    if root.squeezed && !root.single-col : Rectangle {
+        x: 32px;
+        y: root.panes-top + 8px;
+        width: 64px;
+        height: 64px;
+        border-radius: 7px;
+        clip: true;
+        background: #08080a;
+        border-width: 1px;
+        border-color: #ffffff12;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000055;
+
+        Image {
+            source: root.cover;
+            width: parent.width;
+            height: parent.height;
+            image-fit: ImageFit.cover;
+            visible: root.cover.width > 0;
+        }
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: @linear-gradient(145deg, root.scene-soft 0%, root.scene-base 100%);
+            visible: root.cover.width <= 0;
+        }
+        ta-cover := TouchArea {
+            clicked => { root.compact = false; }
+        }
+    }
+
+    // 底部频谱：引擎 64 bin 在 Rust 侧插值成 128 根（与 visualizer.js 同口径），
+    // 只占中央 54%，左右按列透明度淡出。
+    Rectangle {
+        x: root.queue-open ? root.width * 0.08 : root.width * 0.23;
+        y: root.height - 76px - root.spectrum-h;
+        width: root.queue-open ? root.width * 0.84 - root.queue-w : root.width * 0.54;
+        height: root.spectrum-h;
+        background: transparent;
+        opacity: root.playing ? 0.63 : 0.24;
+        // 队列抽出 / 收回时频谱跟着平移（原版 #npf-spectrum 的 transition）
+        animate x, width {
+            duration: Theme.reduce-motion ? 0ms : Theme.dur-std;
+            easing: ease-out;
+        }
+
+        for value[index] in root.spectrum : Rectangle {
+            x: index * (parent.width / 128) + parent.width / 128 * 0.2;
+            width: max(1px, parent.width / 128 * 0.6);
+            height: min(parent.height, value * parent.height * 1.18);
+            y: parent.height - self.height;
+            background: root.scene-lyric;
+            opacity: min(1, min(index, 127 - index) / 20);
+        }
+    }
+
+    // 歌词面板
+    pane := LyricsPane {
+        // skin：原版 .listening-lyrics { width:54%; margin-left:auto; padding:12px
+        // 6vw 0 4vw } —— 单列落在右半区，左右再留 4vw / 6vw。其余单列模式按
+        // lyrics-x / lyrics-w 的居中留白（mist 的 7vw / (100vw-1120)/2 口径）。
+        // 之前 single-col 硬写 x=0 / width=stage-w，歌名、歌手、歌词全贴边被裁。
+        x: root.squeezed && !root.single-col ? 32px
+            : (root.bg-mode == 9 ? root.stage-w * 0.46 : root.lyrics-x);
+        y: root.panes-top + 12px;
+        width: root.bg-mode == 9 ? root.stage-w * 0.54
+            : (root.single-col ? root.lyrics-w : (root.squeezed ? root.stage-w - 64px : root.lyrics-w));
+        pad-left: root.bg-mode == 9 ? root.stage-w * 0.04 : 0px;
+        pad-right: root.bg-mode == 9 ? root.stage-w * 0.06 : 0px;
+        river-mode: root.bg-mode == 6;
+        height: root.panes-h - 12px;
+        lines: root.lines;
+        active-index: root.active-index;
+        title: root.title;
+        artist: root.artist;
+        album: root.album;
+        tier: root.tier;
+        tags: root.tags;
+        empty-hint: root.empty-hint;
+        kind: root.bg-mode == 5 ? 1 : (root.bg-mode == 6 ? 2 : 0);
+        centered: root.centered-mode;
+        compact: root.squeezed && !root.single-col;
+        translation-on: root.translation-on;
+        cover-collapsed: root.squeezed;
+        page-open: root.visible;
+        reduce-motion: root.reduce-motion;
+        word-mode: root.word-mode;
+        clock-ms: root.clock-ms;
+        text-size: root.lyric-size;
+        row-height: root.row-h;
+        title-size: root.compact ? 22px : root.song-size;
+        tone: root.scene-lyric;
+        base: root.scene-base;
+        secondary: Theme.text-secondary;
+        seek-line(index) => { root.seek-line(index); }
+        open-artist() => { root.open-artist(); }
+        open-album() => { root.open-album(); }
+    }
+    // 打开歌词设置浮层（原版 openLyricSettings：时间校准 + 来源下载）。
+    // 供 AppWindow 从播放栏「歌词设置」动作转发调用，避免错误地跳去全屏详情页。
+    public function open-lyric-settings() {
+        root.sheet = 2;
+    }
+    public function open-lyric-download() { root.sheet = 3; }
+    // Esc：优先关掉页面内的浮层（更多菜单 / 背景面板 / 歌词设置 / 下载面板）。
+    public function dismiss-sheet() -> bool {
+        if (root.volume-open) { root.volume-open = false; return true; }
+        if (root.sheet != 0 || root.bg-panel-open) {
+            root.sheet = 0;
+            root.bg-panel-open = false;
+            return true;
+        }
+        return false;
+    }
+
+    // ── 顶栏 ────────────────────────────────────────────────────────────────
+    if root.cover-fullscreen : NpIconButton {
+        x: root.width - 48px;
+        y: 10px;
+        icon: @image-url("icons/minimize.svg");
+        tone: root.scene-lyric;
+        // 空闲时随顶栏一起隐藏（原版 .npf-top 在 npf-idle 下 opacity:0）。
+        visible: !root.idle;
+        clicked => { root.toggle-cover-fullscreen(); }
+    }
+    if !root.cover-fullscreen : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.narrow ? 52px : 64px;
+        background: transparent;
+        opacity: root.cover-fullscreen && root.idle ? 0 : 1;
+        animate opacity { duration: Theme.reduce-motion ? 0ms : 260ms; easing: ease-out; }
+
+        NpIconButton {
+            x: 22px;
+            y: root.narrow ? 6px : 10px;
+            icon: @image-url("icons/chevron-down.svg");
+            tone: root.scene-lyric;
+            clicked => { root.collapse(); }
+        }
+
+        // 右侧动作组：背景 / 歌词设置 / 更多 / 覆盖全屏 / | 窗口控制。
+        // 宽度是算出来的（7 键 + 分隔 + 8 间隙），不靠 alignment:end——
+        // 实测布局的 end 对齐在这种"有显式宽度的绝对定位布局"里会把整组推到窗口外。
+        // 原版顶栏只有图标：逐字 / 延迟状态只出现在「歌词设置」面板与更多菜单里，
+        // 这里不再插文本，否则整组被顶到左边，背景模式入口也跟着离开右缘。
+        HorizontalLayout {
+            x: root.width - 22px - root.top-actions-w;
+            y: root.narrow ? 6px : 10px;
+            width: root.top-actions-w;
+            height: 32px;
+            spacing: root.narrow ? 4px : 10px;
+            cross-axis-alignment: center;
+
+            NpIconButton {
+                icon: @image-url("icons/palette.svg");
+                tone: root.scene-lyric;
+                active: root.bg-panel-open;
+                clicked => { root.bg-panel-open = !root.bg-panel-open; }
+            }
+            NpIconButton {
+                icon: @image-url("icons/sliders-horizontal.svg");
+                tone: root.scene-lyric;
+                clicked => { root.sheet = 2; }
+            }
+            NpIconButton {
+                icon: @image-url("icons/more-horizontal.svg");
+                tone: root.scene-lyric;
+                active: root.sheet == 1;
+                clicked => { root.sheet = root.sheet == 1 ? 0 : 1; }
+            }
+            NpIconButton {
+                icon: @image-url("icons/maximize.svg");
+                tone: root.scene-lyric;
+                clicked => { root.toggle-cover-fullscreen(); }
+            }
+            Rectangle {
+                width: 1px;
+                height: 18px;
+                background: #ffffff1f;
+            }
+            // 窗口控制三键在原版里是紧贴的一排（gap 0）
+            HorizontalLayout {
+                width: 96px;
+                height: 32px;
+                spacing: 0px;
+                cross-axis-alignment: center;
+
+                NpIconButton {
+                    icon: @image-url("icons/minus.svg");
+                    tone: root.scene-lyric;
+                    clicked => { root.window-minimize(); }
+                }
+                NpIconButton {
+                    icon: @image-url("icons/square.svg");
+                    tone: root.scene-lyric;
+                    clicked => { root.window-maximize(); }
+                }
+                NpIconButton {
+                    icon: @image-url("icons/x.svg");
+                    tone: root.scene-lyric;
+                    danger: true;
+                    clicked => { root.window-close(); }
+                }
+            }
+        }
+    }
+
+    // ── 底栏 ────────────────────────────────────────────────────────────────
+    Rectangle {
+        x: 0px;
+        y: root.height - 76px;
+        width: parent.width;
+        height: 76px;
+        background: root.scene-base.mix(#000000, 0.8);
+        opacity: root.cover-fullscreen && root.idle ? 0 : 1;
+        animate opacity { duration: Theme.reduce-motion ? 0ms : 260ms; easing: ease-out; }
+
+        // 进度线（整宽 4px）与时间
+        if !root.cover-fullscreen : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 4px;
+            background: root.scene-lyric;
+            opacity: 0.3;
+        }
+        if !root.cover-fullscreen : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * min(1, max(0, root.visual-progress));
+            height: 4px;
+            background: root.scene-lyric;
+        }
+        // S144/S145：进度条交互（悬停显示时间 + 歌词气泡与定位线；按住拖动预览进度，
+        // 松开提交 seek；圆球悬停出现、拖动放大、松开消失）。
+        if !root.cover-fullscreen : TouchArea {
+            x: 0px;
+            y: -4px;
+            width: parent.width;
+            height: 16px;
+            pointer-event(e) => {
+                let w = max(parent.width, 1px);
+                let ratio = max(0.0, min(1.0, self.mouse-x / w));
+                if (e.kind == PointerEventKind.down) {
+                    root.seeking = true;
+                    root.knob-hidden = false;
+                    root.seek-preview = ratio;
+                    root.seek-hover = ratio;
+                    root.hover-ratio(ratio);
+                } else if (e.kind == PointerEventKind.move) {
+                    if (root.seeking) {
+                        root.seek-preview = ratio;
+                    }
+                    root.seek-hover = ratio;
+                    root.knob-hidden = false;
+                    root.hover-ratio(ratio);
+                } else if (e.kind == PointerEventKind.up) {
+                    if (root.seeking) {
+                        root.seeking = false;
+                        root.knob-hidden = true;
+                        root.seek(root.seek-preview);
+                    }
+                }
+                EventResult.accept
+            }
+            changed has-hover => {
+                if (!self.has-hover) {
+                    root.seek-hover = -1.0;
+                    root.knob-hidden = false;
+                }
+            }
+        }
+        // 悬停定位线（原版 .seek-hover-marker；拖动时不显示）
+        if !root.cover-fullscreen && root.seek-hover >= 0 && !root.seeking && root.duration-ms > 0 : Rectangle {
+            x: root.seek-hover * parent.width - 1px;
+            y: -4px;
+            width: 2px;
+            height: 12px;
+            border-radius: 1px;
+            background: root.scene-lyric;
+            opacity: 0.75;
+        }
+        // S145：拖拽圆球（10px，悬停出现；拖动 14px；松开隐藏）
+        if !root.cover-fullscreen && (root.seeking || (root.seek-hover >= 0 && !root.knob-hidden)) : Rectangle {
+            property <length> d: root.seeking ? 14px : 10px;
+            width: self.d;
+            height: self.d;
+            border-radius: self.d / 2;
+            x: root.visual-progress * parent.width - self.d / 2;
+            y: 2px - self.d / 2;
+            background: root.scene-lyric;
+            border-width: 1px;
+            border-color: root.scene-base.with-alpha(0.65);
+            animate width, height {
+                duration: Theme.reduce-motion ? 0ms : 120ms;
+                easing: ease-out;
+            }
+        }
+        // S144：悬停 / 拖动气泡（时间在上、原文歌词在下；双语也只显示原文）
+        if !root.cover-fullscreen && (root.seeking || (root.seek-hover >= 0 && root.duration-ms > 0)) : Rectangle {
+            property <float> tip-ratio: root.seeking ? root.seek-preview : root.seek-hover;
+            x: max(0px, min(parent.width - 130px, self.tip-ratio * parent.width - 65px));
+            y: -46px;
+            width: 130px;
+            height: 40px;
+            border-radius: 7px;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000055;
+            VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-top: 3px;
+                padding-bottom: 3px;
+                spacing: 0px;
+                Text {
+                    text: root.seek-hover-time;
+                    color: Theme.text;
+                    font-size: 11px;
+                    font-family: Theme.mono-face;
+                    horizontal-alignment: center;
+                    height: 16px;
+                }
+                Text {
+                    text: root.seek-hover-lyric;
+                    color: Theme.text-secondary;
+                    font-size: 10px;
+                    overflow: elide;
+                    horizontal-alignment: center;
+                    height: 15px;
+                }
+            }
+        }
+        // S142：时间整组贴近译/音键（译 x=64..96、音 x=100..132），当前时间右对齐贴近斜杠
+        if !root.cover-fullscreen : Text {
+            x: 142px;
+            y: 28px;
+            width: 38px;
+            height: 16px;
+            text: root.position-text;
+            color: root.scene-lyric;
+            opacity: 0.6;
+            font-size: 11px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        if !root.cover-fullscreen : Text {
+            x: 184px;
+            y: 28px;
+            width: 60px;
+            height: 16px;
+            text: "/ " + root.duration-text;
+            color: root.scene-lyric;
+            opacity: 0.6;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+
+        // 左侧：收起 / 翻译。原版底栏没有下载键（下载在「更多 → 歌词」与歌词面板里），
+        // 旧版多放了一颗 download.svg 在 x=100，窄窗口下时间读数挪到 x=102 就被它压住，
+        // 截图里 "0:20" 只剩半截——这里删掉那颗键。
+        // S140：收起键默认透明（仅悬停出现方形圆角底框），去掉常驻圆形浅底。
+        if !root.cover-fullscreen : NpIconButton {
+            x: 24px;
+            y: 22px;
+            icon: @image-url("icons/chevron-down.svg");
+            tone: root.scene-lyric;
+            clicked => { root.collapse(); }
+        }
+        if !root.cover-fullscreen : TranslationButton {
+            x: 64px;
+            y: 22px;
+            label: "译";
+            on: root.translation-on && !root.romaji-on;
+            enabled: root.translation-available;
+            tone: root.scene-lyric;
+            toggled => { root.toggle-translation(); }
+        }
+        // 音译入口：与「译」同款表现，二选一（romaji-on 时「译」不再点亮）。
+        if !root.cover-fullscreen : TranslationButton {
+            x: 100px;
+            y: 22px;
+            label: "音";
+            on: root.translation-on && root.romaji-on;
+            enabled: root.romaji-available;
+            tone: root.scene-lyric;
+            toggled => { root.toggle-romaji(); }
+        }
+
+        // 右侧：播放模式 / 音量 / 收藏 / 桌面歌词 / 队列（#26）
+        // 覆盖全屏时整排隐藏（原版 body.cover-fullscreen .npf-side { display:none }），
+        // 歌词下方的功能行只剩中央传输键。
+        if !root.cover-fullscreen : HorizontalLayout {
+            x: root.width - 24px - 5 * 32px - 4 * 8px;
+            y: 22px;
+            height: 32px;
+            spacing: 8px;
+
+            NpIconButton {
+                icon: root.mode-glyph == "shuffle" ? @image-url("icons/shuffle.svg")
+                    : root.mode-glyph == "repeat-1" ? @image-url("icons/repeat-1.svg")
+                    : root.mode-glyph == "repeat" ? @image-url("icons/repeat.svg")
+                    : @image-url("icons/arrow-right.svg");
+                tone: root.scene-lyric;
+                clicked => { root.cycle-mode(); }
+            }
+            np-volume := NpIconButton {
+                icon: root.muted || root.volume <= 0.001 ? @image-url("icons/volume-x.svg") : @image-url("icons/volume-2.svg");
+                tone: root.scene-lyric;
+                hover-changed(hovered) => { root.volume-icon-hovered = hovered; }
+                clicked => { root.volume-open = true; root.volume-close-armed = false; }
+            }
+            NpIconButton {
+                icon: root.liked ? @image-url("icons/heart-filled.svg") : @image-url("icons/heart.svg");
+                tone: root.scene-lyric;
+                active: root.liked;
+                clicked => { root.toggle-favorite(); }
+            }
+            NpIconButton {
+                icon: @image-url("icons/captions.svg");
+                tone: root.scene-lyric;
+                active: root.desktop-lyrics;
+                clicked => { root.toggle-desktop-lyrics(); }
+            }
+            NpIconButton {
+                icon: @image-url("icons/list-music.svg");
+                tone: root.scene-lyric;
+                active: root.queue-open;
+                clicked => { root.toggle-queue(); }
+            }
+        }
+
+        // 中央传输控制（布局在 Slint 里会默认撑满父宽，必须显式给出宽度，
+        // 否则 x 恒为 0，三颗键会挤到左下角）
+        HorizontalLayout {
+            x: (root.width - 154px) / 2;
+            y: (76px - 38px) / 2;
+            width: 154px;
+            height: 38px;
+            spacing: 26px;
+            cross-axis-alignment: center;
+
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 6px;
+                background: pv.has-hover ? #ffffff14 : transparent;
+                pv := TouchArea { clicked => { root.prev(); } }
+                LucideIcon {
+                    src: @image-url("icons/skip-back.svg");
+                    size: 19px;
+                    tone: root.scene-lyric;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            Rectangle {
+                width: 38px;
+                height: 38px;
+                border-radius: 5px;
+                background: pl.pressed ? #ffffff22 : (pl.has-hover ? #ffffff12 : transparent);
+                pl := TouchArea { clicked => { root.toggle(); } }
+                // S143：原版 .npf-controls-row .big .icon { fill: currentColor; stroke-width:1 }
+                // 播放三角 / 暂停双条都是实心（与底栏描边图标区分；上一首/下一首保持描边）
+                LucideIcon {
+                    src: root.playing ? @image-url("icons/pause-solid.svg") : @image-url("icons/play-solid.svg");
+                    size: 25px;
+                    tone: root.scene-lyric;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 6px;
+                background: nx.has-hover ? #ffffff14 : transparent;
+                nx := TouchArea { clicked => { root.next(); } }
+                LucideIcon {
+                    src: @image-url("icons/skip-forward.svg");
+                    size: 19px;
+                    tone: root.scene-lyric;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+        }
+    }
+
+    // ── 背景模式面板 ────────────────────────────────────────────────────────
+    if root.bg-panel-open : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: #00000033;
+        }
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.bg-panel-open = false; }
+        }
+
+        Rectangle {
+            x: root.width - 432px;
+            y: 54px;
+            width: 410px;
+            height: 72px + root.bg-choice-rows * 102px - 14px;
+            border-radius: 14px;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 30px;
+            drop-shadow-color: #00000066;
+            drop-shadow-offset-y: 10px;
+
+            Text {
+                x: 18px;
+                y: 18px;
+                width: parent.width - 36px;
+                height: 22px;
+                text: "背景模式";
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            // 原版 .background-choices 是 3 列网格、内容驱动高度。
+            // 之前四行写死 + 面板定高 466：禁用几项后留下空行和大片空白，
+            // 且未启用项仍占自己那一格，看起来排列错位。这里按启用顺序重排，
+            // x/y 由位次算出，未启用的卡根本不渲染（#5）。
+            Rectangle {
+                x: 18px;
+                y: 54px;
+                width: parent.width - 36px;
+                height: root.bg-choice-rows * 88px + (root.bg-choice-rows - 1) * 14px;
+                if root.bg0 : NpModeChoice { x: Math.mod(root.bg-rank(0), 3) * 128px; y: Math.floor(root.bg-rank(0) / 3) * 102px; label: "封面"; kind: 0; cover: root.cover; active: root.bg-mode == 0; base: root.scene-base; soft: root.scene-soft; accent: root.scene-accent; record: root.scene-record; picked => { root.pick-bg(0); root.bg-panel-open = false; } }
+                if root.bg1 : NpModeChoice { x: Math.mod(root.bg-rank(1), 3) * 128px; y: Math.floor(root.bg-rank(1) / 3) * 102px; label: "大字"; kind: 1; cover: root.cover; active: root.bg-mode == 1; base: root.scene-base; soft: root.scene-soft; accent: root.scene-accent; record: root.scene-record; picked => { root.pick-bg(1); root.bg-panel-open = false; } }
+                if root.bg2 : NpModeChoice { x: Math.mod(root.bg-rank(2), 3) * 128px; y: Math.floor(root.bg-rank(2) / 3) * 102px; label: "唱片"; kind: 2; cover: root.cover; active: root.bg-mode == 2; base: root.scene-base; soft: root.scene-soft; accent: root.scene-accent; record: root.scene-record; picked => { root.pick-bg(2); root.bg-panel-open = false; } }
+                if root.bg3 : NpModeChoice { x: Math.mod(root.bg-rank(3), 3) * 128px; y: Math.floor(root.bg-rank(3) / 3) * 102px; label: "彩胶"; kind: 3; cover: root.cover; active: root.bg-mode == 3; base: root.scene-base; soft: root.scene-soft; accent: root.scene-accent; record: root.scene-record; picked => { root.pick-bg(3); root.bg-panel-open = false; } }
+                if root.bg4 : NpModeChoice { x: Math.mod(root.bg-rank(4), 3) * 128px; y: Math.floor(root.bg-rank(4) / 3) * 102px; label: "光晕"; kind: 4; cover: root.cover; active: root.bg-mode == 4; base: root.scene-base; soft: root.scene-soft; accent: root.scene-accent; record: root.scene-record; picked => { root.pick-bg(4); root.bg-panel-open = false; } }
+                if root.bg5 : NpModeChoice { x: Math.mod(root.bg-rank(5), 3) * 128px; y: Math.floor(root.bg-rank(5) / 3) * 102px; label: "信笺"; kind: 5; cover: root.cover; active: root.bg-mode == 5; base: root.scene-base; soft: root.scene-soft; accent: root.scene-accent; record: root.scene-record; picked => { root.pick-bg(5); root.bg-panel-open = false; } }
+                if root.bg6 : NpModeChoice { x: Math.mod(root.bg-rank(6), 3) * 128px; y: Math.floor(root.bg-rank(6) / 3) * 102px; label: "落川"; kind: 6; cover: root.cover; active: root.bg-mode == 6; base: root.scene-base; soft: root.scene-soft; accent: root.scene-accent; record: root.scene-record; picked => { root.pick-bg(6); root.bg-panel-open = false; } }
+                if root.bg7 : NpModeChoice { x: Math.mod(root.bg-rank(7), 3) * 128px; y: Math.floor(root.bg-rank(7) / 3) * 102px; label: "雾屿"; kind: 7; cover: root.cover; active: root.bg-mode == 7; base: root.scene-base; soft: root.scene-soft; accent: root.scene-accent; record: root.scene-record; picked => { root.pick-bg(7); root.bg-panel-open = false; } }
+                if root.bg8 : NpModeChoice { x: Math.mod(root.bg-rank(8), 3) * 128px; y: Math.floor(root.bg-rank(8) / 3) * 102px; label: "星轨"; kind: 8; cover: root.cover; active: root.bg-mode == 8; base: root.scene-base; soft: root.scene-soft; accent: root.scene-accent; record: root.scene-record; picked => { root.pick-bg(8); root.bg-panel-open = false; } }
+                if root.bg9 : NpModeChoice { x: Math.mod(root.bg-rank(9), 3) * 128px; y: Math.floor(root.bg-rank(9) / 3) * 102px; label: "图片背景"; kind: 9; cover: root.cover; active: root.bg-mode == 9; base: root.scene-base; soft: root.scene-soft; accent: root.scene-accent; record: root.scene-record; picked => { root.pick-bg(9); root.bg-panel-open = false; } }
+            }
+        }
+    }
+
+    // ── 浮层遮罩（更多菜单 / 歌词设置 / 歌词下载共用）──────────────────────
+    if root.sheet != 0 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        background: #00000026;
+
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.sheet = 0; }
+        }
+    }
+
+    // 全屏页和播放栏共用菜单组件与动作通道。
+    if root.sheet == 1 : PlayerMoreMenu {
+        x: root.width - 22px - self.width;
+        y: 56px;
+        page <=> root.menu-page;
+        speed-label: root.speed-label;
+        sleep-label: root.sleep-label;
+        desktop-lyrics: root.desktop-lyrics;
+        has-track: root.title != "" && root.title != "未在播放";
+        has-mv: root.has-mv;
+        stop-condition: root.stop-condition;
+        ab-summary: root.ab-summary;
+        timer-status: root.timer-status;
+        position-ms: root.position-ms;
+        duration-ms: root.duration-ms;
+        ab-a-default: root.ab-a-default;
+        ab-b-default: root.ab-b-default;
+        timer-progress: root.timer-progress;
+        output-actual: root.output-actual;
+        output-selected: root.output-selected;
+        output-preferred: root.output-preferred;
+        output-options: root.output-options;
+        output-status: root.output-status;
+        lyric-delay-text: root.lyric-delay-text;
+        lyric-delay-ms: root.lyric-delay;
+        lyric-status: root.lyric-status;
+        has-lyrics: root.lyric-timing-label != "";
+        plugins-ok: root.plugins-ok;
+        error-message: root.menu-error;
+        bg-close-tray: root.bg-close-tray;
+        bg-shortcuts: root.bg-shortcuts;
+        sc-toggle: root.sc-toggle;
+        sc-next: root.sc-next;
+        sc-previous: root.sc-previous;
+        sc-show: root.sc-show;
+        sc-lyrics: root.sc-lyrics;
+        sc-recording: root.sc-recording;
+        bg-status: root.bg-status;
+        close => { root.sheet = 0; }
+        tool-action(action) => { root.np-action(action); }
+        action(action) => { root.sheet = 0; root.np-action(action); }
+        bg-set-close-tray(on) => { root.bg-set-close-tray(on); }
+        bg-set-shortcuts(on) => { root.bg-set-shortcuts(on); }
+        bg-record(action) => { root.bg-record(action); }
+        bg-cancel-record() => { root.bg-cancel-record(); }
+        bg-save() => { root.bg-save(); }
+        bg-reset() => { root.bg-reset(); }
+    }
+
+    // #26/#36：全屏下也允许连续音量弹层，与播放栏保持同一交互口径。
+    if root.volume-open && root.visible : VolumePopover {
+        x: root.width - 160px - self.width / 2;
+        y: root.height - 76px - self.height - 14px;
+        volume: root.volume;
+        percent: root.volume-percent;
+        muted: root.muted;
+        hover-changed(hovered) => { root.volume-hovered = hovered; }
+        set-volume(value) => { root.set-volume(value); }
+        toggle-mute() => { root.toggle-mute(); }
+    }
+
+    // ── 歌词设置面板 ────────────────────────────────────────────────────────
+    if root.sheet == 2 : Rectangle {
+        x: (root.width - 400px) / 2;
+        y: (root.height - 396px) / 2;
+        width: 400px;
+        height: 396px;
+        border-radius: 14px;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000073;
+        drop-shadow-offset-y: 10px;
+
+        // 面板吃住指针：空白处点击不穿透（否则会直接关掉面板并点到后面的封面）
+        block := TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+        }
+
+        Text {
+            x: 20px;
+            y: 16px;
+            width: parent.width - 60px;
+            height: 22px;
+            text: "歌词设置";
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        NpIconButton {
+            x: parent.width - 20px - 24px;
+            y: 15px;
+            icon: @image-url("icons/x.svg");
+            icon-size: 15px;
+            tone: Theme.text-secondary;
+            clicked => { root.sheet = 0; }
+        }
+
+        Text {
+            x: 20px;
+            y: 46px;
+            width: parent.width - 40px;
+            height: 18px;
+            text: root.lyric-timing-label == "" ? "当前歌曲没有同步歌词" : root.lyric-timing-label;
+            color: Theme.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+
+        // 时间校准：− / 值 / ＋ / 归零（长按连发，420ms 后每 120ms 一步）
+        Rectangle {
+            x: 20px;
+            y: 74px;
+            width: parent.width - 40px;
+            height: 64px;
+            border-radius: 10px;
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.hairline;
+
+            Text {
+                x: 14px;
+                y: 8px;
+                width: 200px;
+                height: 16px;
+                text: "当前歌曲 · 时间校准";
+                color: Theme.text;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+
+            HorizontalLayout {
+                x: 14px;
+                y: 28px;
+                width: parent.width - 28px;
+                height: 28px;
+                spacing: 8px;
+                alignment: start;
+
+                Rectangle {
+                    width: 34px;
+                    height: 28px;
+                    border-radius: 8px;
+                    background: minus-ta.has-hover ? Theme.bg-hover : Theme.select-bg;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    minus-ta := TouchArea {
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down) { root.repeat-armed = false; }
+                            if (e.kind == PointerEventKind.up) { root.repeat-armed = false; }
+                            EventResult.accept
+                        }
+                        clicked => { if (!root.repeat-armed) { root.adjust-delay(-100); } }
+                    }
+                    Text { text: "−"; color: Theme.text; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; width: parent.width; height: parent.height; }
+                }
+                Text {
+                    text: root.lyric-delay-text;
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    width: 96px;
+                    horizontal-alignment: center;
+                }
+                Rectangle {
+                    width: 34px;
+                    height: 28px;
+                    border-radius: 8px;
+                    background: plus-ta.has-hover ? Theme.bg-hover : Theme.select-bg;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    plus-ta := TouchArea {
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down) { root.repeat-armed = false; }
+                            if (e.kind == PointerEventKind.up) { root.repeat-armed = false; }
+                            EventResult.accept
+                        }
+                        clicked => { if (!root.repeat-armed) { root.adjust-delay(100); } }
+                    }
+                    Text { text: "＋"; color: Theme.text; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; width: parent.width; height: parent.height; }
+                }
+                Rectangle {
+                    width: 58px;
+                    height: 28px;
+                    border-radius: 8px;
+                    background: zero-ta.has-hover ? Theme.bg-hover : Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    zero-ta := TouchArea { clicked => { root.reset-delay(); } }
+                    Text { text: "归零"; color: Theme.text-secondary; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; width: parent.width; height: parent.height; }
+                }
+            }
+        }
+
+        Text {
+            x: 20px;
+            y: 146px;
+            width: parent.width - 40px;
+            height: 32px;
+            text: "点按 ±0.1 秒，长按连发；范围 ±30 秒，调整即时保存。";
+            color: Theme.text-muted;
+            font-size: 11px;
+            wrap: word-wrap;
+            vertical-alignment: top;
+        }
+
+        // 已保存歌词版本：点击切到该版本，右侧 × 删除（set-lyric.004/005）。
+        // 一条也没有时隐藏整块，面板高度回到原样。
+        if root.lyric-versions.length > 0 : VerticalLayout {
+            x: 20px;
+            y: 182px;
+            width: parent.width - 40px;
+            height: min(root.lyric-versions.length, 3) * 34px + 20px;
+            spacing: 4px;
+            Text {
+                height: 16px;
+                text: "已保存的歌词版本";
+                color: Theme.text;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            for ver in root.lyric-versions : Rectangle {
+                height: 30px;
+                border-radius: 8px;
+                background: ver.active ? Theme.bg-active : (ver-ta.has-hover ? Theme.bg-hover : Theme.panel);
+                border-width: 1px;
+                border-color: Theme.hairline;
+                ver-ta := TouchArea { clicked => { root.use-lyric-version(ver.key); } }
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 6px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: ver.label;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    if ver.active : Text { text: "使用中"; color: Theme.text-muted; font-size: 10px; vertical-alignment: center; }
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 6px;
+                        background: del.has-hover ? Theme.bg-hover : transparent;
+                        del := TouchArea { clicked => { root.delete-lyric-version(ver.key); } }
+                        Text { text: "×"; color: Theme.text-secondary; font-size: 15px; horizontal-alignment: center; vertical-alignment: center; width: parent.width; height: parent.height; }
+                    }
+                }
+            }
+        }
+
+        SheetRow {
+            x: 12px;
+            y: root.lyric-versions.length > 0 ? (182px + min(root.lyric-versions.length, 3) * 34px + 30px) : 184px;
+            width: parent.width - 24px;
+            label: "歌词来源与下载…";
+            detail: root.plugins-ok ? "" : "需扩展插件";
+            icon: @image-url("icons/download.svg");
+            clicked => { root.sheet = 3; root.search-lyrics(); }
+        }
+        SheetRow {
+            x: 12px;
+            y: root.lyric-versions.length > 0 ? (182px + min(root.lyric-versions.length, 3) * 34px + 74px) : 228px;
+            width: parent.width - 24px;
+            label: "导入歌词文件…";
+            detail: ".lrc / .krc / .yrc";
+            icon: @image-url("icons/file-plus-2.svg");
+            clicked => { root.import-lyrics(); }
+        }
+
+        // 长按连发：按住 0.42s 后每 0.12s 一步（点按仍走 click）
+        Timer {
+            interval: 420ms;
+            running: minus-ta.pressed;
+            triggered => { root.adjust-delay(-100); root.repeat-armed = true; }
+        }
+        Timer {
+            interval: 120ms;
+            running: minus-ta.pressed && root.repeat-armed;
+            triggered => { root.adjust-delay(-100); }
+        }
+        Timer {
+            interval: 420ms;
+            running: plus-ta.pressed;
+            triggered => { root.adjust-delay(100); root.repeat-armed = true; }
+        }
+        Timer {
+            interval: 120ms;
+            running: plus-ta.pressed && root.repeat-armed;
+            triggered => { root.adjust-delay(100); }
+        }
+    }
+
+    // ── 歌词来源与下载 ──────────────────────────────────────────────────────
+    if root.sheet == 3 : Rectangle {
+        x: (root.width - 520px) / 2;
+        y: (root.height - 460px) / 2;
+        width: 520px;
+        height: 460px;
+        border-radius: 14px;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000073;
+        drop-shadow-offset-y: 10px;
+        clip: true;
+
+        block2 := TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+        }
+
+        Text {
+            x: 20px;
+            y: 16px;
+            width: parent.width - 120px;
+            height: 22px;
+            text: "歌词来源与下载";
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        NpIconButton {
+            x: parent.width - 20px - 24px;
+            y: 15px;
+            icon: @image-url("icons/x.svg");
+            icon-size: 15px;
+            tone: Theme.text-secondary;
+            clicked => { root.sheet = 0; }
+        }
+        Text {
+            x: 20px;
+            y: 44px;
+            width: parent.width - 40px;
+            height: 18px;
+            text: root.title + " · " + root.artist;
+            color: Theme.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Rectangle {
+            x: 20px;
+            y: 68px;
+            width: parent.width - 40px;
+            height: 32px;
+            border-radius: 8px;
+            background: Theme.primary;
+            search-ta := TouchArea {
+                clicked => { root.search-lyrics(); }
+                enabled: root.lyric-search-state != 1;
+            }
+            Text {
+                text: root.lyric-search-state == 1 ? "正在搜索…" : "按歌名与歌手搜索";
+                color: Theme.on-primary;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+
+        Text {
+            x: 20px;
+            y: 108px;
+            width: parent.width - 40px;
+            height: 18px;
+            text: root.lyric-search-note;
+            color: Theme.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // 候选列表（最多 6 条，超出滚动不做——插件一次最多回 5 条）
+        VerticalLayout {
+            x: 20px;
+            y: 130px;
+            width: parent.width - 40px;
+            spacing: 4px;
+            alignment: start;
+
+            for pick in root.lyric-picks : Rectangle {
+                height: 46px;
+                width: parent.width;
+                border-radius: 8px;
+                background: pick-ta.has-hover ? Theme.bg-hover : Theme.panel;
+                border-width: 1px;
+                border-color: Theme.hairline;
+
+                pick-ta := TouchArea {
+                    clicked => {
+                        root.apply-lyric-pick(pick.idx);
+                        root.sheet = 0;
+                    }
+                }
+                VerticalLayout {
+                    x: 12px;
+                    y: 6px;
+                    width: parent.width - 24px;
+                    height: 34px;
+                    spacing: 2px;
+                    alignment: start;
+                    Text {
+                        text: pick.title;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: pick.artist + " · " + pick.detail;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+
+        Text {
+            x: 20px;
+            y: parent.height - 54px;
+            width: parent.width - 40px;
+            height: 34px;
+            text: "歌词保存在本机与音频同目录，下次打开自动读取；在线歌词由扩展插件提供（plugins 目录）。";
+            color: Theme.text-muted;
+            font-size: 11px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+    }
+}

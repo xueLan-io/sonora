@@ -1,0 +1,181 @@
+// 专辑封面全屏查看器（原版 app/js/cover-gallery.js + card-design.css .cover-gallery）：
+// 点击专辑头图封面后居中放大，左右按钮 / 方向键 / 点击圆点 / 触摸滑动切换，Esc 或点遮罩关闭。
+// 只读查看，不修改专辑当前封面；层级挂在 AppWindow 根上，盖住侧栏与播放条（fixed inset 0）。
+import { Theme, LucideIcon } from "theme.slint";
+import { GalleryCover } from "collection-page.slint";
+
+export component CoverGallery inherits Rectangle {
+    in property <[GalleryCover]> covers;
+    // 当前查看下标（由 AppWindow 根属性驱动，切换经 pick 回调写回）
+    in property <int> index: 0;
+    callback close();
+    callback pick(int);
+
+    property <int> total: root.covers.length;
+    property <int> current: max(0, min(root.index, max(root.total - 1, 0)));
+    // 原版 max-width:min(78vw,82vh); max-height:min(78vh,82vw)，方形封面取较小边 78%
+    property <length> art-size: min(root.width * 78 / 100, root.height * 78 / 100);
+    property <length> bottom-pad: clamp(20px, root.height * 5 / 100, 48px);
+    property <length> dots-w: max(8px, root.total * 8px + max(0, root.total - 1) * 6px);
+    property <length> dots-x: (root.width - root.dots-w) / 2;
+    property <length> dots-y: root.height - root.bottom-pad - 8px;
+
+    background: #000000d9;
+    backdrop-blur: 14px;
+
+    // 点遮罩空白关闭（图片与控件在声明顺序上位于其后，各自接住点击）
+    backdrop-ta := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        clicked => { root.close(); }
+    }
+
+    // 居中大图
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: root.art-size;
+        height: root.art-size;
+        border-radius: Theme.radius-m;
+        background: Theme.panel;
+        clip: true;
+
+        if root.total > 0 : Image {
+            source: root.covers[root.current].source;
+            width: parent.width;
+            height: parent.height;
+            image-fit: contain;
+        }
+        // 图片本身不关闭；左右滑动超过 40px 切上一张 / 下一张（原版 pointer 手势）
+        art-ta := TouchArea {
+            property <length> press-x: 0px;
+            property <bool> dragging: false;
+            property <length> drag-dx: self.mouse-x - self.press-x;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    self.press-x = self.mouse-x;
+                    self.dragging = true;
+                } else if (event.kind == PointerEventKind.up) {
+                    if (self.dragging && root.total > 1 && abs(self.drag-dx) > 40px) {
+                        root.pick(Math.mod(
+                            root.current + (self.drag-dx < 0px ? 1 : root.total - 1),
+                            root.total,
+                        ));
+                    }
+                    self.dragging = false;
+                }
+                EventResult.accept
+            }
+        }
+    }
+
+    // 关闭按钮（右上：top clamp(16px,4vh,40px)，right clamp(16px,4vw,48px)）
+    Rectangle {
+        x: root.width - self.width - clamp(16px, root.width * 4 / 100, 48px);
+        y: clamp(16px, root.height * 4 / 100, 40px);
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
+        background: close-ta.has-hover ? #ffffff33 : #ffffff1a;
+        border-width: 1px;
+        border-color: #ffffff2b;
+        close-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.close(); }
+        }
+        LucideIcon {
+            size: 20px;
+            src: @image-url("icons/x.svg");
+            tone: #ffffff;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    // 上一张（左：left clamp(16px,6vw,80px)，垂直居中；单张时禁用 0.3 透明度）
+    Rectangle {
+        x: clamp(16px, root.width * 6 / 100, 80px);
+        y: (root.height - self.height) / 2;
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
+        background: prev-ta.has-hover && root.total > 1 ? #ffffff33 : #ffffff1a;
+        border-width: 1px;
+        border-color: #ffffff2b;
+        opacity: root.total > 1 ? 1 : 0.3;
+        prev-ta := TouchArea {
+            mouse-cursor: pointer;
+            enabled: root.total > 1;
+            clicked => { root.pick(Math.mod(root.current + root.total - 1, root.total)); }
+        }
+        LucideIcon {
+            size: 20px;
+            src: @image-url("icons/arrow-left.svg");
+            tone: #ffffff;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    // 下一张（右：right clamp(16px,6vw,80px)）
+    Rectangle {
+        x: root.width - self.width - clamp(16px, root.width * 6 / 100, 80px);
+        y: (root.height - self.height) / 2;
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
+        background: next-ta.has-hover && root.total > 1 ? #ffffff33 : #ffffff1a;
+        border-width: 1px;
+        border-color: #ffffff2b;
+        opacity: root.total > 1 ? 1 : 0.3;
+        next-ta := TouchArea {
+            mouse-cursor: pointer;
+            enabled: root.total > 1;
+            clicked => { root.pick(Math.mod(root.current + 1, root.total)); }
+        }
+        LucideIcon {
+            size: 20px;
+            src: @image-url("icons/arrow-right.svg");
+            tone: #ffffff;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    // 底部信息条：计数（等宽） + 圆点 + 键盘提示
+    Text {
+        x: root.dots-x - 60px;
+        y: root.dots-y - 6px;
+        width: 46px;
+        height: 20px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        text: "\{root.current + 1} / \{root.total}";
+        color: #ffffff;
+        font-size: 13px;
+        font-family: Theme.mono-face;
+    }
+    for c[i] in root.covers : Rectangle {
+        x: root.dots-x + i * 14px;
+        y: root.dots-y;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: i == root.current ? #ffffff : #ffffff55;
+        dot-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.pick(i); }
+        }
+    }
+    if root.width > 700px : Text {
+        x: root.dots-x + root.dots-w + 14px;
+        y: root.dots-y - 6px;
+        height: 20px;
+        vertical-alignment: center;
+        text: "← → 切换 · Esc 关闭";
+        color: #ffffff99;
+        font-size: 12px;
+    }
+}

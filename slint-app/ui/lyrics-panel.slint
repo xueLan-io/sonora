@@ -1,0 +1,194 @@
+// 歌词玻璃面板（原版 index.html:641-663 #lyrics-panel）：
+// 播放条上方浮出的一层毛玻璃，显示完整歌词、语言切换、设置/下载入口、
+// 回到当前句与关闭。与听歌页的整屏歌词区分：这一层不接管全屏，只覆盖列表区。
+import { Theme, LucideIcon } from "theme.slint";
+import { LyricRow } from "listening-page.slint";
+
+component PanelIconBtn inherits Rectangle {
+    in property <image> icon;
+    in property <bool> active: false;
+    callback clicked();
+
+    width: 28px;
+    height: 28px;
+    border-radius: Theme.radius-s;
+    background: ta.has-hover ? Theme.bg-hover : transparent;
+
+    ta := TouchArea { clicked => { root.clicked(); } }
+    LucideIcon {
+        size: 16px;
+        src: root.icon;
+        tone: root.active ? Theme.text : Theme.text-secondary;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+export component LyricsPanel inherits Rectangle {
+    // 0 = 原文；1 = 原文 + 翻译
+    in property <int> mode: 1;
+    in property <[LyricRow]> lines;
+    in property <int> active: -1;
+    // 「回到当前句」按钮：滚动离开当前句后出现
+    in property <bool> return-visible: false;
+    in property <bool> downloadable: true;
+
+    callback close();
+    callback toggle-mode();
+    callback open-settings();
+    callback download();
+    callback return-current();
+    callback activate(int);
+    callback step(int);
+
+    clip: true;
+    background: Theme.dark ? #17171beb : #f7f9fceb;
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    drop-shadow-blur: 22px;
+    drop-shadow-color: #00000059;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // 头部：标题 + 语言切换 + 设置 / 下载 / 关闭
+        HorizontalLayout {
+            height: 42px;
+            padding-left: 16px;
+            padding-right: 10px;
+            spacing: 6px;
+            cross-axis-alignment: center;
+
+            Text {
+                text: "歌词";
+                color: Theme.text;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            // 语言：原文 / 原文 + 翻译
+            Rectangle {
+                width: mode-txt.preferred-width + 22px;
+                height: 26px;
+                border-radius: Theme.radius-s;
+                border-width: 1px;
+                border-color: mode-ta.has-hover ? Theme.border : Theme.hairline;
+                background: mode-ta.has-hover ? Theme.bg-hover : Theme.select-bg;
+                mode-ta := TouchArea { clicked => { root.toggle-mode(); } }
+                HorizontalLayout {
+                    height: parent.height;
+                    padding-left: 8px;
+                    padding-right: 6px;
+                    cross-axis-alignment: center;
+                    spacing: 4px;
+                    mode-txt := Text {
+                        text: root.mode == 1 ? "原文 + 翻译" : "原文";
+                        color: Theme.text;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    LucideIcon { size: 12px; src: @image-url("icons/chevron-down.svg"); tone: Theme.text-secondary; }
+                }
+            }
+            PanelIconBtn { icon: @image-url("icons/sliders-horizontal.svg"); clicked => { root.open-settings(); } }
+            PanelIconBtn {
+                icon: @image-url("icons/download.svg");
+                clicked => { if (root.downloadable) { root.download(); } }
+            }
+            PanelIconBtn { icon: @image-url("icons/x.svg"); clicked => { root.close(); } }
+        }
+
+        Rectangle { height: 1px; background: Theme.hairline; }
+
+        // 歌词主体：可滚动、点行跳句
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+
+            flick := Flickable {
+                width: parent.width;
+                height: parent.height;
+                content-width: self.width;
+                content-height: lines-body.preferred-height + 24px;
+                interactive: true;
+
+                lines-body := VerticalLayout {
+                    spacing: 2px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+
+                    for row in root.lines : Rectangle {
+                        height: row.translation != "" && root.mode == 1 ? 50px : 34px;
+                        background: row.active
+                            ? (Theme.dark ? #ffffff0f : #1d24300a)
+                            : (row-ta.has-hover ? (Theme.dark ? #ffffff08 : #1d243005) : transparent);
+                        border-radius: Theme.radius-s;
+
+                        row-ta := TouchArea {
+                            clicked => { root.activate(row.index); }
+                        }
+
+                        VerticalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 1px;
+                            alignment: center;
+                            Text {
+                                text: row.text == "" ? "♪" : row.text;
+                                color: row.active ? Theme.text : Theme.text-secondary;
+                                font-size: row.active ? 15px : 12.5px;
+                                font-weight: row.active ? 600 : 400;
+                                wrap: word-wrap;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            if root.mode == 1 && row.translation != "" : Text {
+                                text: row.translation;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                                visible: root.mode == 1 && row.translation != "";
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 回到当前句：占底部一行（布局里不能自设 y，用居中的一行承载）
+        if root.return-visible : Rectangle {
+            height: 40px;
+            background: transparent;
+            Rectangle {
+            height: 34px;
+            x: (parent.width - self.width) / 2;
+            y: 3px;
+            width: 108px;
+            border-radius: 17px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.bg-elevated;
+            drop-shadow-blur: 10px;
+            drop-shadow-color: #00000040;
+
+            rt := TouchArea { clicked => { root.return-current(); } }
+            HorizontalLayout {
+                height: parent.height;
+                alignment: center;
+                spacing: 5px;
+                LucideIcon { size: 13px; src: @image-url("icons/locate-fixed.svg"); tone: Theme.text; }
+                Text {
+                    text: "回到当前句";
+                    color: Theme.text;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+            }
+        }
+    }
+}

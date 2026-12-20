@@ -1,0 +1,138 @@
+import { Theme, GhostButton } from "theme.slint";
+import { LyricVersionRow } from "listening-page.slint";
+
+component DelayStepButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback step();
+    property <bool> repeated: false;
+    width: 88px; height: 36px;
+    border-radius: Theme.radius-m; border-width: 1px; border-color: Theme.border;
+    opacity: root.enabled ? 1 : 0.45;
+    background: ta.pressed || ta.has-hover ? Theme.bg-hover : Theme.panel;
+    Text { text: root.label; color: Theme.text; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+    ta := TouchArea {
+        enabled: root.enabled;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.repeated = false; }
+            EventResult.accept
+        }
+        clicked => { if (!root.repeated) { root.step(); } }
+    }
+    Timer {
+        interval: 420ms; running: ta.pressed && !root.repeated;
+        triggered => { root.repeated = true; root.step(); }
+    }
+    Timer {
+        interval: 120ms; running: ta.pressed && root.repeated;
+        triggered => { root.step(); }
+    }
+}
+
+// S158/S159: one centered settings dialog, with the saved versions still accessible.
+export component LyricSettingsDialog inherits Rectangle {
+    in property <string> delay-text;
+    in property <int> delay-ms;
+    in property <string> status;
+    in property <bool> has-track;
+    in property <bool> has-lyrics;
+    in property <bool> plugins-ok;
+    in property <[LyricVersionRow]> versions;
+    callback close();
+    callback adjust(int);
+    callback reset();
+    callback source();
+    callback import-file();
+    callback use-version(string);
+    callback delete-version(string);
+    background: #00000066;
+    backdrop-blur: 9px;
+    TouchArea {
+        clicked => { root.close(); }
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(560px, max(280px, parent.width - 32px));
+        height: min(parent.height - 32px, 300px + min(max(1, root.versions.length), 4) * 48px);
+        border-radius: Theme.radius-l;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 28px;
+        drop-shadow-color: #00000066;
+        TouchArea {
+            pointer-event(e) => { EventResult.accept }
+        }
+        Text {
+            x: 22px; y: 18px; width: parent.width - 104px; height: 32px;
+            text: "歌词设置"; color: Theme.text; font-size: 18px; font-weight: 600;
+            vertical-alignment: center;
+        }
+        GhostButton {
+            x: parent.width - 70px; y: 16px; width: 48px;
+            label: "关闭"; clicked => { root.close(); }
+        }
+        Rectangle { x: 22px; y: 62px; width: parent.width - 44px; height: 1px; background: Theme.border; }
+        body-clip := Rectangle {
+            x: 22px; y: 78px; width: parent.width - 44px; height: parent.height - 94px;
+            clip: true;
+        body := Flickable {
+            width: parent.width; height: parent.height;
+            content-width: self.width;
+            content-height: 206px + max(1, root.versions.length) * 48px;
+            mouse-drag-pan-enabled: false;
+            VerticalLayout {
+                width: body.width; height: body.content-height;
+                spacing: 10px; alignment: start;
+                Text { text: "时间校准"; height: 22px; color: Theme.text-secondary; font-size: 12px; }
+                HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    DelayStepButton { label: "−0.1 秒"; enabled: root.has-lyrics; step => { root.adjust(-100); } }
+                    Text { text: root.delay-text; color: Theme.text; font-size: 14px; font-weight: 600; horizontal-stretch: 1; horizontal-alignment: center; vertical-alignment: center; }
+                    DelayStepButton { label: "+0.1 秒"; enabled: root.has-lyrics; step => { root.adjust(100); } }
+                    GhostButton { label: "归零"; width: 60px; enabled: root.has-lyrics && root.delay-ms != 0; clicked => { root.reset(); } }
+                }
+                Text { text: "长按连续校准，调整即时保存；范围 ±30 秒。"; height: 18px; color: Theme.text-muted; font-size: 11px; }
+                Text { text: root.status; height: 18px; color: Theme.text-secondary; font-size: 11px; overflow: elide; }
+                HorizontalLayout {
+                    height: 36px; spacing: 12px;
+                    GhostButton {
+                        label: "歌词来源 / 下载"; horizontal-stretch: 1; border-color: Theme.border;
+                        enabled: root.has-track && root.plugins-ok; clicked => { root.source(); }
+                    }
+                    GhostButton {
+                        label: "导入歌词文件…"; horizontal-stretch: 1; border-color: Theme.border;
+                        enabled: root.has-track; clicked => { root.import-file(); }
+                    }
+                }
+                Text { text: "已保存歌词版本"; height: 26px; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: bottom; }
+                if root.versions.length == 0 : Text {
+                    text: "暂无已保存版本"; height: 38px; color: Theme.text-muted; font-size: 12px; vertical-alignment: center;
+                }
+                for version in root.versions : HorizontalLayout {
+                    height: 38px; spacing: 8px;
+                    Text {
+                        text: version.label; color: version.active ? Theme.text : Theme.text-secondary;
+                        font-size: 12px; horizontal-stretch: 1; overflow: elide; vertical-alignment: center;
+                    }
+                    GhostButton {
+                        label: version.active ? "正在使用" : "使用"; width: 78px;
+                        enabled: !version.active; clicked => { root.use-version(version.key); }
+                    }
+                    GhostButton { label: "删除"; width: 60px; danger: true; clicked => { root.delete-version(version.key); } }
+                }
+            }
+        }
+        }
+        Rectangle {
+            x: parent.width - 10px; y: body-clip.y; width: 4px; height: body.height;
+            visible: body.content-height > body.height; border-radius: 2px; background: Theme.bg-hover;
+            Rectangle {
+                y: min(parent.height - self.height, max(0px, -body.content-y / max(1px, body.content-height - body.height) * (parent.height - self.height)));
+                width: parent.width; height: max(26px, parent.height * body.height / max(1px, body.content-height));
+                border-radius: 2px; background: Theme.text-muted.with-alpha(0.6);
+            }
+        }
+    }
+}
