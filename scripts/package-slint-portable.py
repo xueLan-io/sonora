@@ -1,12 +1,12 @@
-"""组装 Slint 便携包：exe + portable.flag + 数据 + 媒体运行时 + 说明。
+"""组装 Slint 正式便携包：exe + portable.flag + 数据 + 媒体运行时 + 图标 + 说明。
 
 用法：
-  python scripts/package-slint-portable.py --dest "D:/SONORA 声屿/Sonora-Slint-portable"
-  npm run package:slint -- --dest "D:/.../Sonora-Slint-portable"
+  python scripts/package-slint-portable.py --dest "D:/SONORA 声屿/Sonora-Slint-0.8.0-portable"
+  npm run package:slint -- --dest "D:/.../Sonora-Slint-0.8.0-portable"
 
 默认：
   exe   = src-tauri/target/release/Sonora-Slint.exe
-  data  = ../slint-test-data（与正式版同曲库，便于外观对照）
+  data  = ../slint-test-data（正式资料目录，已由 0.7.0 数据迁移而来）
   media = 最新的 ../Sonora-*-portable/media（ffmpeg.exe + libmpv-2.dll）
 """
 from pathlib import Path
@@ -52,6 +52,12 @@ def main():
 
     dest.mkdir(parents=True)
     shutil.copy2(exe, dest / "Sonora-Slint.exe")
+    # 同一份 ico 已由 build.rs 内嵌进 exe（索引 0，供文件关联/任务栏）；
+    # 再随包放一份，便于建快捷方式、改「打开方式」图标时直接选用。
+    brand_icon = ROOT / "slint-app/icons/icon.ico"
+    if not brand_icon.is_file():
+        raise SystemExit(f"找不到品牌图标 {brand_icon}")
+    shutil.copy2(brand_icon, dest / "icon.ico")
     (dest / "portable.flag").write_text("Sonora Slint portable data directory\n", encoding="utf-8")
     # Slint 壳不用 WebView 缓存；排除它和回收站，避免把几百 MB 无效数据打进包里。
     shutil.copytree(data, dest / "data", ignore=shutil.ignore_patterns("webview", ".trash"))
@@ -70,10 +76,12 @@ def main():
         if src.is_file():
             shutil.copy2(src, docs / name)
     (dest / "使用说明.txt").write_text(
-        "声屿 Sonora（Slint 开发版）便携包\n\n"
-        "1. 双击 Sonora-Slint.exe 启动；数据全部写在同级 data/ 目录，不碰正式版资料。\n"
-        "2. 当前包用于外观对照与功能验收，不是正式发版。\n"
-        "3. media/ 内含 ffmpeg 与 libmpv，用于视频封面抽帧与视频播放。\n",
+        "SONORA 声屿 0.8.0（Slint 正式版）便携包\n\n"
+        "1. 双击 Sonora-Slint.exe 启动；数据全部写在同级 data/ 目录，绿色免安装。\n"
+        "2. data/ 已包含从 0.7.0 正式版迁移来的曲库、歌单、设置、歌词与封面缓存。\n"
+        "3. icon.ico 为品牌图标（同款已内嵌进 exe），可用于快捷方式与文件关联。\n"
+        "4. media/ 内含 ffmpeg 与 libmpv，用于视频封面抽帧与视频播放。\n"
+        "5. docs/ 为构建与迁移记录，licenses/ 与 THIRD-PARTY-NOTICES.md 为第三方许可。\n",
         encoding="utf-8",
     )
 

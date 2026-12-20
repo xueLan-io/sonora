@@ -1,0 +1,35 @@
+// SONORA Slint shell: Windows icon + version resource.
+// Compiled by build.rs via rc.exe; icons are indexed from 0,
+// which is what integration.rs writes to HKCU "ApplicationIcon"/"DefaultIcon".
+// winver.h normally defines this to 1; GetFileVersionInfo requires a numeric ID.
+#define VS_VERSION_INFO 1
+1 ICON "icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,8,0,0
+ PRODUCTVERSION 0,8,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "xueLan-io"
+            VALUE "FileDescription", "SONORA - Local Music Player (Slint)"
+            VALUE "FileVersion", "0.8.0.0"
+            VALUE "InternalName", "Sonora-Slint"
+            VALUE "LegalCopyright", "Copyright (C) 2026 xueLan-io"
+            VALUE "OriginalFilename", "Sonora-Slint.exe"
+            VALUE "ProductName", "SONORA"
+            VALUE "ProductVersion", "0.8.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
