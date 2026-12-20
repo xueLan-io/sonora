@@ -2308,6 +2308,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
+name = "maolan-asio"
+version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1c08352937a4a2392be4e664f583ec8841a469d24408bfaecbf98442613ea11"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "markup5ever"
 version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3941,11 +3950,42 @@ dependencies = [
  "serde_json",
  "sha2",
  "socket2 0.5.10",
+ "sonora-core",
  "symphonia",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
  "webview2-com",
+ "windows",
+ "windows-core",
+ "winreg",
+]
+
+[[package]]
+name = "sonora-core"
+version = "0.8.0"
+dependencies = [
+ "base64 0.22.1",
+ "chardetng",
+ "cpal",
+ "encoding_rs",
+ "image",
+ "libloading 0.8.9",
+ "lofty",
+ "maolan-asio",
+ "miniz_oxide 0.8.9",
+ "quick-xml 0.41.0",
+ "redb",
+ "reqwest 0.12.28",
+ "rfd",
+ "rtrb",
+ "rusqlite",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2 0.5.10",
+ "symphonia",
  "windows",
  "windows-core",
  "winreg",

@@ -1,37 +1,26 @@
 //! Sonora 音乐播放器 — 应用入口与命令注册。
 
-pub mod audio;
+// 业务内核已迁至 sonora-core（与 UI 框架无关）。这里只保留 Tauri 壳：
+// 命令层、窗口/托盘/更新等平台集成，以及仍依赖 tauri 的数据包模块。
 mod commands;
-mod dialog_dirs;
 pub mod data_package;
-pub mod db;
-pub mod decrypt;
-mod dlnacast;
-mod eq_profiles;
-mod error;
 mod foreground_watch;
 mod game_mode;
-pub mod library;
 pub mod local_update;
-mod lyrics;
-pub mod media_compat;
 mod mem_probe;
-mod metadata_jobs;
-mod models;
-pub mod plugins;
 pub mod release_profile;
 mod shutdown;
-mod smart;
-mod state;
 mod system_controls;
-mod tag_tools;
 mod update_progress;
 mod update_window;
-mod util;
-mod webview_suspend;
-pub mod video;
-mod video_settings;
 mod video_window;
+mod webview_suspend;
+
+pub use sonora_core::{
+    audio, db, decrypt, dialog_dirs, dlnacast, eq_profiles, error, events, library, lyrics,
+    media_compat, metadata_jobs, models, plugins, smart, state, tag_tools, util, video,
+    video_settings,
+};
 
 /// CLI / installer-hook entry (`--purge-associations`): remove every Sonora file-association
 /// trace, including the current registration. Count of removed registry items.
@@ -288,6 +277,18 @@ pub fn run() {
                     .map_err(|e| format!("无法打开数据库: {e}"))?,
             );
             db.relocate_cached_covers(&covers_dir)?;
+            // 便携目录改名/搬迁后的音乐文件重定位（对齐 Slint 壳，指纹一致才改路径）。
+            match sonora_core::library::repair::relocate_portable_music(&db, &data_dir, &covers_dir) {
+                Ok(0) => {}
+                Ok(count) => eprintln!("便携音乐重定位：{count} 首已指向当前目录"),
+                Err(error) => eprintln!("便携音乐重定位失败：{error}"),
+            }
+            // S234 对齐：指纹缺失时按文件内容补回，保留曲目 id 与所有关联数据。
+            match sonora_core::library::backfill_fingerprints(&db) {
+                Ok(0) => {}
+                Ok(count) => eprintln!("指纹回填：{count} 首"),
+                Err(error) => eprintln!("指纹回填失败：{error}"),
+            }
             if let Some(restored) = &restored {
                 // 换目录恢复：把包里记录的旧绝对路径映射到当前 data 根。
                 data_package::relocate_after_restore(&db, &data_dir, restored);
@@ -314,8 +315,23 @@ pub fn run() {
             }
 
             // 音频引擎
+            // Tauri 壳的事件适配器：内核只认 Sink，emit_to 映射为定向广播。
+            let event_sink = {
+                use tauri::Emitter;
+                let app = handle.clone();
+                crate::events::Sink::new(move |event, target, payload| {
+                    match target {
+                        Some(label) => {
+                            let _ = app.emit_to(label, event, payload);
+                        }
+                        None => {
+                            let _ = app.emit(event, payload);
+                        }
+                    }
+                })
+            };
             let engine = AudioEngine::start(
-                handle.clone(),
+                event_sink,
                 db.clone(),
                 settings.output_device.clone(),
                 settings.eq,
