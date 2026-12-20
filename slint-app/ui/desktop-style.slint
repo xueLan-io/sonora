@@ -1,0 +1,460 @@
+// 桌面歌词「歌词样式」小窗（对齐原版 app/desktop-lyrics-settings.html）：
+// 独立小窗口，从桌面歌词工具条的样式按钮打开；修改实时生效并自动保存，不再跳回主窗设置页。
+import { LucideIcon } from "theme.slint";
+import { BarSlider } from "settings-controls.slint";
+
+export struct StylePalette {
+    index: int,
+    c0: color,
+    c1: color,
+    c2: color,
+}
+
+component StyleBtn inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    in property <color> fg: #e6e6f0;
+    in property <color> line-color: #444452;
+    in property <color> hover-bg: #333341;
+    in property <color> active-bg: #3b3b4a;
+    callback clicked();
+
+    width: max(28px, label.preferred-width + 20px);
+    height: 28px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.active ? #8a8a9a : (ta.has-hover ? #6a6a7a : root.line-color);
+    background: root.active ? root.active-bg : (ta.has-hover ? root.hover-bg : transparent);
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.label;
+        color: root.fg;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// 小输入框（S213/S214：字号与宽度不再只靠 A± / −+ 步进，也能直接键入）
+component MiniInput inherits Rectangle {
+    in-out property <string> text: "";
+    callback committed(string);
+
+    width: 52px;
+    height: 24px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: input.has-focus ? #8a8a9a : #444452;
+    background: #1d1c25;
+
+    ta := TouchArea { }
+    input := TextInput {
+        x: 6px;
+        width: parent.width - 12px;
+        height: parent.height;
+        text <=> root.text;
+        color: #e6e6f0;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        single-line: true;
+        accepted => { root.committed(root.text); }
+        changed has-focus => { if (!self.has-focus) { root.committed(root.text); } }
+    }
+}
+
+export component DesktopLyricsStyle inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    default-font-family: "Segoe UI, Microsoft YaHei UI, Microsoft YaHei, sans-serif";
+    title: "歌词样式";
+    width: 380px;
+    height: 900px;
+
+    in property <bool> theme-dark: true;
+    in property <bool> layout-vertical: false;
+    in property <string> layout-label: "横向长条";
+    in property <string> font-size-text: "30";
+    in property <string> width-text: "760";
+    in property <bool> bilingual: false;
+    // 播放与操作卡（原版 desktop-lyrics-settings.html §播放与操作）
+    in property <float> volume: 0.8;
+    in property <string> volume-label: "80%";
+    in property <string> offset-text: "0.0 秒";
+
+    in property <bool> sung-gradient: true;
+    in property <string> sung-mode-label: "三色混合渐变";
+    in property <color> sung-0: #69E4FF;
+    in property <color> sung-1: #BBA6FF;
+    in property <color> sung-2: #FFB4D5;
+    in property <int> gradient-angle: 90;
+    in property <string> gradient-label: "从左到右";
+    in property <color> unsung: #FFFFFF;
+    in property <color> translation-color: #E5E5EE;
+    in property <color> outline-color: #14131B;
+    in property <bool> translation-follow: true;
+    in property <float> outline-width: 0.333;
+    in property <string> outline-label: "1";
+    in property <bool> text-shadow: true;
+    in property <bool> locked: false;
+    in property <bool> click-through: false;
+    in property <[StylePalette]> palettes;
+
+    callback dismiss();
+    callback adjust-font(int);
+    callback adjust-width(float);
+    callback commit-font(string);
+    callback commit-width(string);
+    callback cycle-layout();
+    callback toggle-bilingual();
+    callback set-volume(float);
+    callback adjust-offset(int);
+    callback reset-offset();
+    callback cycle-sung-mode();
+    callback cycle-sung-color(int);
+    callback apply-palette(int);
+    callback cycle-gradient-angle();
+    callback set-translation-follow(bool);
+    callback set-outline-width(float);
+    callback set-text-shadow(bool);
+    callback toggle-lock();
+    callback toggle-click-through();
+    callback reset-colors();
+
+    property <color> c-bg: root.theme-dark ? #24232c : #faf9fd;
+    property <color> c-fg: root.theme-dark ? #f6f4ff : #302d3b;
+    property <color> c-muted: root.theme-dark ? #b6b2c4 : #777181;
+    property <color> c-line: root.theme-dark ? #45404f : #ded9e8;
+    property <color> c-hover: root.theme-dark ? #333341 : #ece6f6;
+    property <color> c-active: root.theme-dark ? #3b3b4a : #e4dcf3;
+    property <color> c-btn-line: root.theme-dark ? #4a4756 : #d5cfe0;
+
+    function sung-brush() -> brush {
+        root.sung-gradient
+            ? @linear-gradient(root.gradient-angle * 1deg, root.sung-0 0%, root.sung-1 50%, root.sung-2 100%)
+            : root.sung-0;
+    }
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: root.c-bg;
+        border-radius: 9px;
+        border-width: 1px;
+        border-color: root.c-line;
+        clip: true;
+
+        // 标题栏（可拖动）
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: 44px;
+            background: transparent;
+            WindowMoveArea {
+                x: 0;
+                y: 0;
+                width: parent.width - 48px;
+                height: parent.height;
+            }
+            Text {
+                x: 14px;
+                y: 0;
+                height: parent.height;
+                text: "歌词样式";
+                color: root.c-fg;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                x: parent.width - 40px;
+                y: 8px;
+                width: 28px;
+                height: 28px;
+                border-radius: 6px;
+                background: close-ta.has-hover ? root.c-hover : transparent;
+                close-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.dismiss(); }
+                }
+                LucideIcon {
+                    size: 15px;
+                    src: @image-url("icons/x.svg");
+                    tone: root.c-muted;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            Rectangle {
+                x: 0;
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: root.c-line;
+            }
+        }
+
+        VerticalLayout {
+            x: 0;
+            y: 44px;
+            width: parent.width;
+            height: parent.height - 44px;
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 6px;
+
+            // 预览（原版 .style-preview）
+            Rectangle {
+                height: 62px;
+                border-radius: 8px;
+                background: root.theme-dark ? #30313c : #e9e5f3;
+                clip: true;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 3px;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 0px;
+                        Text {
+                            text: "已唱歌词";
+                            color: root.sung-brush();
+                            font-size: 20px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: " · 未唱歌词";
+                            color: root.unsung;
+                            font-size: 20px;
+                            font-weight: 600;
+                        }
+                    }
+                    Text {
+                        text: "翻译预览";
+                        color: root.translation-follow ? root.sung-brush() : root.translation-color;
+                        font-size: 12px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+
+            // 方向 / 字号 / 宽度 / 双语
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "方向"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                StyleBtn {
+                    label: root.layout-vertical ? "竖向" : "横向长条";
+                    fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active;
+                    clicked => { root.cycle-layout(); }
+                }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "字号"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                StyleBtn { label: "A−"; fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active; clicked => { root.adjust-font(-2); } }
+                MiniInput {
+                    text: root.font-size-text;
+                    committed(t) => { root.commit-font(t); }
+                }
+                StyleBtn { label: "A+"; fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active; clicked => { root.adjust-font(2); } }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "宽度"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                StyleBtn { label: "−"; fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active; clicked => { root.adjust-width(-20); } }
+                MiniInput {
+                    text: root.width-text;
+                    committed(t) => { root.commit-width(t); }
+                }
+                StyleBtn { label: "+"; fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active; clicked => { root.adjust-width(20); } }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "双语歌词"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                StyleBtn {
+                    label: root.bilingual ? "已开启" : "关闭";
+                    active: root.bilingual;
+                    fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active;
+                    clicked => { root.toggle-bilingual(); }
+                }
+            }
+
+            // ── 歌词配色 ──
+            Text { text: "歌词配色"; color: root.c-muted; font-size: 12px; font-weight: 600; height: 22px; vertical-alignment: bottom; }
+
+            HorizontalLayout {
+                height: 26px;
+                spacing: 7px;
+                for pal in root.palettes : Rectangle {
+                    horizontal-stretch: 1;
+                    height: 24px;
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: pal-ta.has-hover ? root.c-fg : root.c-line;
+                    background: @linear-gradient(90deg, pal.c0 0%, pal.c1 50%, pal.c2 100%);
+                    pal-ta := TouchArea { mouse-cursor: pointer; clicked => { root.apply-palette(pal.index); } }
+                }
+            }
+
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "已唱样式"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                StyleBtn {
+                    label: root.sung-mode-label;
+                    fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active;
+                    clicked => { root.cycle-sung-mode(); }
+                }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "已唱三色"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                Rectangle { width: 42px; height: 24px; border-radius: 5px; border-width: 1px; border-color: root.c-btn-line; background: root.sung-0; c0-ta := TouchArea { mouse-cursor: pointer; clicked => { root.cycle-sung-color(0); } } }
+                Rectangle { width: 42px; height: 24px; border-radius: 5px; border-width: 1px; border-color: root.c-btn-line; background: root.sung-1; c1-ta := TouchArea { mouse-cursor: pointer; clicked => { root.cycle-sung-color(1); } } }
+                Rectangle { width: 42px; height: 24px; border-radius: 5px; border-width: 1px; border-color: root.c-btn-line; background: root.sung-2; c2-ta := TouchArea { mouse-cursor: pointer; clicked => { root.cycle-sung-color(2); } } }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "渐变方向"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                StyleBtn {
+                    label: root.gradient-label;
+                    fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active;
+                    clicked => { root.cycle-gradient-angle(); }
+                }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "未唱 / 译文 / 描边"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                Rectangle { width: 38px; height: 24px; border-radius: 5px; border-width: 1px; border-color: root.c-btn-line; background: root.unsung; un-ta := TouchArea { mouse-cursor: pointer; clicked => { root.cycle-sung-color(3); } } }
+                Rectangle { width: 38px; height: 24px; border-radius: 5px; border-width: 1px; border-color: root.c-btn-line; background: root.translation-color; tr-ta := TouchArea { mouse-cursor: pointer; clicked => { root.cycle-sung-color(4); } } }
+                Rectangle { width: 38px; height: 24px; border-radius: 5px; border-width: 1px; border-color: root.c-btn-line; background: root.outline-color; ol-ta := TouchArea { mouse-cursor: pointer; clicked => { root.cycle-sung-color(5); } } }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "译文跟随已唱渐变"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                StyleBtn {
+                    label: root.translation-follow ? "已开启" : "关闭";
+                    active: root.translation-follow;
+                    fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active;
+                    clicked => { root.set-translation-follow(!root.translation-follow); }
+                }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "描边粗细"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                BarSlider { width: 130px; value: root.outline-width; moved(v) => { root.set-outline-width(v); } }
+                Text { text: root.outline-label; color: root.c-fg; font-size: 12px; width: 34px; horizontal-alignment: right; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "文字阴影"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                StyleBtn {
+                    label: root.text-shadow ? "已开启" : "关闭";
+                    active: root.text-shadow;
+                    fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active;
+                    clicked => { root.set-text-shadow(!root.text-shadow); }
+                }
+            }
+
+            Rectangle { height: 1px; background: root.c-line; }
+            Text { text: "播放与操作"; color: root.c-muted; font-size: 12px; font-weight: 600; height: 22px; vertical-alignment: bottom; }
+
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "音量"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                BarSlider { width: 130px; value: root.volume; moved(v) => { root.set-volume(v); } }
+                Text { text: root.volume-label; color: root.c-fg; font-size: 12px; width: 40px; horizontal-alignment: right; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "歌词偏移"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                StyleBtn { label: "−"; fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active; clicked => { root.adjust-offset(-100); } }
+                StyleBtn {
+                    label: root.offset-text;
+                    fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active;
+                    clicked => { root.reset-offset(); }
+                }
+                StyleBtn { label: "＋"; fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active; clicked => { root.adjust-offset(100); } }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "锁定位置"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                StyleBtn {
+                    label: root.locked ? "已锁定" : "未锁定";
+                    active: root.locked;
+                    fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active;
+                    clicked => { root.toggle-lock(); }
+                }
+            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Text { text: "点击穿透"; color: root.c-fg; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; }
+                StyleBtn {
+                    label: root.click-through ? "已穿透" : "未穿透";
+                    active: root.click-through;
+                    fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active;
+                    clicked => { root.toggle-click-through(); }
+                }
+            }
+            Text {
+                text: "Ctrl+Alt+L 解除穿透和位置锁定，也可从托盘菜单恢复。";
+                color: root.c-muted;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                height: 30px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                StyleBtn {
+                    label: "恢复默认配色";
+                    fg: root.c-fg; border-color: root.c-btn-line; hover-bg: root.c-hover; active-bg: root.c-active;
+                    clicked => { root.reset-colors(); }
+                }
+                Text { text: "修改自动保存并实时生效"; color: root.c-muted; font-size: 11px; horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: right; }
+            }
+        }
+    }
+}

@@ -1,0 +1,310 @@
+// 应用内视频小窗：原版 #video-mini-host（video.css 43-53 / video-playback.js setVideoMini）。
+// 离开内嵌视频页（view 10）时不再结束会话，而是把画面收进主窗右下角的浮层继续播；
+// 点标题条可拖动，右上「返回」回内嵌视频页、「关闭」结束视频并回到 MV 列表；
+// 底部保留播放 / 进度 / 时间 / 静音 + 音量弹层（倍速、音轨、字幕、画面等收进内嵌页）。
+import { Theme, LucideIcon } from "theme.slint";
+import { VolumePopover } from "player-bar.slint";
+
+component MiniBtn inherits Rectangle {
+    in property <image> icon;
+    in property <length> btn-size: 26px;
+    out property <bool> hovered: ta.has-hover;
+    callback clicked();
+    callback hover-changed(bool);
+
+    width: root.btn-size;
+    height: root.btn-size;
+    border-radius: 6px;
+    background: ta.has-hover ? #ffffff24 : transparent;
+
+    ta := TouchArea { clicked => { root.clicked(); } }
+    changed hovered => { root.hover-changed(root.hovered); }
+    LucideIcon {
+        size: 15px;
+        src: root.icon;
+        tone: ta.has-hover ? #ffffff : #eeeeee;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+export component AppVideoMini inherits Rectangle {
+    in property <image> frame;
+    in property <string> title: "视频";
+    in property <bool> paused: false;
+    in property <float> position: 0;
+    in property <float> duration: 0;
+    in property <string> time-text: "0:00 / 0:00";
+    in property <float> volume: 0.8;
+    in property <string> volume-percent: "80%";
+    in property <bool> muted: false;
+    // 初始位置与可拖动范围（由 AppWindow 传入，避免组件拿不到父窗口尺寸）
+    in property <length> default-x: 0px;
+    in property <length> default-y: 0px;
+    in property <length> min-x: 12px;
+    in property <length> max-x: 100px;
+    in property <length> min-y: 44px;
+    in property <length> max-y: 500px;
+
+    callback toggle();
+    callback seek(float);
+    callback set-volume(float);
+    callback toggle-mute();
+    callback restore();
+    callback close();
+
+    width: 400px;
+    height: 250px;
+    x: clamp(root.px, root.min-x, max(root.min-x, root.max-x));
+    y: clamp(root.py, root.min-y, max(root.min-y, root.max-y));
+    property <length> px: root.default-x;
+    property <length> py: root.default-y;
+    property <bool> dragging: false;
+    property <length> grab-x: 0px;
+    property <length> grab-y: 0px;
+    // 控件吃掉的那一次点击不再触发画面播放/暂停
+    property <bool> swallow: false;
+    // 音量弹层 hover 触发（同内嵌页 / 播放条）
+    property <bool> vol-open: false;
+    property <bool> vol-armed: false;
+    property <bool> vol-icon-hovered: false;
+    property <bool> vol-pop-hovered: false;
+    property <bool> vol-hot: root.vol-icon-hovered || root.vol-pop-hovered;
+
+    background: #08090b;
+    border-width: 1px;
+    border-color: #ffffff2e;
+    border-radius: 14px;
+    clip: true;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #00000080;
+    drop-shadow-offset-y: 8px;
+
+    Timer {
+        interval: 160ms;
+        running: root.vol-armed;
+        triggered => {
+            root.vol-open = false;
+            root.vol-armed = false;
+        }
+    }
+    changed vol-hot => {
+        if (root.vol-hot) {
+            root.vol-open = true;
+            root.vol-armed = false;
+        } else if (root.vol-open) {
+            root.vol-armed = true;
+        }
+    }
+
+    // 画面（旋转后的竖画面按 contain 留黑边，同原版 canvas）
+    Image {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        source: root.frame;
+        image-fit: ImageFit.contain;
+    }
+
+    // 点画面播放 / 暂停（标题条与控件条除外）
+    stage-ta := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        clicked => {
+            let y = self.mouse-y;
+            if (!root.swallow && y > 38px && y < root.height - 48px) {
+                root.toggle();
+            }
+            root.swallow = false;
+        }
+    }
+
+    // 标题条：顶部渐变 + 标题（拖动把手）+ 返回视频页 / 关闭
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 40px;
+        background: @linear-gradient(180deg, #000000c8 0%, #00000000 100%);
+
+        header-ta := TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    root.dragging = true;
+                    root.grab-x = (self.absolute-position.x + self.mouse-x) - root.px;
+                    root.grab-y = (self.absolute-position.y + self.mouse-y) - root.py;
+                } else if (event.kind == PointerEventKind.move && root.dragging) {
+                    let cx = self.absolute-position.x + self.mouse-x;
+                    let cy = self.absolute-position.y + self.mouse-y;
+                    root.px = clamp(cx - root.grab-x, root.min-x, max(root.min-x, root.max-x));
+                    root.py = clamp(cy - root.grab-y, root.min-y, max(root.min-y, root.max-y));
+                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    root.dragging = false;
+                }
+            }
+            clicked => { root.swallow = true; }
+        }
+
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            padding-left: 10px;
+            padding-right: 6px;
+            padding-top: 4px;
+            padding-bottom: 8px;
+            spacing: 5px;
+            cross-axis-alignment: center;
+
+            LucideIcon {
+                size: 13px;
+                src: @image-url("icons/clapperboard.svg");
+                tone: #d6d6d6;
+            }
+            Text {
+                text: root.title;
+                color: #f1efec;
+                font-size: 12px;
+                font-weight: 550;
+                vertical-alignment: center;
+                max-width: parent.width * 0.62;
+                overflow: elide;
+                wrap: no-wrap;
+            }
+            // 撑杆把返回/关闭钮顶到标题条右缘（长标题截断后与右钮不再留出大空档）
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 1px;
+                background: transparent;
+            }
+            MiniBtn {
+                icon: @image-url("icons/maximize.svg");
+                clicked => { root.swallow = true; root.restore(); }
+                hover-changed(h) => {}
+            }
+            MiniBtn {
+                icon: @image-url("icons/x.svg");
+                clicked => { root.swallow = true; root.close(); }
+                hover-changed(h) => {}
+            }
+        }
+    }
+
+    // 底部控件条：播放 / 进度 / 时间 / 静音
+    Rectangle {
+        x: 0px;
+        y: parent.height - 48px;
+        width: parent.width;
+        height: 48px;
+        background: @linear-gradient(180deg, #00000000 0%, #000000d9 100%);
+
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.swallow = true; }
+        }
+
+        HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            padding-left: 9px;
+            padding-right: 8px;
+            padding-top: 17px;
+            padding-bottom: 1px;
+            spacing: 5px;
+            cross-axis-alignment: center;
+
+            MiniBtn {
+                btn-size: 28px;
+                icon: root.paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
+                clicked => { root.swallow = true; root.toggle(); }
+                hover-changed(h) => {}
+            }
+
+            // 进度条：4px 轨道 + 已播段（#c9a66f）+ hover/拖动白点
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 14px;
+                property <float> ratio: root.duration > 0 ? clamp(root.position / root.duration, 0, 1) : 0;
+                Rectangle {
+                    x: 0px;
+                    y: 5px;
+                    width: parent.width;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #ffffff47;
+                }
+                Rectangle {
+                    x: 0px;
+                    y: 5px;
+                    width: parent.width * parent.ratio;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #c9a66f;
+                }
+                Rectangle {
+                    visible: seek-ta.has-hover || seek-ta.pressed;
+                    x: clamp(parent.width * parent.ratio - 5px, 0px, max(0px, parent.width - 10px));
+                    y: 2px;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: #ffffff;
+                }
+                seek-ta := TouchArea {
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && root.duration > 0) {
+                            root.swallow = true;
+                            root.seek(clamp(self.mouse-x / max(1px, self.width), 0, 1) * root.duration);
+                        }
+                    }
+                    moved => {
+                        if (self.pressed && root.duration > 0) {
+                            root.seek(clamp(self.mouse-x / max(1px, self.width), 0, 1) * root.duration);
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: root.time-text;
+                color: #e6e6ea;
+                font-size: 11px;
+                font-family: Theme.mono-face;
+                vertical-alignment: center;
+                wrap: no-wrap;
+            }
+
+            MiniBtn {
+                btn-size: 26px;
+                icon: root.muted ? @image-url("icons/volume-x.svg") : @image-url("icons/volume-2.svg");
+                clicked => { root.swallow = true; root.toggle-mute(); }
+                hover-changed(h) => { root.vol-icon-hovered = h; }
+            }
+        }
+    }
+
+    // 音量弹层（hover 音量图标展开；同内嵌页 / 播放条）
+    if root.vol-open : VolumePopover {
+        x: clamp(root.width - self.width - 12px, 8px, max(8px, root.width - self.width - 8px));
+        y: 4px;
+        volume: root.volume;
+        percent: root.volume-percent;
+        muted: root.muted;
+        hover-changed(h) => { root.vol-pop-hovered = h; }
+        set-volume(v) => { root.swallow = true; root.set-volume(v); }
+        toggle-mute() => { root.swallow = true; root.toggle-mute(); }
+    }
+}

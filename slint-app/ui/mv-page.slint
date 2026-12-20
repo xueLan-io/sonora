@@ -1,0 +1,593 @@
+// MV 页：对应原版 #view-mv（index.html 186-189）+ #mv-list 卡片网格
+// （design-system.css #mv-list 段 + card-design.css「MV 卡片统一」段）。
+// 版面：view 内边距 30/32/0 → 页头(48+24) → 工具条(margin 8 0 22) → 网格。
+import { Theme, Glyph, GhostButton, LucideIcon } from "theme.slint";
+import { MvMenuCtl } from "mv-menu.slint";
+
+export struct MvRow {
+    id: string,
+    path: string,
+    title: string,
+    bound: string,
+    meta: string,
+    status: string,
+    badge: string,
+    cover: image,
+    progress: float,
+    progress-text: string,
+    available: bool,
+    pos: int,
+}
+
+// 视频画质徽标：原版 icons/quality/video/*.svg（HD/FHD/2K/4K/8K，按短边分档）。
+// 档位判定在 Rust（videoQualityTier 同口径），这里只负责按 id 取图。
+component VideoMark inherits Image {
+    in property <string> tier: "";
+
+    width: 24px;
+    height: 24px;
+    visible: tier != "";
+    image-fit: ImageFit.contain;
+    source:
+        tier == "8k" ? @image-url("icons/quality/video/video-8k.svg") :
+        tier == "4k" ? @image-url("icons/quality/video/video-4k.svg") :
+        tier == "2k" ? @image-url("icons/quality/video/video-2k.svg") :
+        tier == "fhd" ? @image-url("icons/quality/video/video-fhd.svg") :
+        @image-url("icons/quality/video/video-hd.svg");
+}
+
+// MV 卡片：16:9 封面（缩略图 / 失效占位）+ hover 播放钮 + 标题行(标题/徽标/菜单)
+// + 绑定歌曲一行 + 元信息(时长) + 观看进度。数值全部来自原版 CSS：
+// cover radius-m + 1px ui-line；heading margin-top 12 gap 7；title 13px/500；
+// bound/meta 11px text-secondary；meta min-height 24；progress 条 3px、字 10px。
+component MvCard inherits Rectangle {
+    in property <MvRow> card;
+    in property <length> card-width: 220px;
+    in property <length> card-height: 240px;
+    callback open();
+    callback menu();
+
+    width: root.card-width;
+    height: root.card-height;
+    opacity: card.available ? 1 : 0.65;
+
+    // 封面：cover + hover 时中央 38px 半透明播放圆钮
+    Rectangle {
+        y: 0px;
+        width: parent.width;
+        height: parent.card-width * 9 / 16;
+        border-radius: Theme.radius-m;
+        border-width: 1px;
+        border-color: Theme.hairline;
+        background: Theme.dark ? #1e1e1e : #eef1f6;
+        clip: true;
+
+        Image {
+            visible: root.card.cover.width > 0;
+            source: root.card.cover;
+            width: parent.width;
+            height: parent.height;
+            image-fit: ImageFit.cover;
+        }
+        LucideIcon {
+            size: 34px;
+            src: @image-url("icons/clapperboard.svg");
+            tone: Theme.text-muted;
+            visible: root.card.cover.width <= 0;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        cv-ta := TouchArea {
+            enabled: root.card.available;
+            clicked => { root.open(); }
+        }
+
+        Rectangle {
+            visible: cv-ta.has-hover && root.card.available;
+            width: 38px;
+            height: 38px;
+            border-radius: 19px;
+            background: #000000cc;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            Glyph { glyph: "\u{E768}"; size: 15px; tone: #ffffff; }
+        }
+    }
+
+    // 标题行：标题 + 画质徽标 + 菜单钮（原版 .mv-card-heading gap 7 / menu 26px）
+    // 标题单独绝对定位 + 显式宽度 + 强制左对齐：放在 HorizontalLayout 里时，
+    // 换行后的第二行会被布局按每行首选宽度重新摆放，出现首行外突、次行内缩。
+    // 徽标仅在有时才占位（没有画质徽标时不保留 24px 空槽，换行宽度与原版一致）。
+    property <length> title-width: max(0px, root.card-width - 33px - (root.card.badge != "" ? 31px : 0px));
+    Text {
+        x: 0px;
+        y: parent.card-width * 9 / 16 + 12px;
+        width: root.title-width;
+        height: 42px;
+        text: root.card.title;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 500;
+        horizontal-alignment: left;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    // 画质徽标挪到「…」更多操作钮正下方（与更多钮同中线）：原来夹在标题首行/末行之间
+    // 垂直居中会显得悬空；标题宽度仍保留右侧窄列，避免第二行文字压到徽标。
+    if root.card.badge != "" : VideoMark {
+        tier: root.card.badge;
+        x: parent.card-width - 25px;
+        y: parent.card-width * 9 / 16 + 36px;
+    }
+    Rectangle {
+        x: parent.card-width - 26px;
+        y: parent.card-width * 9 / 16 + 8px;
+        width: 26px;
+        height: 26px;
+        border-radius: Theme.radius-xs;
+        background: mn.has-hover ? Theme.bg-hover : transparent;
+        mn := TouchArea { clicked => { root.menu(); } }
+        LucideIcon {
+            size: 16px;
+            src: @image-url("icons/more-horizontal.svg");
+            tone: Theme.text-secondary;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    // 绑定歌曲（原版 .mv-card-bound 11px 单行省略）
+    Text {
+        y: parent.card-width * 9 / 16 + 54px;
+        // 徽标在更多钮下方占右侧窄列：绑定歌曲一行同步让出该列，长文案不会压到徽标
+        width: parent.width - (root.card.badge != "" ? 31px : 0px);
+        height: 24px;
+        text: root.card.bound;
+        color: Theme.text-secondary;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+    }
+
+    // 元信息行：时长 / 失效徽标（原版 .mv-card-meta 11px min-height 24 gap 7）
+    HorizontalLayout {
+        y: parent.card-width * 9 / 16 + 78px;
+        width: parent.width;
+        height: 24px;
+        spacing: 7px;
+        cross-axis-alignment: center;
+
+        if root.card.meta != "" : HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            cross-axis-alignment: center;
+            LucideIcon { size: 12px; src: @image-url("icons/clock.svg"); tone: Theme.text-secondary; }
+            Text {
+                text: root.card.meta;
+                color: Theme.text-secondary;
+                font-size: 11px;
+                vertical-alignment: center;
+                font-family: Theme.mono-face;
+                wrap: no-wrap;
+            }
+        }
+        if root.card.status != "" : Rectangle {
+            height: 22px;
+            border-radius: 11px;
+            background: Theme.dark ? #2a2f2a : #e4efe6;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                Text {
+                    text: root.card.status;
+                    color: Theme.signal-green;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // 观看进度（原版 .mv-card-progress：条 3px + 文案 10px）
+    if root.card.progress >= 0 : HorizontalLayout {
+        y: parent.card-width * 9 / 16 + 102px;
+        width: parent.width;
+        height: 14px;
+        spacing: 10px;
+
+        Rectangle {
+            height: 3px;
+            y: 5px;
+            horizontal-stretch: 1;
+            border-radius: 1.5px;
+            background: Theme.dark ? #3a3a3a : #d5dbe6;
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width * max(0, min(root.card.progress, 1));
+                height: parent.height;
+                border-radius: 1.5px;
+                background: Theme.primary;
+            }
+        }
+        Text {
+            width: progress-text-width;
+            text: root.card.progress-text;
+            color: Theme.text-secondary;
+            font-size: 10px;
+            vertical-alignment: center;
+            wrap: no-wrap;
+            property <length> progress-text-width: root.card.progress-text == "已看完" ? 34px : 74px;
+        }
+    }
+}
+
+export component MvPage inherits Rectangle {
+    in property <[MvRow]> cards;
+    in property <string> count-text: "";
+    in property <string> status-text: "";
+    in property <string> pager-text: "";
+    in property <bool> has-prev: false;
+    in property <bool> has-next: false;
+    in property <bool> empty-search: false;
+    in-out property <string> search-text: "";
+    property <bool> org-open: false;
+
+    callback search(string);
+    callback refresh();
+    callback scan-folder();
+    callback add-files();
+    callback open-mv(string);
+    callback menu(string);
+    callback prev-page();
+    callback next-page();
+
+    background: transparent;
+
+    // 网格几何：原版 #mv-list minmax(220px,1fr) + gap 25px 20px。
+    property <length> grid-w: max(1px, self.width - 64px);
+    property <int> cols: max(1, floor((grid-w + 20px) / 240px));
+    property <length> card-w: (grid-w - (cols - 1) * 20px) / cols;
+    property <length> card-h: card-w * 9 / 16 + 116px;
+    property <int> row-count: ceil(cards.length / cols);
+    property <length> grid-h: row-count * card-h + max(0, row-count - 1) * 25px;
+    property <bool> show-pager: cards.length > 0 && (has-prev || has-next);
+
+    VerticalLayout {
+        padding-left: 32px;
+        padding-right: 32px;
+        spacing: 0px;
+
+        // 页头（.view-header：标题 + 右侧动作组 gap 8，下方 margin 24）
+        HorizontalLayout {
+            height: 72px;
+            padding-top: 6px;
+            alignment: space-between;
+            Text {
+                text: "MV";
+                color: Theme.text;
+                font-size: 26px;
+                font-weight: 600;
+                vertical-alignment: center;
+                letter-spacing: -0.2px;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                VerticalLayout {
+                    width: 96px;
+                    alignment: center;
+                    Rectangle {
+                        height: 36px;
+                        border-radius: Theme.radius-m;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        background: org.has-hover ? Theme.bg-hover : (Theme.dark ? #202020 : #ffffff);
+                        org := TouchArea { clicked => { root.org-open = !root.org-open; } }
+                        HorizontalLayout {
+                            alignment: center;
+                            cross-axis-alignment: center;
+                            spacing: 6px;
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            LucideIcon { size: 16px; src: @image-url("icons/folder-open.svg"); tone: Theme.text; }
+                            Text {
+                                text: "整理";
+                                color: Theme.text;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                wrap: no-wrap;
+                            }
+                            LucideIcon { size: 16px; src: @image-url("icons/chevron-down.svg"); tone: Theme.text; }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    width: 104px;
+                    alignment: center;
+                    Rectangle {
+                        height: 36px;
+                        border-radius: Theme.radius-m;
+                        background: add.pressed ? (Theme.dark ? #c4c4c4 : #2b3340) : Theme.primary;
+                        add := TouchArea { clicked => { root.add-files(); } }
+                        HorizontalLayout {
+                            alignment: center;
+                            cross-axis-alignment: center;
+                            spacing: 6px;
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            LucideIcon { size: 16px; src: @image-url("icons/file-plus-2.svg"); tone: Theme.on-primary; }
+                            Text {
+                                text: "添加视频";
+                                color: Theme.on-primary;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                wrap: no-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 工具条（.collection-toolbar：计数在左、inline-search 在右，margin 8 0 22）
+        HorizontalLayout {
+            height: 66px;
+            padding-top: 8px;
+            padding-bottom: 22px;
+            alignment: space-between;
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: root.count-text;
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                width: 262px;
+                height: 36px;
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: Theme.hairline;
+                background: Theme.dark ? #1a1a1a80 : #ffffff99;
+                // 自绘输入框（同 SearchBox 口径）：std LineEdit 自带 Fluent 白色底与边框，
+                // 嵌在半透明搜索框里会出现「图标底黑、输入区白」的割裂。
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 9px;
+                    cross-axis-alignment: center;
+                    LucideIcon { size: 16px; src: @image-url("icons/search.svg"); tone: Theme.text-secondary; }
+                    Rectangle {
+                        height: 36px;
+                        horizontal-stretch: 1;
+                        clip: true;
+                        search-input := TextInput {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            text <=> root.search-text;
+                            color: Theme.text;
+                            font-size: 12px;
+                            single-line: true;
+                            vertical-alignment: center;
+                            edited => { root.search(self.text); }
+                        }
+                    }
+                }
+                Text {
+                    x: 36px;
+                    width: max(0px, parent.width - 47px);
+                    height: parent.height;
+                    text: "搜索视频或绑定歌曲";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    visible: root.search-text == "";
+                }
+            }
+        }
+
+        // 扫描状态提示（原版 .task-message：accent 7% 底 + 12px）
+        if root.status-text != "" : Rectangle {
+            height: 40px;
+            border-radius: Theme.radius-m;
+            background: Theme.dark ? #20262a : #e8eef4;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                Text {
+                    text: root.status-text;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    wrap: no-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+
+        // 网格滚动区：Flickable + 手动定位卡片（原版 auto-fill 网格的 Slint 等价实现）
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+            fl := Flickable {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: max(0px, parent.height - (root.show-pager ? 46px : 0px));
+                content-width: grid-w;
+                content-height: max(grid-h, self.height);
+
+                for card[index] in root.cards : MvCard {
+                    card: card;
+                    card-width: root.card-w;
+                    card-height: root.card-h;
+                    x: Math.mod(index, root.cols) * (root.card-w + 20px);
+                    y: floor(index / root.cols) * (root.card-h + 25px);
+                    open() => { root.open-mv(card.id); }
+                    menu() => { root.menu(card.id); }
+                }
+
+            }
+
+            // 分页器（原版 .mv-pager：居中、gap 16）。移出 Flickable、锚定可见区底部，
+            // 不再随内容滚动飞到顶部；空态或单页（无需翻页）时不显示。
+            if root.show-pager : Rectangle {
+                x: 0px;
+                y: parent.height - 46px;
+                width: root.grid-w;
+                height: 46px;
+                background: Theme.bg;
+                HorizontalLayout {
+                    alignment: end;
+                    cross-axis-alignment: center;
+                    spacing: 16px;
+                    Rectangle {
+                        width: 34px;
+                        height: 34px;
+                        border-radius: Theme.radius-s;
+                        background: pg-l.has-hover ? Theme.bg-hover : transparent;
+                        pg-l := TouchArea { enabled: root.has-prev; clicked => { root.prev-page(); } }
+                        LucideIcon {
+                            size: 16px;
+                            src: @image-url("icons/arrow-left.svg");
+                            tone: root.has-prev ? Theme.text-secondary : Theme.text-muted;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                    Text {
+                        text: root.pager-text;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        font-family: Theme.mono-face;
+                    }
+                    Rectangle {
+                        width: 34px;
+                        height: 34px;
+                        border-radius: Theme.radius-s;
+                        background: pg-r.has-hover ? Theme.bg-hover : transparent;
+                        pg-r := TouchArea { enabled: root.has-next; clicked => { root.next-page(); } }
+                        LucideIcon {
+                            size: 16px;
+                            src: @image-url("icons/arrow-right.svg");
+                            tone: root.has-next ? Theme.text-secondary : Theme.text-muted;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+            }
+
+            // 空态（原版 .empty-state：图标 + 主文案 + muted 提示，整体水平居中撑满宽）
+            if root.cards.length == 0 : VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                // LucideIcon 继承 Image、宽度固定，VerticalLayout 内会靠左；
+                // 包一层 HorizontalLayout 居中（布局内不能给图标写 x）。
+                HorizontalLayout {
+                    alignment: center;
+                    LucideIcon {
+                        size: 34px;
+                        src: @image-url("icons/clapperboard.svg");
+                        tone: Theme.text-muted;
+                    }
+                }
+                Text {
+                    text: "还没有 MV";
+                    color: Theme.text;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "添加视频或扫描文件夹，之后可绑定歌曲。临时打开的视频不会加入这里。";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+        Rectangle { height: 28px; }
+    }
+
+    // 整理下拉（原版 #mv-import-menu popover：两个 floating-action 项）
+    // 改为主窗内绝对定位浮层（不再是 PopupWindow）：PopupWindow 只能在 show() 瞬间
+    // 快照坐标，窗口移动/缩放后错位；这里坐标实时绑定触发按钮的绝对位置，
+    // 窗口移动后仍与「整理」对齐，点外部或选中任一项自动收起。
+    if root.org-open : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: transparent;
+
+        // 点菜单外任意位置关闭
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            clicked => { root.org-open = false; }
+        }
+
+        Rectangle {
+            width: 190px;
+            height: 84px;
+            x: clamp(org.absolute-position.x - root.absolute-position.x + org.width - self.width, 8px, max(8px, root.width - self.width - 8px));
+            y: org.absolute-position.y - root.absolute-position.y + org.height + 6px;
+            border-radius: Theme.radius-m;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000040;
+            drop-shadow-offset-y: 6px;
+
+            // 吃掉浮层自身空白处的点击，避免穿透到下面的关闭层
+            TouchArea {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+            }
+
+            VerticalLayout {
+                padding: 5px;
+                Rectangle {
+                    height: 36px;
+                    border-radius: Theme.radius-s;
+                    background: sc.has-hover ? Theme.bg-hover : transparent;
+                    sc := TouchArea { clicked => { root.org-open = false; root.scan-folder(); } }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        spacing: 9px;
+                        cross-axis-alignment: center;
+                        LucideIcon { size: 16px; src: @image-url("icons/folder-plus.svg"); tone: Theme.text-secondary; }
+                        Text { text: "扫描视频文件夹"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                    }
+                }
+                Rectangle {
+                    height: 36px;
+                    border-radius: Theme.radius-s;
+                    background: rf.has-hover ? Theme.bg-hover : transparent;
+                    rf := TouchArea { clicked => { root.org-open = false; root.refresh(); } }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        spacing: 9px;
+                        cross-axis-alignment: center;
+                        LucideIcon { size: 16px; src: @image-url("icons/refresh-cw.svg"); tone: Theme.text-secondary; }
+                        Text { text: "刷新列表"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+
+}

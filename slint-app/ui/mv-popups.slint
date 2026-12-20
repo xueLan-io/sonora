@@ -1,0 +1,555 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// MV 页弹层：绑定歌曲选择器 + 视频详情（原版 track-picker / videoDetails 简化版）。
+// 单独成文件的原因：PopupWindow 内容若内联进 AppWindow，LineEdit 自带的
+// ContextMenu 会把 Cell（非 Sync）带进 InnerAppWindow，导致 App 无法跨线程共享。
+import { Theme, LucideIcon } from "theme.slint";
+import { LineEdit, ListView } from "std-widgets.slint";
+import { TrackRow } from "track-row.slint";
+
+// 绑定歌曲选择器：搜索 + 候选列表，点击即绑定（原版 track-pick 同语义）。
+export component MvBindPopup inherits PopupWindow {
+    in property <string> bind-title: "";
+    in property <[TrackRow]> rows;
+    // 排序：候选列表排序（0 默认 / 1 歌名 / 2 歌手 / 3 专辑 / 4 时长），与添加歌曲选择器同口径
+    in property <string> sort-label: "默认";
+    in property <string> count-text: "";
+    callback query(string);
+    callback pick(string);
+    callback cycle-sort();
+    callback close-request();
+
+    Rectangle {
+        background: #00000066;
+        backdrop-blur: 9px;
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            TouchArea { clicked => { root.close-request(); } }
+        }
+        Rectangle {
+            width: 560px;
+            height: 480px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-l;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            clip: true;
+            TouchArea { }
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                HorizontalLayout {
+                    Text {
+                        text: "为「" + root.bind-title + "」绑定歌曲";
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: Theme.radius-s;
+                        background: bpx.has-hover ? Theme.bg-hover : transparent;
+                        bpx := TouchArea { clicked => { root.close-request(); } }
+                        LucideIcon { size: 14px; src: @image-url("icons/x.svg"); tone: Theme.text-secondary;
+                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                    }
+                }
+                Rectangle {
+                    height: 36px;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    background: Theme.dark ? #1a1a1a : #ffffff;
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 9px;
+                        VerticalLayout {
+                            alignment: center;
+                            LucideIcon { size: 16px; src: @image-url("icons/search.svg"); tone: Theme.text-secondary; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            LineEdit {
+                                placeholder-text: "搜索歌曲、歌手、专辑";
+                                font-size: 12px;
+                                edited(text) => { root.query(text); }
+                            }
+                        }
+                    }
+                }
+                // 选择器工具条：可绑定计数 + 排序（原版 picker-toolbar）
+                HorizontalLayout {
+                    height: 22px;
+                    spacing: 10px;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: root.count-text;
+                        color: Theme.text-secondary;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        height: 24px;
+                        border-radius: Theme.radius-s;
+                        border-width: 1px;
+                        border-color: sort-ta.has-hover ? Theme.border : Theme.hairline;
+                        background: Theme.select-bg;
+                        sort-ta := TouchArea { clicked => { root.cycle-sort(); } }
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 7px;
+                            spacing: 5px;
+                            cross-axis-alignment: center;
+                            Text { text: root.sort-label; color: Theme.text; font-size: 11.5px; vertical-alignment: center; }
+                            LucideIcon { size: 13px; src: @image-url("icons/chevron-down.svg"); tone: Theme.text-secondary; }
+                        }
+                    }
+                }
+                Rectangle {
+                    // #8：候选列表必须是个有高度的滚动区，且行要放进 ListView 里排队；
+                    // 之前直接把一堆 height:52px 的 Rectangle 丢在普通容器里，没有布局、
+                    // 容器又是 0 高，所有行都画在 y=0，于是文字全部叠在一起。
+                    vertical-stretch: 1;
+                    clip: true;
+
+                    if root.rows.length == 0 : Text {
+                        text: "没有匹配歌曲，请先导入音乐。";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if root.rows.length > 0 : ListView {
+                        width: parent.width;
+                        height: parent.height;
+                        for track in root.rows : Rectangle {
+                            height: 52px;
+                            background: pk.has-hover ? Theme.bg-hover : transparent;
+                            pk := TouchArea { clicked => { root.pick(track.id); } }
+                            HorizontalLayout {
+                                padding-left: 13px;
+                                padding-right: 13px;
+                                spacing: 10px;
+                                cross-axis-alignment: center;
+                                Rectangle {
+                                    width: 34px;
+                                    height: 34px;
+                                    border-radius: Theme.radius-xs;
+                                    background: Theme.dark ? #262626 : #e8ecf4;
+                                    clip: true;
+                                    Image {
+                                        source: track.cover;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        image-fit: ImageFit.cover;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: track.title;
+                                        color: Theme.text;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                        wrap: no-wrap;
+                                    }
+                                    Text {
+                                        text: track.artist;
+                                        color: Theme.text-secondary;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                        wrap: no-wrap;
+                                    }
+                                }
+                                Text {
+                                    text: track.album;
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                    width: 130px;
+                                    overflow: elide;
+                                    wrap: no-wrap;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: track.duration;
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                    font-family: Theme.mono-face;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MV 详情弹层：绑定歌曲 + 文件路径 + 观看记录（原版 videoDetails 简化版）。
+export component MvDetailsPopup inherits PopupWindow {
+    in property <string> detail-title: "";
+    in property <string> bound: "";
+    in property <string> path: "";
+    in property <string> progress: "";
+    callback close-request();
+
+    Rectangle {
+        background: #00000066;
+        backdrop-blur: 9px;
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            TouchArea { clicked => { root.close-request(); } }
+        }
+        Rectangle {
+            width: 520px;
+            height: 250px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-l;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            clip: true;
+            TouchArea { }
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                HorizontalLayout {
+                    Text {
+                        text: "MV 详情 · " + root.detail-title;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: Theme.radius-s;
+                        background: dpx.has-hover ? Theme.bg-hover : transparent;
+                        dpx := TouchArea { clicked => { root.close-request(); } }
+                        LucideIcon { size: 14px; src: @image-url("icons/x.svg"); tone: Theme.text-secondary;
+                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "已绑定歌曲"; color: Theme.text-secondary; font-size: 12px; }
+                    Text { text: root.bound; color: Theme.text; font-size: 13px; overflow: elide; wrap: no-wrap; }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "文件路径"; color: Theme.text-secondary; font-size: 12px; }
+                    Rectangle {
+                        height: 52px;
+                        border-radius: Theme.radius-m;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        background: Theme.dark ? #1a1a1a : #ffffff;
+                        clip: true;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            Text {
+                                text: root.path;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                                font-family: Theme.mono-face;
+                                overflow: elide;
+                                wrap: no-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                }
+                Text { text: root.progress; color: Theme.text-secondary; font-size: 12px; }
+            }
+        }
+    }
+}
+
+// 歌曲通道的「绑定 / 播放 MV」选择器：按曲目列出可绑定视频（原版 chooseMv 的简化版）。
+export struct MvChooseRow {
+    id: string,
+    title: string,
+    note: string,
+    available: bool,
+}
+
+export component MvChoosePopup inherits PopupWindow {
+    in property <string> track-title: "";
+    in property <[MvChooseRow]> rows;
+    callback pick(string);
+    callback close-request();
+
+    Rectangle {
+        background: #00000066;
+        backdrop-blur: 9px;
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            TouchArea { clicked => { root.close-request(); } }
+        }
+        Rectangle {
+            width: 500px;
+            height: 430px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-l;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            clip: true;
+            TouchArea { }
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                HorizontalLayout {
+                    Text {
+                        text: "为「" + root.track-title + "」绑定 MV";
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: Theme.radius-s;
+                        background: cpx.has-hover ? Theme.bg-hover : transparent;
+                        cpx := TouchArea { clicked => { root.close-request(); } }
+                        LucideIcon { size: 14px; src: @image-url("icons/x.svg"); tone: Theme.text-secondary;
+                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                    }
+                }
+                Text {
+                    text: "选择一个视频索引绑定到当前歌曲；已绑定的视频可直接在「更多 → 歌曲与文件」播放。";
+                    color: Theme.text-secondary;
+                    font-size: 11.5px;
+                    height: 34px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    if root.rows.length == 0 : VerticalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        alignment: center;
+                        spacing: 6px;
+                        LucideIcon { size: 24px; src: @image-url("icons/clapperboard.svg"); tone: Theme.text-muted; }
+                        Text {
+                            text: "还没有视频索引，请先到 MV 页添加视频或扫描文件夹。";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    if root.rows.length > 0 : ListView {
+                        width: parent.width;
+                        height: parent.height;
+                        for row in root.rows : Rectangle {
+                            height: 48px;
+                            background: !row.available ? transparent : (cr.has-hover ? Theme.bg-hover : transparent);
+                            cr := TouchArea {
+                                enabled: row.available;
+                                clicked => { root.pick(row.id); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                cross-axis-alignment: center;
+                                LucideIcon { size: 16px; src: @image-url("icons/clapperboard.svg"); tone: row.available ? Theme.text-secondary : Theme.text-muted; }
+                                Text { text: row.title; color: row.available ? Theme.text : Theme.text-muted; font-size: 12.5px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                Text { text: row.note; color: Theme.text-muted; font-size: 11px; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MV 右键「管理绑定歌曲」：列出当前绑定到该 MV 的歌曲，可逐首解除绑定。
+// 解绑只删 mv_bindings 关联，视频文件、视频索引和观看记录都保留。
+export struct MvManageRow {
+    id: string,
+    title: string,
+    note: string,
+}
+
+export component MvManagePopup inherits PopupWindow {
+    in property <string> manage-title: "";
+    in property <[MvManageRow]> rows;
+    callback unbind(string);
+    callback close-request();
+
+    Rectangle {
+        background: #00000066;
+        backdrop-blur: 9px;
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            TouchArea { clicked => { root.close-request(); } }
+        }
+        Rectangle {
+            width: 540px;
+            height: 470px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-l;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            clip: true;
+            TouchArea { }
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                HorizontalLayout {
+                    Text {
+                        text: "管理绑定歌曲 · " + root.manage-title;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: Theme.radius-s;
+                        background: mpx.has-hover ? Theme.bg-hover : transparent;
+                        mpx := TouchArea { clicked => { root.close-request(); } }
+                        LucideIcon { size: 14px; src: @image-url("icons/x.svg"); tone: Theme.text-secondary;
+                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                    }
+                }
+                Text {
+                    text: "解绑只移除歌曲与该 MV 的关联；视频文件、视频索引和观看记录都会保留。";
+                    color: Theme.text-secondary;
+                    font-size: 11.5px;
+                    height: 32px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    if root.rows.length == 0 : VerticalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        alignment: center;
+                        spacing: 6px;
+                        LucideIcon { size: 24px; src: @image-url("icons/clapperboard.svg"); tone: Theme.text-muted; }
+                        Text {
+                            text: "这个 MV 还没有绑定歌曲";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    if root.rows.length > 0 : ListView {
+                        width: parent.width;
+                        height: parent.height;
+                        for row in root.rows : Rectangle {
+                            height: 52px;
+                            background: mrow.has-hover ? Theme.bg-hover : transparent;
+                            mrow := TouchArea { }
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                cross-axis-alignment: center;
+                                LucideIcon { size: 16px; src: @image-url("icons/music.svg"); tone: Theme.text-secondary; }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: row.title;
+                                        color: Theme.text;
+                                        font-size: 12.5px;
+                                        overflow: elide;
+                                        wrap: no-wrap;
+                                    }
+                                    Text {
+                                        text: row.note;
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                        wrap: no-wrap;
+                                    }
+                                }
+                                Rectangle {
+                                    width: 92px;
+                                    height: 30px;
+                                    border-radius: Theme.radius-s;
+                                    border-width: 1px;
+                                    border-color: ubtn.has-hover ? Theme.border : Theme.hairline;
+                                    background: ubtn.has-hover ? Theme.bg-hover : transparent;
+                                    ubtn := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.unbind(row.id); }
+                                    }
+                                    Text {
+                                        text: "解除绑定";
+                                        color: Theme.danger;
+                                        font-size: 11.5px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Rectangle {
+                        width: 76px;
+                        height: 32px;
+                        border-radius: Theme.radius-s;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        background: cbtn.has-hover ? Theme.bg-hover : transparent;
+                        cbtn := TouchArea { clicked => { root.close-request(); } }
+                        Text {
+                            text: "关闭";
+                            color: Theme.text;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

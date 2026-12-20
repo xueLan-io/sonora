@@ -1,0 +1,980 @@
+// MV 内嵌视频页（video.010 / video.011）：版面按原版 app/video.css + js/video-controls.js 重做。
+// 结构 = 页头（返回箭头 + 「视频播放」小字）+ 圆角描边舞台卡片；
+// 标题条（.video-overlay-head）与播放控件（.video-controls）都是压在画面上的浮层，
+// 暂停或指针在画面/控件上时才显形（原版 .video-stage:is(.controls-visible,.video-paused)）。
+// 画面仍是内核 VideoEngine 的 RGBA 帧；小窗 video-window.slint 共用同一帧来源。
+//
+// 舞台内的取色照抄 video.css 里那些「压在画面上的常量色」：
+//   .icon-btn #eee / hover #ffffff24、时间 #e4e6ec、进度底 #ffffff30、
+//   下拉底 #ffffff15 + 描边 #ffffff25、标题 14px/550。
+// 浮层里的菜单仍走 Theme（它们是应用界面，跟随明暗主题）。
+import { Theme, LucideIcon } from "theme.slint";
+import { VolumePopover } from "player-bar.slint";
+
+export struct VideoTrackRow {
+    id: int,
+    label: string,
+    selected: bool,
+}
+
+// 舞台图标按钮：对应 .video-stage .icon-btn（36×36、radius-m、#eee、hover #ffffff24）。
+component StageButton inherits Rectangle {
+    in property <image> icon;
+    // 常亮态（如「全屏中」）
+    in property <bool> on: false;
+    out property <bool> hovered: ta.has-hover;
+    callback clicked();
+    callback hover-changed(bool);
+
+    width: 36px;
+    height: 36px;
+    border-radius: Theme.radius-m;
+    background: root.on ? #ffffff1f : (ta.has-hover ? #ffffff24 : transparent);
+
+    ta := TouchArea { clicked => { root.clicked(); } }
+    changed hovered => { root.hover-changed(root.hovered); }
+    LucideIcon {
+        size: 18px;
+        src: root.icon;
+        tone: ta.has-hover ? #ffffff : #eeeeee;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+// 舞台胶囊：对应 .video-stage select（底 #ffffff15、描边 #ffffff25、radius-s、高 28、12px）。
+component StagePill inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> chevron: true;
+    out property <bool> hovered: ta.has-hover;
+    callback clicked();
+
+    height: 28px;
+    width: pill-body.preferred-width;
+    border-radius: Theme.radius-s;
+    background: #ffffff15;
+    border-width: 1px;
+    border-color: ta.has-hover ? #ffffff45 : #ffffff25;
+
+    ta := TouchArea { clicked => { root.clicked(); } }
+    pill-body := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: root.chevron ? 6px : 9px;
+        spacing: 4px;
+        alignment: center;
+        cross-axis-alignment: center;
+        Text {
+            text: root.label;
+            color: #e6e6e6;
+            font-size: 12px;
+            vertical-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        if root.chevron : LucideIcon {
+            size: 12px;
+            src: @image-url("icons/chevron-down.svg");
+            tone: #e6e6e6;
+        }
+    }
+}
+
+// 浮层菜单行（原版 .video-menu 里的选项 / 按钮行：30 高、12px、hover 起底）
+component StageMenuRow inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> selected: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: Theme.radius-xs;
+    background: row-ta.has-hover ? Theme.bg-hover : transparent;
+
+    row-ta := TouchArea { clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        cross-axis-alignment: center;
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+            wrap: no-wrap;
+        }
+        if root.selected : LucideIcon {
+            size: 14px;
+            src: @image-url("icons/check.svg");
+            tone: Theme.text;
+        }
+    }
+}
+
+// 浮层小标题（原版 .video-menu h3）
+component StagePanelTitle inherits Rectangle {
+    in property <string> label: "";
+    height: 28px;
+    Text {
+        x: 10px;
+        width: max(0px, parent.width - 20px);
+        height: parent.height;
+        text: root.label;
+        color: Theme.text;
+        font-size: 12.5px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+        wrap: no-wrap;
+    }
+}
+
+// 浮层面板（原版 .video-menu：bg-elevated、1px 描边、radius 12、投影）
+component StagePanel inherits Rectangle {
+    in property <length> panel-width: 180px;
+    // 显式高度：Slint 对「刚出现的条件子树」不会立刻跑一次布局，
+    // 靠 preferred-height 会出现面板已挂但高度为 0、要等下一次指针事件才显形的坑。
+    in property <length> panel-h: 120px;
+    // 原版 .video-menu：padding 18 / gap 14 / radius 14（S016 字幕与画面弹层）
+    in property <length> pad: 6px;
+    in property <length> gap: 0px;
+    in property <length> radius: Theme.radius-m;
+
+    width: root.panel-width;
+    height: root.panel-h;
+    background: Theme.bg-elevated;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: root.radius;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: #00000073;
+    drop-shadow-offset-y: 6px;
+
+    // 吃掉面板空白处点击，避免穿透到画面层触发暂停/收起
+    TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+    }
+
+    body := VerticalLayout {
+        padding: root.pad;
+        spacing: root.gap;
+        @children
+    }
+}
+
+// 原版 .video-setting 里的勾选框（显示字幕）
+component StageCheck inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled();
+
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.checked ? Theme.primary : Theme.border;
+    background: root.checked ? Theme.primary : Theme.bg;
+
+    chk-ta := TouchArea { clicked => { root.toggled(); } }
+    if root.checked : LucideIcon {
+        size: 13px;
+        src: @image-url("icons/check.svg");
+        tone: Theme.on-primary;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+// 原版 .video-menu select（画面比例 / 字幕轨道）：点击依次切换选项
+component StageSelectBox inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> open: false;
+    callback clicked();
+
+    width: 174px;
+    height: 28px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: root.open ? Theme.primary : Theme.border;
+    background: (sel-ta.has-hover || root.open) ? Theme.bg-hover : Theme.bg;
+
+    sel-ta := TouchArea { clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 6px;
+        spacing: 4px;
+        cross-axis-alignment: center;
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+            wrap: no-wrap;
+            horizontal-stretch: 1;
+        }
+        LucideIcon {
+            size: 12px;
+            src: @image-url("icons/chevron-down.svg");
+            tone: Theme.text-secondary;
+        }
+    }
+}
+
+// 原版 .video-menu 按钮（min-height 34、radius-s、1px 描边、13px）
+component PanelButton inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> has-icon: false;
+    in property <image> icon: @image-url("icons/rotate-cw.svg");
+    callback clicked();
+
+    height: 34px;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: pbtn-ta.has-hover ? Theme.bg-hover : Theme.bg-elevated;
+
+    pbtn-ta := TouchArea { clicked => { root.clicked(); } }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 7px;
+        padding-left: 10px;
+        padding-right: 10px;
+        cross-axis-alignment: center;
+        if root.has-icon : LucideIcon {
+            size: 16px;
+            src: root.icon;
+            tone: Theme.text;
+        }
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+    }
+}
+
+// 原版 .video-setting input[type=range]（宽 140，字幕大小 16..72）
+component StageRange inherits Rectangle {
+    in property <float> value: 34;
+    in property <float> lo: 16;
+    in property <float> hi: 72;
+    callback moved(float);
+    callback touched();
+
+    width: 140px;
+    height: 22px;
+    property <float> ratio: clamp((root.value - root.lo) / max(1, root.hi - root.lo), 0, 1);
+
+    Rectangle {
+        x: 0px;
+        y: 9px;
+        width: parent.width;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.bg-active;
+    }
+    Rectangle {
+        x: 0px;
+        y: 9px;
+        width: parent.width * parent.ratio;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.primary;
+    }
+    Rectangle {
+        x: clamp(parent.width * parent.ratio - 6px, 0px, max(0px, parent.width - 12px));
+        y: 5px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.primary;
+    }
+    rng-ta := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.touched();
+                root.moved(root.lo + clamp(self.mouse-x / max(1px, self.width), 0, 1) * (root.hi - root.lo));
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.touched();
+                root.moved(root.lo + clamp(self.mouse-x / max(1px, self.width), 0, 1) * (root.hi - root.lo));
+            }
+        }
+    }
+}
+
+export component EmbeddedVideoPage inherits Rectangle {
+    in property <image> frame;
+    in property <string> title: "视频";
+    in property <string> time-text: "0:00 / 0:00";
+    in property <string> status: "";
+    in property <bool> paused: true;
+    in property <float> position: 0;
+    in property <float> duration: 0;
+    in property <float> volume: 0.8;
+    in property <string> volume-percent: "80%";
+    in property <bool> muted: false;
+    in property <float> speed: 1;
+    in property <string> speed-label: "1×";
+    in property <bool> bound: false;
+    in property <[VideoTrackRow]> audio-tracks;
+    in property <[VideoTrackRow]> subtitle-tracks;
+    in property <string> subtitle-hint: "";
+    // S016：字幕 / 画面弹层内容（与原版 video-controls.js 面板逐项对齐）
+    in property <bool> subtitles-on: true;
+    in property <float> subtitle-size: 34;
+    in property <color> subtitle-color: #ffffff;
+    in property <string> fit: "contain";
+    in property <string> subtitle-current-label: "关闭";
+    in property <bool> can-associate-subtitle: false;
+    // 视频全屏（应用内）：隐藏页头/侧栏/播放条，画面吃满窗口
+    in property <bool> theater: false;
+
+    // video.011
+    callback back();
+    callback close-video();
+    callback small-window();
+    callback toggle();
+    callback seek(float);
+    // 播放器控件（原版 .video-transport：音量 / 倍速 / 画面）
+    callback set-volume(float);
+    callback toggle-mute();
+    callback set-speed(float);
+    callback rotate();
+    callback toggle-subtitles();
+    callback associate-subtitle();
+    callback set-subtitle-size(float);
+    callback cycle-subtitle-color();
+    callback set-fit(string);
+    callback set-cover();
+    callback reset-cover();
+    callback to-audio();
+    callback theater-toggle();
+    // video.010
+    callback select-audio(int);
+    callback select-subtitle(int);
+    callback load-subtitle();
+    // 画面区尺寸上报：内嵌页也要按自己的画布尺寸让内核分配渲染缓冲
+    callback report-surface(float, float);
+
+    background: transparent;
+
+    // ---- 浮层状态 ----
+    // 0 无 / 1 倍速 / 2 音轨 / 3 字幕 / 4 画面
+    property <int> menu: 0;
+    // 面板内下拉列表展开态（字幕轨道 / 画面比例）
+    property <bool> sub-open: false;
+    property <bool> fit-open: false;
+    // 独立浮层下拉菜单的锚点（相对 stage 左上角；不参与面板布局，面板高度保持不变）
+    property <length> sub-menu-x: 0px;
+    property <length> sub-menu-y: 0px;
+    property <length> fit-menu-x: 0px;
+    property <length> fit-menu-y: 0px;
+    changed menu => { root.sub-open = false; root.fit-open = false; }
+    // 控件吃掉的那一点击不要再让画面 TouchArea 当成「播放/暂停」：
+    // Slint 里上层按钮的 clicked 先于下层画面触发，所以由控件先置位、画面侧读完复位。
+    property <bool> swallow: false;
+    property <bool> vol-open: false;
+    // 音量图标 / 弹层的 hover 由回调送回（条件块里的 id 不能被外层引用）
+    property <bool> vol-icon-hovered: false;
+    property <bool> vol-pop-hovered: false;
+    property <bool> vol-armed: false;
+    property <bool> vol-hot: root.vol-icon-hovered || root.vol-pop-hovered;
+    // 原版 .video-paused / .controls-visible：暂停时常显，播放时指针在画面或浮层上就显形
+    property <bool> chrome: root.paused || stage-ta.has-hover || root.menu != 0 || root.vol-open;
+
+    // 音量弹层 hover 触发（同播放条：图标或弹层任一被 hover 即展开，全离开后延时 160ms 收起）
+    Timer {
+        interval: 160ms;
+        running: root.vol-armed;
+        triggered => {
+            root.vol-open = false;
+            root.vol-armed = false;
+        }
+    }
+    changed vol-hot => {
+        if (root.vol-hot) {
+            root.vol-open = true;
+            root.vol-armed = false;
+        } else if (root.vol-open) {
+            root.vol-armed = true;
+        }
+    }
+
+    VerticalLayout {
+        padding-left: root.theater ? 0px : 32px;
+        padding-right: root.theater ? 0px : 32px;
+        padding-top: root.theater ? 0px : 30px;
+        padding-bottom: root.theater ? 0px : 16px;
+        spacing: 0px;
+
+        // 页头：#view-video > .view-header（返回图标在左、「视频播放」小字在右，下方 12）
+        if !root.theater : Rectangle {
+            height: 48px;
+            HorizontalLayout {
+                y: 0px;
+                height: 36px;
+                alignment: space-between;
+                cross-axis-alignment: center;
+
+                Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    border-radius: Theme.radius-m;
+                    background: back-ta.has-hover ? Theme.bg-hover : transparent;
+                    back-ta := TouchArea { clicked => { root.back(); } }
+                    LucideIcon {
+                        size: 18px;
+                        src: @image-url("icons/arrow-left.svg");
+                        tone: Theme.text;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+                Text {
+                    text: "视频播放";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // 舞台卡片：.video-stage（#08090b 底 + 1px 描边 + radius 14 + 裁切）
+        stage-box := Rectangle {
+            vertical-stretch: 1;
+            background: #08090b;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: Theme.radius-l;
+            clip: true;
+            // 画面尺寸上报：内核按这块画布的尺寸重开渲染缓冲
+            changed width => { root.report-surface(self.width / 1px, self.height / 1px); }
+            changed height => { root.report-surface(self.width / 1px, self.height / 1px); }
+
+            // 画面点击 / hover 统一由这一层管辖：作为所有子控件的父 TouchArea，
+            // 它的 has-hover 在子按钮收到事件之前就已更新，浮层显隐不再反复重建（#7）。
+            stage-ta := TouchArea {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                clicked => {
+                    let mid = self.mouse-y > 76px && self.mouse-y < self.height - 105px;
+                    if (!root.swallow && mid) {
+                        root.menu = 0;
+                        root.toggle();
+                    }
+                    root.swallow = false;
+                }
+
+            Image {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                source: root.frame;
+                // 画面比例（原版 #video-fit）：适应 / 铺满 / 拉伸；旋转后的竖画面同样生效
+                image-fit: root.fit == "cover" ? ImageFit.cover : root.fit == "fill" ? ImageFit.fill : ImageFit.contain;
+            }
+
+            // 原版 .video-status：竖直 45% 居中的状态行
+            if root.status != "" : Text {
+                x: 20px;
+                y: parent.height * 0.45;
+                width: max(0px, parent.width - 40px);
+                text: root.status;
+                color: #eeeeee;
+                font-size: 14px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+
+            // ---- 标题条：.video-overlay-head（顶部渐变 + 标题 + 右侧动作）----
+            Rectangle {
+                visible: root.chrome;
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: 76px;
+                background: @linear-gradient(180deg, #000000b3 0%, #00000000 100%);
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 12px;
+                    padding-bottom: 28px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+
+                    // 原版 #video-title{max-width:70%} + 后面的 .video-control-spacer：
+                    // 标题最多占七成宽（超出省略），剩下的空间由撑杆吃掉，把右侧按钮顶到边。
+                    Text {
+                        text: root.title;
+                        color: #ffffff;
+                        font-size: 14px;
+                        font-weight: 550;
+                        vertical-alignment: center;
+                        max-width: parent.width * 0.7;
+                        overflow: elide;
+                        wrap: no-wrap;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 1px;
+                        background: transparent;
+                    }
+                    // #video-to-audio：切回对应的歌曲（只有入库并绑定的 MV 才有）
+                    if root.bound : StageButton {
+                        icon: @image-url("icons/music.svg");
+                        clicked => { root.swallow = true; root.to-audio(); }
+                    }
+                    // #video-close：关闭视频并返回 MV 列表（区别于页头返回：返回保留应用内小窗）
+                    StageButton {
+                        icon: @image-url("icons/x.svg");
+                        clicked => { root.swallow = true; root.close-video(); }
+                    }
+                }
+            }
+
+            // ---- 控件浮层：.video-controls（底部渐变 + 进度线 + 传输条）----
+            // 菜单与音量弹层挂在这层里：面板贴着触发钮往上开，且「显形」时才存在。
+            Rectangle {
+                visible: root.chrome;
+                x: 0px;
+                y: parent.height - 105px;
+                width: parent.width;
+                height: 105px;
+                background: @linear-gradient(180deg, #00000000 0%, #000000cc 100%);
+
+                VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 34px;
+                    padding-bottom: 10px;
+                    spacing: 9px;
+
+                    // .video-seek：16 高命中区，4px 轨道 + 已播段 + hover 圆点
+                    Rectangle {
+                        height: 16px;
+                        property <float> ratio: root.duration > 0 ? clamp(root.position / root.duration, 0, 1) : 0;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 6px;
+                            width: parent.width;
+                            height: 4px;
+                            border-radius: 2px;
+                            background: #ffffff30;
+                        }
+                        Rectangle {
+                            x: 0px;
+                            y: 6px;
+                            width: parent.width * parent.ratio;
+                            height: 4px;
+                            border-radius: 2px;
+                            background: #f5f5f5;
+                        }
+                        // .video-seek-thumb：10px 白点，hover / 拖动时显形
+                        Rectangle {
+                            visible: seek-ta.has-hover || seek-ta.pressed;
+                            x: clamp(parent.width * parent.ratio - 5px, 0px, max(0px, parent.width - 10px));
+                            y: 3px;
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            background: #ffffff;
+                        }
+                        seek-ta := TouchArea {
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && root.duration > 0) {
+                                    // 进度条整条都在控件带内，画面那层本来就会放行，不必置 swallow
+                                    root.menu = 0;
+                                    root.seek(clamp(self.mouse-x / max(1px, self.width), 0, 1) * root.duration);
+                                }
+                            }
+                            moved => {
+                                if (self.pressed && root.duration > 0) {
+                                    root.seek(clamp(self.mouse-x / max(1px, self.width), 0, 1) * root.duration);
+                                }
+                            }
+                        }
+                    }
+
+                    // .video-transport：播放键 / 时间 / 撑开 / 音量 / 倍速 / 音轨 / 字幕 / 画面 / 小窗 / 全屏
+                    HorizontalLayout {
+                        height: 36px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        StageButton {
+                            icon: root.paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
+                            clicked => { root.swallow = true; root.toggle(); }
+                        }
+                        Text {
+                            text: root.time-text;
+                            color: #e4e6ec;
+                            font-size: 12px;
+                            font-family: Theme.mono-face;
+                            vertical-alignment: center;
+                            wrap: no-wrap;
+                        }
+                        // .video-control-spacer
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 1px;
+                            background: transparent;
+                        }
+                        // 音量图标 + 弹层（点击=静音切换，hover=展开弹层）
+                        StageButton {
+                            icon: root.muted ? @image-url("icons/volume-x.svg") : @image-url("icons/volume-2.svg");
+                            clicked => { root.swallow = true; root.toggle-mute(); }
+                            hover-changed(h) => { root.vol-icon-hovered = h; }
+                        }
+                        stage-speed := StagePill {
+                            label: root.speed-label;
+                            clicked => { root.swallow = true; root.menu = root.menu == 1 ? 0 : 1; }
+                        }
+                        // 音轨多于一条时才给入口（原版 audio.hidden = 音轨数 < 2）
+                        if root.audio-tracks.length >= 2 : StagePill {
+                            label: "音轨";
+                            clicked => { root.swallow = true; root.menu = root.menu == 2 ? 0 : 2; }
+                        }
+                        stage-captions := StageButton {
+                            icon: @image-url("icons/captions.svg");
+                            on: root.menu == 3;
+                            clicked => { root.swallow = true; root.menu = root.menu == 3 ? 0 : 3; }
+                        }
+                        stage-display := StageButton {
+                            icon: @image-url("icons/sliders-horizontal.svg");
+                            on: root.menu == 4;
+                            clicked => { root.swallow = true; root.menu = root.menu == 4 ? 0 : 4; }
+                        }
+                        // #video-detach：独立小窗（单独置顶）
+                        StageButton {
+                            icon: @image-url("icons/external-link.svg");
+                            clicked => { root.swallow = true; root.small-window(); }
+                        }
+                        // #video-fullscreen：视频全屏
+                        StageButton {
+                            icon: root.theater ? @image-url("icons/minimize.svg") : @image-url("icons/maximize.svg");
+                            on: root.theater;
+                            clicked => { root.swallow = true; root.theater-toggle(); }
+                        }
+                    }
+                }
+
+                // ---- 倍速菜单（原版 #video-speed）----
+                if root.menu == 1 : StagePanel {
+                    panel-width: 108px;
+                    panel-h: 252px;   // 8 行 ×30 + 12 padding
+                    x: clamp(stage-speed.absolute-position.x - stage-box.absolute-position.x + (stage-speed.width - self.width) / 2, 8px, max(8px, stage-box.width - self.width - 8px));
+                    y: 49px - self.height;
+                    StageMenuRow { label: "0.5×"; selected: Math.abs(root.speed - 0.5) < 0.01; clicked => { root.swallow = true; root.set-speed(0.5); root.menu = 0; } }
+                    StageMenuRow { label: "0.75×"; selected: Math.abs(root.speed - 0.75) < 0.01; clicked => { root.swallow = true; root.set-speed(0.75); root.menu = 0; } }
+                    StageMenuRow { label: "1×"; selected: Math.abs(root.speed - 1) < 0.01; clicked => { root.swallow = true; root.set-speed(1); root.menu = 0; } }
+                    StageMenuRow { label: "1.25×"; selected: Math.abs(root.speed - 1.25) < 0.01; clicked => { root.swallow = true; root.set-speed(1.25); root.menu = 0; } }
+                    StageMenuRow { label: "1.5×"; selected: Math.abs(root.speed - 1.5) < 0.01; clicked => { root.swallow = true; root.set-speed(1.5); root.menu = 0; } }
+                    StageMenuRow { label: "2×"; selected: Math.abs(root.speed - 2) < 0.01; clicked => { root.swallow = true; root.set-speed(2); root.menu = 0; } }
+                    StageMenuRow { label: "3×"; selected: Math.abs(root.speed - 3) < 0.01; clicked => { root.swallow = true; root.set-speed(3); root.menu = 0; } }
+                    StageMenuRow { label: "4×"; selected: Math.abs(root.speed - 4) < 0.01; clicked => { root.swallow = true; root.set-speed(4); root.menu = 0; } }
+                }
+
+                // ---- 音轨菜单（原版 #video-audio-track）----
+                if root.menu == 2 : StagePanel {
+                    panel-width: 220px;
+                    panel-h: 40px + root.audio-tracks.length * 30px;   // 标题 28 + 行 + padding 12
+                    x: clamp(stage-speed.absolute-position.x - stage-box.absolute-position.x + (stage-speed.width - self.width) / 2, 8px, max(8px, stage-box.width - self.width - 8px));
+                    y: 49px - self.height;
+                    StagePanelTitle { label: "音轨"; }
+                    for row in root.audio-tracks : StageMenuRow {
+                        label: row.label;
+                        selected: row.selected;
+                        clicked => {
+                            root.select-audio(row.id);
+                            root.menu = 0;
+                        }
+                    }
+                }
+
+                // ---- 字幕菜单（原版 #video-subtitle-panel / .video-menu：
+                //      宽 300、padding 18、gap 14、radius 14；标题 15px、行 13px）----
+                if root.menu == 3 : StagePanel {
+                    panel-width: 280px;
+                    panel-h: root.can-associate-subtitle ? 348px : 300px;
+                    pad: 18px;
+                    gap: 14px;
+                    radius: Theme.radius-l;
+                    x: clamp(stage-captions.absolute-position.x - stage-box.absolute-position.x + stage-captions.width - self.width, 8px, max(8px, stage-box.width - self.width - 8px));
+                    y: 49px - self.height;
+
+                    Text {
+                        height: 22px;
+                        text: "字幕";
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        height: 26px;
+                        alignment: space-between;
+                        cross-axis-alignment: center;
+                        Text { text: "显示字幕"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        StageCheck {
+                            checked: root.subtitles-on;
+                            toggled => { root.swallow = true; root.toggle-subtitles(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 28px;
+                        alignment: space-between;
+                        cross-axis-alignment: center;
+                        Text { text: "字幕轨道"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        sub-select := StageSelectBox {
+                            open: root.sub-open;
+                            label: root.subtitle-current-label;
+                            clicked => {
+                                root.swallow = true;
+                                root.fit-open = false;
+                                root.sub-open = !root.sub-open;
+                                // 下拉层挂在舞台根部的独立浮层，锚在触发框正下方（不撑高面板）
+                                root.sub-menu-x = sub-select.absolute-position.x - stage-box.absolute-position.x;
+                                root.sub-menu-y = sub-select.absolute-position.y - stage-box.absolute-position.y + sub-select.height + 4px;
+                            }
+                        }
+                    }
+                    PanelButton {
+                        label: "加载 SRT / ASS…";
+                        clicked => { root.swallow = true; root.menu = 0; root.load-subtitle(); }
+                    }
+                    if root.can-associate-subtitle : PanelButton {
+                        label: "为歌曲与此 MV 关联字幕…";
+                        clicked => { root.swallow = true; root.menu = 0; root.associate-subtitle(); }
+                    }
+                    HorizontalLayout {
+                        height: 26px;
+                        alignment: space-between;
+                        cross-axis-alignment: center;
+                        Text { text: "字幕大小"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        StageRange {
+                            value: root.subtitle-size;
+                            touched => { root.swallow = true; }
+                            moved(v) => { root.set-subtitle-size(v); }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 28px;
+                        alignment: space-between;
+                        cross-axis-alignment: center;
+                        Text { text: "字幕颜色"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        Rectangle {
+                            width: 46px;
+                            height: 28px;
+                            border-radius: Theme.radius-s;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            background: root.subtitle-color;
+                            clr-ta := TouchArea { clicked => { root.swallow = true; root.cycle-subtitle-color(); } }
+                        }
+                    }
+                    Text {
+                        height: 16px;
+                        text: "MV 优先内嵌字幕；无内嵌时读取关联外挂。";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
+
+                // ---- 画面菜单（原版 #video-display-panel / .video-menu）----
+                if root.menu == 4 : StagePanel {
+                    panel-width: 280px;
+                    panel-h: 274px;
+                    pad: 18px;
+                    gap: 14px;
+                    radius: Theme.radius-l;
+                    x: clamp(stage-display.absolute-position.x - stage-box.absolute-position.x + stage-display.width - self.width, 8px, max(8px, stage-box.width - self.width - 8px));
+                    y: 49px - self.height;
+
+                    Text {
+                        height: 22px;
+                        text: "画面";
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        height: 28px;
+                        alignment: space-between;
+                        cross-axis-alignment: center;
+                        Text { text: "画面比例"; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        fit-select := StageSelectBox {
+                            open: root.fit-open;
+                            label: root.fit == "cover" ? "铺满 · 等比裁切" : root.fit == "fill" ? "拉伸 · 填满画面" : "适应 · 完整画面";
+                            clicked => {
+                                root.swallow = true;
+                                root.sub-open = false;
+                                root.fit-open = !root.fit-open;
+                                root.fit-menu-x = fit-select.absolute-position.x - stage-box.absolute-position.x;
+                                root.fit-menu-y = fit-select.absolute-position.y - stage-box.absolute-position.y + fit-select.height + 4px;
+                            }
+                        }
+                    }
+                    PanelButton {
+                        label: "旋转 90°";
+                        has-icon: true;
+                        icon: @image-url("icons/rotate-cw.svg");
+                        clicked => { root.swallow = true; root.menu = 0; root.rotate(); }
+                    }
+                    PanelButton {
+                        label: "用当前帧做封面";
+                        has-icon: true;
+                        icon: @image-url("icons/image-plus.svg");
+                        clicked => { root.swallow = true; root.menu = 0; root.set-cover(); }
+                    }
+                    PanelButton {
+                        label: "恢复自动封面";
+                        has-icon: true;
+                        icon: @image-url("icons/rotate-cw.svg");
+                        clicked => { root.swallow = true; root.menu = 0; root.reset-cover(); }
+                    }
+                    Text {
+                        height: 16px;
+                        text: "暂停到想要的画面，再点「用当前帧做封面」。";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
+
+                // ---- 音量弹层（与播放条共用 VolumePopover；底边上沿 ≡ 音量图标上沿 - 14）----
+                if root.vol-open : VolumePopover {
+                    x: clamp(stage-speed.absolute-position.x - stage-box.absolute-position.x - 26px - self.width / 2, 8px, max(8px, stage-box.width - self.width - 8px));
+                    y: 45px - self.height;
+                    volume: root.volume;
+                    percent: root.volume-percent;
+                    muted: root.muted;
+                    hover-changed(h) => { root.vol-pop-hovered = h; }
+                    set-volume(v) => { root.swallow = true; root.set-volume(v); }
+                    toggle-mute() => { root.swallow = true; root.toggle-mute(); }
+                }
+            }
+
+            // ---- 字幕轨道 / 画面比例下拉浮层 ----
+            // 原版是浏览器原生 <select> 的弹出菜单：独立盖在上层，不参与面板纵向布局。
+            // 这里同样挂在舞台根层（在面板之后绘制 = 置顶），点外部先收起。
+            if (root.sub-open || root.fit-open) : Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                background: transparent;
+                mask-ta := TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    clicked => {
+                        root.swallow = true;
+                        root.sub-open = false;
+                        root.fit-open = false;
+                    }
+                }
+            }
+            if root.sub-open && root.menu == 3 && root.subtitle-tracks.length > 0 : Rectangle {
+                x: clamp(root.sub-menu-x, 8px, max(8px, parent.width - 182px));
+                y: clamp(
+                    root.sub-menu-y,
+                    8px,
+                    max(8px, parent.height - 8px - (root.subtitle-tracks.length * 30px + 8px))
+                );
+                width: 174px;
+                height: root.subtitle-tracks.length * 30px + 8px;
+                border-radius: Theme.radius-s;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.bg-elevated;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: #00000073;
+                drop-shadow-offset-y: 6px;
+                TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    clicked => { root.swallow = true; }
+                }
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 0px;
+                    for row in root.subtitle-tracks : StageMenuRow {
+                        label: row.label;
+                        selected: row.selected;
+                        clicked => {
+                            root.swallow = true;
+                            root.select-subtitle(row.id);
+                            root.sub-open = false;
+                        }
+                    }
+                }
+            }
+            if root.fit-open && root.menu == 4 : Rectangle {
+                x: clamp(root.fit-menu-x, 8px, max(8px, parent.width - 182px));
+                y: clamp(root.fit-menu-y, 8px, max(8px, parent.height - 106px));
+                width: 174px;
+                height: 98px;
+                border-radius: Theme.radius-s;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.bg-elevated;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: #00000073;
+                drop-shadow-offset-y: 6px;
+                TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    clicked => { root.swallow = true; }
+                }
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 0px;
+                    StageMenuRow {
+                        label: "适应 · 完整画面";
+                        selected: root.fit == "contain";
+                        clicked => { root.swallow = true; root.set-fit("contain"); root.fit-open = false; }
+                    }
+                    StageMenuRow {
+                        label: "铺满 · 等比裁切";
+                        selected: root.fit == "cover";
+                        clicked => { root.swallow = true; root.set-fit("cover"); root.fit-open = false; }
+                    }
+                    StageMenuRow {
+                        label: "拉伸 · 填满画面";
+                        selected: root.fit == "fill";
+                        clicked => { root.swallow = true; root.set-fit("fill"); root.fit-open = false; }
+                    }
+                }
+            }
+            }
+        }
+    }
+}

@@ -1,0 +1,297 @@
+import { LucideIcon } from "theme.slint";
+
+// ── 托盘快捷控制面板 ─────────────────────────────────────────────────────
+// 对齐原版 app/tray-panel.html + tray-panel.css：
+//   168×264 无边框置顶小窗，右击托盘图标出现在图标上方
+//   .panel     外边距 4、圆角 14、1px 描边、0.96 底、投影
+//   .song      唱片图标 + 歌名（最多两行）+ 歌手（单行省略）
+//   .transport 上下各一条分隔线，居中 44 / 38 / 38 的圆按钮
+//   .system    打开主窗 / 恢复歌词点击 / 退出，贴底排列
+//
+// S183：原版纵向 = 曲目 + 10px 间距 + 含上下分隔线的 62px 播放区 + 10px 间距
+//   + margin-top:auto + 三行系统操作（31×3 + 3×2 = 99px），内容合计不超过
+//   256px 面板高；此前把两条分隔线也计入 10px gap 且曲目行写死 38px，总高
+//   超出约 15px，底部三行被挤到窗沿（「退出」贴着底边），两行歌名还会压线。
+//   这里按原版口径：曲目行高度随内容（最多两行 + 歌手），播放区整块 62px，
+//   中间留白交给 stretch 吞掉，底部三行始终距面板内沿 10px。
+
+component TrayTransport inherits Rectangle {
+    in property <image> icon;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    in property <color> fg: #f1efec;
+    in property <color> accent: #c9a66f;
+    in property <color> accent-fg: #1c1b22;
+    in property <color> hover: #ffffff12;
+    callback clicked();
+
+    width: root.primary ? 44px : 38px;
+    height: root.primary ? 44px : 38px;
+    border-radius: self.width / 2;
+    opacity: root.enabled ? 1 : 0.35;
+    background: root.primary
+        ? root.accent
+        : (ta.has-hover && root.enabled ? root.hover : transparent);
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    LucideIcon {
+        size: root.primary ? 21px : 19px;
+        src: root.icon;
+        tone: root.primary ? root.accent-fg : root.fg;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+component TrayRow inherits Rectangle {
+    in property <image> icon;
+    in property <string> label: "";
+    in property <color> fg: #f1efec;
+    in property <color> muted: #a9a5ad;
+    in property <color> hover: #ffffff12;
+    callback clicked();
+
+    height: 31px;
+    border-radius: 7px;
+    background: ta.has-hover ? root.hover : transparent;
+
+    ta := TouchArea { clicked => { root.clicked(); } }
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            LucideIcon {
+                size: 15px;
+                src: root.icon;
+                tone: root.muted;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 12px;
+            color: root.fg;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+}
+
+export component TrayPanel inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    title: "声屿 · 快捷控制";
+    width: 168px;
+    height: 264px;
+
+    in property <string> track-title: "暂无播放";
+    in property <string> track-artist: "右键托盘图标打开";
+    in property <bool> playing: false;
+    in property <bool> can-control: false;
+    in property <bool> theme-dark: true;
+    // 只有穿透开着时才把「恢复歌词点击」点亮提示
+    in property <bool> lyrics-click-through: false;
+
+    callback prev();
+    callback toggle();
+    callback next();
+    callback show-main();
+    callback recover-lyrics();
+    callback quit();
+
+    property <color> p-bg: root.theme-dark ? #1c1b22f5 : #faf9f7fa;
+    property <color> p-line: root.theme-dark ? #ffffff1f : #0000001f;
+    property <color> p-fg: root.theme-dark ? #f1efec : #24222a;
+    property <color> p-muted: root.theme-dark ? #a9a5ad : #6f6b76;
+    property <color> p-hover: root.theme-dark ? #ffffff12 : #0000000e;
+    property <color> p-accent: root.theme-dark ? #c9a66f : #9a7440;
+    property <color> p-accent-fg: root.theme-dark ? #1c1b22 : #ffffff;
+
+    // S181：圆角外形的投影也必须是圆角。原先用 drop-shadow-blur:30 在 168×264 的小窗里
+    // 被窗口矩形硬裁，四角露出一圈直角暗边；改为窗内 4px 余量里自绘的圆角柔影
+    // （半径贴着面板 14px 圆角向外递减），不再有方形投影边缘。
+    Rectangle {
+        x: 0px; y: 1px; width: parent.width; height: parent.height - 1px;
+        border-radius: 18px;
+        background: root.theme-dark ? #00000026 : #00000014;
+    }
+    Rectangle {
+        x: 1px; y: 2px; width: parent.width - 2px; height: parent.height - 3px;
+        border-radius: 17px;
+        background: root.theme-dark ? #00000026 : #00000012;
+    }
+    Rectangle {
+        x: 2px; y: 3px; width: parent.width - 4px; height: parent.height - 5px;
+        border-radius: 16px;
+        background: root.theme-dark ? #00000022 : #00000010;
+    }
+    Rectangle {
+        x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px;
+        border-radius: 15px;
+        background: root.theme-dark ? #0000001e : #0000000e;
+    }
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        border-radius: 14px;
+        background: root.p-bg;
+        border-width: 1px;
+        border-color: root.p-line;
+        clip: true;
+
+        VerticalLayout {
+            padding-left: 11px;
+            padding-right: 11px;
+            padding-top: 12px;
+            // S183：底部三行再留出呼吸空间，不再贴着面板下沿
+            padding-bottom: 16px;
+            // 原版 .panel 只有 song / transport / system 之间 10px gap；
+            // 分隔线算在 62px 播放区内部，不再各自占一条 10px 间距。
+            spacing: 0;
+
+            // ── 曲目（高度随内容，歌名最多两行 + 歌手）──────────
+            HorizontalLayout {
+                spacing: 9px;
+                cross-axis-alignment: start;
+
+                VerticalLayout {
+                    alignment: start;
+                    padding-top: 2px;
+                    LucideIcon {
+                        size: 14px;
+                        src: @image-url("icons/disc-3.svg");
+                        tone: root.p-accent;
+                    }
+                }
+
+                // S181：固定文本列宽 113（面板内宽 136 − 图标 14 − 间距 9），
+                // 歌名两行省略、歌手单行省略都在边界内生效，深色下长标题不再溢出面板。
+                VerticalLayout {
+                    width: 113px;
+                    spacing: 2px;
+
+                    Text {
+                        text: root.track-title;
+                        font-size: 13px;
+                        color: root.p-fg;
+                        wrap: word-wrap;
+                        max-lines: 2;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.track-artist;
+                        font-size: 11px;
+                        color: root.p-muted;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            Rectangle { height: 10px; background: transparent; }
+
+            // ── 播放控制：border-top/bottom 1px + 8px 上下内边距 + 44px 键 = 62px ──
+            Rectangle {
+                height: 62px;
+                background: transparent;
+
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: 1px;
+                    background: root.p-line;
+                }
+                Rectangle {
+                    x: 0;
+                    y: parent.height - 1px;
+                    width: parent.width;
+                    height: 1px;
+                    background: root.p-line;
+                }
+
+                HorizontalLayout {
+                    alignment: space-evenly;
+                    cross-axis-alignment: center;
+
+                    TrayTransport {
+                        icon: @image-url("icons/skip-back.svg");
+                        enabled: root.can-control;
+                        fg: root.p-fg;
+                        accent: root.p-accent;
+                        accent-fg: root.p-accent-fg;
+                        hover: root.p-hover;
+                        clicked => { root.prev(); }
+                    }
+                    TrayTransport {
+                        primary: true;
+                        icon: root.playing
+                            ? @image-url("icons/pause.svg")
+                            : @image-url("icons/play.svg");
+                        enabled: root.can-control;
+                        fg: root.p-fg;
+                        accent: root.p-accent;
+                        accent-fg: root.p-accent-fg;
+                        hover: root.p-hover;
+                        clicked => { root.toggle(); }
+                    }
+                    TrayTransport {
+                        icon: @image-url("icons/skip-forward.svg");
+                        enabled: root.can-control;
+                        fg: root.p-fg;
+                        accent: root.p-accent;
+                        accent-fg: root.p-accent-fg;
+                        hover: root.p-hover;
+                        clicked => { root.next(); }
+                    }
+                }
+            }
+
+            Rectangle { height: 10px; background: transparent; }
+
+            // ── 窗口操作（贴底；剩余高度全部留给 margin-top:auto 等价物）──
+            Rectangle { vertical-stretch: 1; background: transparent; }
+
+            VerticalLayout {
+                spacing: 3px;
+
+                TrayRow {
+                    icon: @image-url("icons/house.svg");
+                    label: "打开主窗";
+                    fg: root.p-fg;
+                    muted: root.p-muted;
+                    hover: root.p-hover;
+                    clicked => { root.show-main(); }
+                }
+                TrayRow {
+                    icon: @image-url("icons/mouse-pointer-2.svg");
+                    label: "恢复歌词点击";
+                    fg: root.p-fg;
+                    muted: root.p-muted;
+                    hover: root.p-hover;
+                    clicked => { root.recover-lyrics(); }
+                }
+                TrayRow {
+                    icon: @image-url("icons/x.svg");
+                    label: "退出";
+                    fg: root.p-fg;
+                    muted: root.p-muted;
+                    hover: root.p-hover;
+                    clicked => { root.quit(); }
+                }
+            }
+        }
+    }
+}

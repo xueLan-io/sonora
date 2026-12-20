@@ -1,0 +1,104 @@
+// MV 卡片菜单：与歌曲菜单同一套 Win11 风格（song-menu.slint 的 MenuRow 复刻），
+// 对应原版 videoMenu（media.js）：播放视频 / 绑定歌曲 / 查看绑定与文件 / 移除视频索引。
+// 定位走 Rust GetCursorPos 写回 menu-x/menu-y（与 SongMenuCtl 同机制）。
+import { Theme, LucideIcon } from "theme.slint";
+
+export global MvMenuCtl {
+    // 菜单打开时由 Rust 写回：失效视频禁用播放/绑定
+    in-out property <bool> available: true;
+
+    // 卡片菜单钮 / 右键触发：Rust 记住视频上下文并定位弹出
+    callback open(string);
+    // 菜单定位（Rust 写回）
+    in-out property <length> menu-x: 0px;
+    in-out property <length> menu-y: 0px;
+
+    // 菜单动作（Rust 实现，视频取自记住的上下文）
+    callback play();
+    callback bind();
+    callback manage();
+    callback details();
+    callback remove();
+}
+
+component MenuRow inherits Rectangle {
+    in property <image> image;
+    in property <string> label;
+    in property <bool> disabled: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Theme.radius-s;
+    background: !root.disabled && ta.has-hover ? Theme.bg-hover : transparent;
+
+    ta := TouchArea {
+        enabled: !root.disabled;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 9px;
+        cross-axis-alignment: center;
+
+        LucideIcon {
+            src: root.image;
+            size: 16px;
+            tone: root.danger ? Theme.danger
+                : root.disabled ? Theme.text-muted : Theme.text-secondary;
+        }
+        Text {
+            text: root.label;
+            font-size: 13px;
+            color: root.danger ? Theme.danger
+                : root.disabled ? Theme.text-muted : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component MvMenu inherits PopupWindow {
+    Rectangle {
+        // 高度：padding 10 + 五行 180 = 190
+        width: 200px;
+        height: 190px;
+        border-radius: Theme.radius-m;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.hairline;
+
+        VerticalLayout {
+            padding: 5px;
+
+            MenuRow {
+                image: @image-url("icons/play.svg");
+                label: "播放视频";
+                disabled: !MvMenuCtl.available;
+                clicked => { MvMenuCtl.play(); }
+            }
+            MenuRow {
+                image: @image-url("icons/link.svg");
+                label: "绑定歌曲";
+                disabled: !MvMenuCtl.available;
+                clicked => { MvMenuCtl.bind(); }
+            }
+            MenuRow {
+                image: @image-url("icons/list-video.svg");
+                label: "管理绑定歌曲";
+                clicked => { MvMenuCtl.manage(); }
+            }
+            MenuRow {
+                image: @image-url("icons/file-text.svg");
+                label: "查看绑定与文件";
+                clicked => { MvMenuCtl.details(); }
+            }
+            MenuRow {
+                image: @image-url("icons/trash-2.svg");
+                label: "移除视频索引";
+                danger: true;
+                clicked => { MvMenuCtl.remove(); }
+            }
+        }
+    }
+}
