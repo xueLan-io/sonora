@@ -1,0 +1,749 @@
+// 设备 EQ 独立视图（原版 index.html:284-353 + app/js/eq-device-visual.js + eq-profiles.js）。
+// 结构：返回均衡器行 + 页头动作（自动匹配 / 恢复平直 / 保存方案 / 保存当前 EQ）
+//       + 当前设备舞台（设备图 + 曲线 + 连接状态 + 连接并应用）
+//       + 精细调校（十段推子，双击归零）+ 设备元信息（类型 / 匹配关键词）
+//       + 设备曲线列表（我的 / 内置）。
+// 十段推子的拖动值经 index→回调 交回 Rust，由 Rust 改草稿并重发 SetEq。
+import { Theme, LucideIcon, GhostButton } from "theme.slint";
+import { EqScale } from "eq-scale.slint";
+import { ScrollView } from "std-widgets.slint";
+import {
+    SettingsCard, Switch, ChipButton, NoteBox, CardNote, PageHeader, CheckBox,
+} from "settings-controls.slint";
+
+// 设备曲线列表的一行。
+export struct DeviceEqItem {
+    id: string,
+    name: string,
+    // 设备类型人读名（真无线耳机 / 头戴耳机 / 音箱 / 解码·耳放）
+    kind: string,
+    // 内置 / 我的
+    scope: string,
+    // 当前生效（active_eq == id）
+    active: bool,
+    // 正在编辑（舞台选中的那条）
+    selected: bool,
+    // 关键词摘要（"T310" 或 "未设关键词"）
+    match-text: string,
+    // 十段摘要（"−1 −3 −4 −2 +1 +2 +2 +2 0 +2"）
+    gains-label: string,
+}
+
+// 精细调校的一段：轨道 + 推子 + 读数，双击归零。
+export struct DeviceEqBand {
+    index: int,
+    gain: float,
+    label: string,
+    freq: string,
+    gain-text: string,
+}
+
+component Fader inherits VerticalLayout {
+    in property <float> gain: 0;
+    in property <string> label: "";
+    in property <string> freq: "";
+    in property <string> gain-text: "";
+    in property <int> index: 0;
+    in property <length> band-w: 46px;
+    in property <length> band-h: 176px;
+    callback set-gain(int, float);
+
+    width: root.band-w;
+    height: root.band-h;
+    spacing: 5px;
+    alignment: center;
+    cross-axis-alignment: center;
+
+    Text {
+        text: root.gain-text;
+        color: Theme.text;
+        font-size: 10px;
+        horizontal-alignment: center;
+        font-family: Theme.mono-face;
+        height: 13px;
+    }
+
+    track := Rectangle {
+        height: root.band-h - 46px;
+        width: 3px;
+        border-radius: 2px;
+        background: Theme.control;
+        // S231：设备 EQ 推子全部自绘——中心 0 dB 向两侧填充，不用原生 Slider。
+        property <length> fill-span: self.height / 2 * clamp(root.gain / 12, -1, 1);
+        Rectangle {
+            x: 0px;
+            y: parent.fill-span >= 0px ? parent.height / 2 : parent.height / 2 + parent.fill-span;
+            width: 3px;
+            height: Math.abs(parent.fill-span);
+            border-radius: 2px;
+            background: Theme.gold;
+        }
+        Rectangle {
+            x: -3px;
+            y: parent.height / 2;
+            width: 9px;
+            height: 1px;
+            background: Theme.border;
+        }
+
+        // 命中区比视觉轨道宽，方便点击；双击归零（原版 dblclick → 0 dB）
+        TouchArea {
+            x: (parent.width - 22px) / 2;
+            width: 22px;
+            height: parent.height;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.set-gain(root.index, EqScale.y-gain(self.mouse-y / max(1px, self.height)));
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    root.set-gain(root.index, EqScale.y-gain(self.mouse-y / max(1px, self.height)));
+                }
+            }
+            double-clicked => { root.set-gain(root.index, 0.0); }
+        }
+
+        Rectangle {
+            width: 11px;
+            height: 11px;
+            border-radius: 5.5px;
+            background: Theme.text;
+            x: (parent.width - self.width) / 2;
+            y: parent.height * EqScale.gain-y(root.gain) - self.height / 2;
+        }
+    }
+
+    Text {
+        text: root.label;
+        color: Theme.text-secondary;
+        font-size: 10px;
+        horizontal-alignment: center;
+        font-family: Theme.mono-face;
+        height: 13px;
+    }
+    Text {
+        text: root.freq;
+        color: Theme.text-muted;
+        font-size: 9px;
+        horizontal-alignment: center;
+        height: 11px;
+    }
+}
+
+export component EqDevicePage inherits Rectangle {
+    // S231：整窗宽度（AppWindow 传入），窄窗收起设备图与次要动作
+    in property <length> window-width: 1180px;
+    // ── 舞台 ───────────────────────────────────────────────
+    in property <string> stage-title: "未选择设备";
+    in property <string> stage-hint: "点击下方任一曲线查看并精细调校";
+    in property <string> connection-text: "未连接";
+    // 0 = 空闲（未应用） / 1 = 已应用（当前生效）
+    in property <int> stage-state: 0;
+    // 0 = 真无线耳机 / 1 = 头戴耳机 / 2 = 音箱 / 3 = 解码·耳放
+    in property <int> device-kind: 1;
+    // 曲线折线（Rust 侧按十段增益算好，viewbox 320×120）
+    in property <string> curve-line: "";
+    in property <string> curve-fill: "";
+
+    // ── 工具条 ─────────────────────────────────────────────
+    in property <bool> auto-match: true;
+    // 草稿与选中曲线不一致
+    in property <bool> dirty: false;
+    // 有选中曲线才能应用 / 保存
+    in property <bool> has-selection: false;
+
+    // ── 精细调校 ───────────────────────────────────────────
+    in property <[DeviceEqBand]> bands;
+
+    // ── 元信息 ─────────────────────────────────────────────
+    in property <string> kind-label: "头戴耳机";
+    in property <string> match-text: "";
+    in-out property <string> match-input: "";
+
+    // ── 列表 ───────────────────────────────────────────────
+    in property <[DeviceEqItem]> profiles;
+
+    callback back();
+    callback toggle-auto-match(bool);
+    callback flat();
+    callback save-plan();
+    callback save-current();
+    callback apply();
+    callback set-gain(int, float);
+    callback cycle-kind();
+    callback commit-match(string);
+    callback use-current-output();
+    callback pick(string);
+    callback delete-profile(string);
+
+    background: transparent;
+
+    page-scroll := ScrollView {
+    VerticalLayout {
+        width: page-scroll.width;
+        padding-left: 44px;
+        padding-right: 44px;
+        padding-top: 26px;
+        padding-bottom: 24px;
+        spacing: 0px;
+
+        // 返回行
+        HorizontalLayout {
+            height: 40px;
+            alignment: start;
+            cross-axis-alignment: center;
+            spacing: 11px;
+            back-btn := Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: Theme.radius-s;
+                background: back-ta.has-hover ? Theme.bg-hover : transparent;
+                back-ta := TouchArea { clicked => { root.back(); } }
+                LucideIcon {
+                    size: 18px;
+                    src: @image-url("icons/arrow-left.svg");
+                    tone: Theme.text-secondary;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            Text { text: "均衡器"; color: Theme.text-muted; font-size: 11px; vertical-alignment: center; }
+        }
+
+        Rectangle { height: 6px; }
+
+        // 页头 + 动作
+        PageHeader {
+            title: "设备 EQ";
+            subtitle: "";
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        cross-axis-alignment: center;
+                        CheckBox { on: root.auto-match; toggled => { root.toggle-auto-match(!root.auto-match); } }
+                        if root.window-width >= 1000px : Text { text: "自动匹配"; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                    }
+                    if root.window-width >= 1000px : ChipButton { label: "恢复平直"; clicked => { root.flat(); } }
+                    if root.window-width >= 1000px : ChipButton { label: "保存方案"; enabled: root.has-selection; clicked => { root.save-plan(); } }
+                    ChipButton {
+                        label: root.window-width >= 1000px ? "保存当前 EQ" : "保存 EQ";
+                        primary: true;
+                        clicked => { root.save-current(); }
+                    }
+                }
+        }
+
+        Rectangle { height: 10px; }
+
+        Text {
+            text: "为不同输出设备保存独立的十段 EQ。点下方曲线即可查看并精细调校；「连接并应用」把它设为当前生效的 EQ。开启自动匹配后，切换到名称包含关键词的设备会自动套用对应曲线，切到没有匹配曲线的设备时恢复原来的通用 EQ。";
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+            width: root.width - 88px;
+        }
+
+        Rectangle { height: 14px; }
+
+        // ── 舞台 ─────────────────────────────────────────────
+        Rectangle {
+            height: 236px;
+            border-radius: Theme.radius-l;
+            border-width: 1px;
+            border-color: root.stage-state == 1 ? Theme.signal-green : Theme.hairline;
+            background: Theme.bg-elevated;
+            clip: true;
+
+            HorizontalLayout {
+                padding-left: root.window-width >= 1000px ? 22px : 12px;
+                padding-right: root.window-width >= 1000px ? 22px : 12px;
+                padding-top: 18px;
+                padding-bottom: 18px;
+                spacing: root.window-width >= 1000px ? 24px : 12px;
+                cross-axis-alignment: stretch;
+
+                // S231：设备图改用原版 eq-device-visual.js 的正面建模 SVG（四种设备类型）
+                if root.window-width >= 1000px : Rectangle {
+                    width: 200px;
+                    background: Theme.panel;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+
+                    if root.device-kind == 0 : Image {
+                        source: @image-url("icons/eqd-earbuds.svg");
+                        width: 176px;
+                        height: 128px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        image-fit: contain;
+                    }
+                    if root.device-kind == 2 : Image {
+                        source: @image-url("icons/eqd-speaker.svg");
+                        width: 176px;
+                        height: 128px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        image-fit: contain;
+                    }
+                    if root.device-kind == 3 : Image {
+                        source: @image-url("icons/eqd-dac.svg");
+                        width: 176px;
+                        height: 128px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        image-fit: contain;
+                    }
+                    if root.device-kind == 1 : Image {
+                        source: @image-url("icons/eqd-headphones.svg");
+                        width: 176px;
+                        height: 128px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        image-fit: contain;
+                    }
+
+                    // 连接指示灯
+                    Rectangle {
+                        width: 7px;
+                        height: 7px;
+                        border-radius: 3.5px;
+                        x: 12px;
+                        y: 12px;
+                        background: root.stage-state == 1 ? Theme.signal-green : Theme.text-muted;
+                    }
+                }
+
+                // 信息列
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    alignment: start;
+
+                    Text { text: "当前设备"; color: Theme.text-muted; font-size: 10.5px; letter-spacing: 0.4px; }
+
+                    HorizontalLayout {
+                        height: 30px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: root.stage-title;
+                            color: Theme.text;
+                            font-size: 20px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        // 未保存标记
+                        if root.dirty : Rectangle {
+                            height: 20px;
+                            width: unsaved-txt.preferred-width + 14px;
+                            border-radius: 10px;
+                            background: Theme.dark ? #3a311d : #f7edd6;
+                            unsaved-txt := Text {
+                                text: "未保存";
+                                color: Theme.gold;
+                                font-size: 10.5px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                x: 7px;
+                                y: 0px;
+                                height: parent.height;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.stage-hint;
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+
+                    Rectangle { height: 2px; }
+
+                    HorizontalLayout {
+                        height: 20px;
+                        spacing: 7px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: root.stage-state == 1 ? "已连接并生效" : root.connection-text;
+                            color: root.stage-state == 1 ? Theme.signal-green : Theme.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    HorizontalLayout {
+                        spacing: 9px;
+                        cross-axis-alignment: center;
+                        GhostButton {
+                            label: root.stage-state == 1 ? "重新应用" : "连接并应用";
+                            primary: true;
+                            enabled: root.has-selection;
+                            clicked => { root.apply(); }
+                        }
+                        GhostButton {
+                            label: "删除曲线";
+                            danger: true;
+                            enabled: root.has-selection;
+                            clicked => { root.delete-profile(""); }
+                        }
+                    }
+                }
+
+                // 曲线
+                Rectangle {
+                    width: root.window-width >= 1000px ? 336px : 240px;
+                    background: Theme.panel;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+
+                    // 0 dB 基准线
+                    Rectangle {
+                        x: 16px;
+                        width: parent.width - 32px;
+                        y: parent.height / 2;
+                        height: 1px;
+                        background: Theme.border;
+                    }
+
+                    Path {
+                        x: 16px;
+                        y: 12px;
+                        width: parent.width - 32px;
+                        height: parent.height - 24px;
+                        viewbox-width: 320;
+                        viewbox-height: 120;
+                        fit: ImageFit.fill;
+                        fill: Theme.dark ? #6d5df62e : #6d5df61f;
+                        stroke-width: 0;
+                        commands: root.curve-fill;
+                    }
+                    Path {
+                        x: 16px;
+                        y: 12px;
+                        width: parent.width - 32px;
+                        height: parent.height - 24px;
+                        viewbox-width: 320;
+                        viewbox-height: 120;
+                        fill: transparent;
+                        fit: ImageFit.fill;
+                        stroke: Theme.text;
+                        stroke-width: 2px;
+                        commands: root.curve-line;
+                    }
+                    // eq.009：曲线节点可直接拖。命中区铺满绘图区，按下按 x 就近选段，
+                    // 拖动按 viewbox 120 高换算回 ±12 dB；set-gain 复用既有草稿/保存链路，
+                    // 与原版 canvas 拖拽节点、双击归零的口径一致。
+                    property <int> drag-band: -1;
+                    for band[i] in root.bands : Rectangle {
+                        x: 16px + (10 + i * 33.333334) / 320 * (parent.width - 32px) - 6px;
+                        y: 12px + EqScale.gain-y(band.gain) * (parent.height - 24px) - 6px;
+                        width: 12px;
+                        height: 12px;
+                        border-radius: 6px;
+                        background: Theme.bg-elevated;
+                        border-width: 2px;
+                        border-color: Theme.text;
+                    }
+                    TouchArea {
+                        x: 16px;
+                        y: 12px;
+                        width: parent.width - 32px;
+                        height: parent.height - 24px;
+                        pointer-event(e) => {
+                            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                                parent.drag-band = clamp(Math.round(((self.mouse-x / self.width) * 320 - 10) / 33.333334), 0, 9);
+                                root.set-gain(parent.drag-band,
+                                    EqScale.y-gain(self.mouse-y / max(1px, self.height)));
+                            }
+                            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                                parent.drag-band = -1;
+                            }
+                        }
+                        moved => {
+                            if (self.pressed && parent.drag-band >= 0) {
+                                root.set-gain(parent.drag-band,
+                                    EqScale.y-gain(self.mouse-y / max(1px, self.height)));
+                            }
+                        }
+                        double-clicked => {
+                            root.set-gain(clamp(Math.round(((self.mouse-x / self.width) * 320 - 10) / 33.333334), 0, 9), 0.0);
+                        }
+                    }
+                    Text {
+                        text: "+12";
+                        color: Theme.text-muted;
+                        font-size: 9px;
+                        font-family: Theme.mono-face;
+                        y: 8px;
+                        x: 6px;
+                    }
+                    Text {
+                        text: "−12";
+                        color: Theme.text-muted;
+                        font-size: 9px;
+                        font-family: Theme.mono-face;
+                        y: parent.height - 18px;
+                        x: 4px;
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 16px; }
+
+        // ── 精细调校 ─────────────────────────────────────────
+        SettingsCard {
+            heading: "精细调校";
+            icon: @image-url("icons/sliders-horizontal.svg");
+            heading-icon: true;
+
+            CardNote { body: "拖动下方推子改变增益，范围 −12 ~ +12 dB；双击推子归零。拖动只是试听，点「保存方案」才会写进曲线。"; }
+
+            Rectangle {
+                height: 200px;
+                faders := HorizontalLayout {
+                    spacing: 0px;
+                    alignment: space-between;
+                    for band in root.bands : Fader {
+                        gain: band.gain;
+                        label: band.label;
+                        freq: band.freq;
+                        gain-text: band.gain-text;
+                        index: band.index;
+                        band-w: faders.width / 10;
+                        set-gain(i, g) => { root.set-gain(i, g); }
+                    }
+                }
+            }
+
+            Rectangle { height: 12px; }
+
+            if root.window-width >= 900px : HorizontalLayout {
+                height: 40px;
+                spacing: 14px;
+                cross-axis-alignment: center;
+
+                Text { text: "设备类型"; color: Theme.text; font-size: 12px; vertical-alignment: center; width: 62px; }
+                Rectangle {
+                    width: 116px;
+                    height: 34px;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: kind-ta.has-hover ? Theme.border : Theme.hairline;
+                    background: kind-ta.has-hover ? Theme.bg-hover : Theme.select-bg;
+                    kind-ta := TouchArea { clicked => { root.cycle-kind(); } }
+                    HorizontalLayout {
+                        height: parent.height;
+                        padding-left: 10px;
+                        padding-right: 8px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: root.kind-label;
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        LucideIcon { size: 14px; src: @image-url("icons/chevron-down.svg"); tone: Theme.text-secondary; }
+                    }
+                }
+
+                Text { text: "匹配关键词"; color: Theme.text; font-size: 12px; vertical-alignment: center; width: 74px; }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    background: Theme.select-bg;
+                    TextInput {
+                        text <=> root.match-input;
+                        color: Theme.text;
+                        font-size: 12px;
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        edited => { root.commit-match(self.text); }
+                    }
+                    Text {
+                        text: "输出设备名包含任一关键词时自动套用，多个用逗号分隔";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        x: 11px;
+                        width: parent.width - 22px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        visible: root.match-input == "";
+                    }
+                }
+                ChipButton { label: "用当前输出设备"; clicked => { root.use-current-output(); } }
+            }
+            // S231：窄窗把设备类型 / 关键词拆成两行，避免整行溢出被裁
+            if root.window-width < 900px : VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    Text { text: "设备类型"; color: Theme.text; font-size: 12px; width: 58px; vertical-alignment: center; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 34px;
+                        border-radius: Theme.radius-m;
+                        border-width: 1px;
+                        border-color: kind-ta2.has-hover ? Theme.border : Theme.hairline;
+                        background: kind-ta2.has-hover ? Theme.bg-hover : Theme.select-bg;
+                        kind-ta2 := TouchArea { clicked => { root.cycle-kind(); } }
+                        HorizontalLayout {
+                            height: parent.height;
+                            padding-left: 10px;
+                            cross-axis-alignment: center;
+                            Text { text: root.kind-label; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                            LucideIcon { size: 14px; src: @image-url("icons/chevron-down.svg"); tone: Theme.text-secondary; }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    Text { text: "关键词"; color: Theme.text; font-size: 12px; width: 58px; vertical-alignment: center; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 34px;
+                        border-radius: Theme.radius-m;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        background: Theme.select-bg;
+                        TextInput {
+                            text <=> root.match-input;
+                            color: Theme.text;
+                            font-size: 12px;
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            edited => { root.commit-match(self.text); }
+                        }
+                    }
+                    ChipButton { label: "用当前设备"; clicked => { root.use-current-output(); } }
+                }
+            }
+
+            Rectangle { height: 8px; }
+
+            Text {
+                text: "关键词不分大小写；多条曲线都命中时优先用我的曲线，再取关键词最长的一条。";
+                color: Theme.text-muted;
+                font-size: 11px;
+                wrap: word-wrap;
+                width: root.width - 44px;
+            }
+        }
+
+        Rectangle { height: 16px; }
+
+        // ── 曲线列表 ─────────────────────────────────────────
+        SettingsCard {
+            heading: "设备曲线";
+            icon: @image-url("icons/headphones.svg");
+            heading-icon: true;
+
+            if root.profiles.length == 0 : NoteBox { text: "还没有保存过设备曲线。把当前十段增益存下来，就能按设备名自动套用。"; }
+
+            for p in root.profiles : Rectangle {
+                height: 56px;
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: p.selected ? Theme.border : Theme.hairline;
+                background: p.selected ? Theme.bg-active : (row-ta.has-hover ? Theme.bg-hover : transparent);
+                row-ta := TouchArea { clicked => { root.pick(p.id); } }
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    cross-axis-alignment: center;
+
+                    LucideIcon {
+                        size: 17px;
+                        src: @image-url("icons/headphones.svg");
+                        tone: p.active ? Theme.signal-green : Theme.text-secondary;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        alignment: center;
+                        Text {
+                            text: p.name;
+                            color: Theme.text;
+                            font-size: 12.5px;
+                            font-weight: p.selected ? 600 : 400;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
+                        Text {
+                            text: p.kind + " · " + p.scope + " · " + p.match-text;
+                            color: Theme.text-muted;
+                            font-size: 10.5px;
+                            overflow: elide;
+                            wrap: no-wrap;
+                        }
+                    }
+                    if root.window-width >= 900px : Text {
+                        text: p.gains-label;
+                        color: Theme.text-secondary;
+                        font-size: 10px;
+                        font-family: Theme.mono-face;
+                        vertical-alignment: center;
+                        width: 210px;
+                        overflow: elide;
+                        wrap: no-wrap;
+                    }
+                    if p.active : Rectangle {
+                        height: 20px;
+                        width: active-txt.preferred-width + 14px;
+                        border-radius: 10px;
+                        background: Theme.dark ? #1d3a2a : #d8f0e0;
+                        active-txt := Text {
+                            text: "生效中";
+                            color: Theme.signal-green;
+                            font-size: 10px;
+                            x: 7px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if p.selected && !p.active : Rectangle {
+                        height: 20px;
+                        width: sel-txt.preferred-width + 14px;
+                        border-radius: 10px;
+                        background: Theme.chip;
+                        sel-txt := Text {
+                            text: "查看中";
+                            color: Theme.text-secondary;
+                            font-size: 10px;
+                            x: 7px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
+}

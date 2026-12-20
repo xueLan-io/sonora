@@ -1,0 +1,1034 @@
+// 设置页 · 外观 / 播放 / 歌词
+// 文案与结构逐条对齐原版（index.html 的设置视图 + settings-layout.js 动态重排后的样子）。
+import { Theme, LucideIcon } from "theme.slint";
+import {
+    SettingsCard, SettingsRow, FillRow, Switch, SelectPill, ChipButton, NoteBox, CardNote,
+    SubPanel, SectionLabel, TagChip, ButtonRow, PageHeader, BarSlider, SpinBox,
+} from "settings-controls.slint";
+
+// 输出设备下拉的一行：设备显示名 + 是否当前设备
+export struct DeviceOption {
+    name: string,
+    current: bool,
+    // S203：端点探测可用（未连接的蓝牙/耳机端点置灰且不参与自动切换）
+    available: bool,
+}
+
+// 背景模式多选的一行（set-look.012）：key 对应原版 listeningModes 的键。
+// checked=已勾选；disabled=已达 6 项上限且自身未勾选。
+export struct BgModeOption {
+    key: string,
+    label: string,
+    checked: bool,
+    disabled: bool,
+}
+
+// S196：启用背景模式勾选列表里的模式小样（原版 .mode-pick-row .mode-preview 54px 宽）。
+// 用与上面十张缩略图同一套配色 + 主体符号，让每个勾选项都能看出是哪种构图。
+component BgPickArt inherits Rectangle {
+    in property <int> kind: 0;
+
+    border-radius: 4px;
+    clip: true;
+    background: root.kind == 0 ? @linear-gradient(135deg, #b7a6e6 0%, #7f6bb8 55%, #4a4664 100%)
+        : root.kind == 1 ? @linear-gradient(160deg, #2a2140 0%, #1d1830 100%)
+        : root.kind == 2 ? @linear-gradient(160deg, #101014 0%, #08080c 100%)
+        : root.kind == 3 ? @linear-gradient(160deg, #6a3f7d 0%, #2a1c33 100%)
+        : root.kind == 4 ? @linear-gradient(160deg, #6b4a86 0%, #241a33 100%)
+        : root.kind == 5 ? @linear-gradient(160deg, #efe7d2 0%, #d9cfb4 100%)
+        : root.kind == 6 ? @linear-gradient(160deg, #16202e 0%, #0d1420 100%)
+        : root.kind == 7 ? @linear-gradient(160deg, #3b3a4e 0%, #22212f 100%)
+        : root.kind == 8 ? @linear-gradient(160deg, #141026 0%, #0a0814 100%)
+        : @linear-gradient(160deg, #2c3550 0%, #131722 100%);
+
+    if root.kind == 0 || root.kind == 1 || root.kind == 5 || root.kind == 6 || root.kind == 7 || root.kind == 9 : Text {
+        text: "歌词";
+        color: root.kind == 5 ? #6b6350 : #f4eaff;
+        font-size: 8px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+    }
+    // 唱片 / 彩胶 / 光晕：小圆盘
+    if root.kind == 2 || root.kind == 3 || root.kind == 4 : Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: root.kind == 3 ? @linear-gradient(135deg, #d8a6e8 0%, #8f5fb0 100%)
+            : root.kind == 4 ? @linear-gradient(135deg, #c99ce8 0%, #6b4a86 100%)
+            : #16161a;
+        border-width: 1px;
+        border-color: #ffffff26;
+    }
+    // 落川 / 星轨：几道竖细光
+    if root.kind == 6 || root.kind == 8 : Rectangle {
+        x: 14px; y: 5px; width: 1px; height: parent.height - 10px;
+        background: #ffffff33;
+    }
+    if root.kind == 6 || root.kind == 8 : Rectangle {
+        x: 26px; y: 7px; width: 1px; height: parent.height - 14px;
+        background: #ffffff24;
+    }
+    if root.kind == 6 || root.kind == 8 : Rectangle {
+        x: 38px; y: 4px; width: 1px; height: parent.height - 8px;
+        background: #ffffff2e;
+    }
+}
+
+// 听歌背景缩略图：104×90 预览 + 下方名称，选中项描边提亮（.mode-choice）。
+component ModeThumb inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    in property <int> kind: 0;
+    callback pick(int);
+
+    width: 104px;
+    height: 104px;
+
+    TouchArea { clicked => { root.pick(root.kind); } }
+
+    VerticalLayout {
+        spacing: 6px;
+
+        Rectangle {
+            height: 78px;
+            border-radius: Theme.radius-s;
+            border-width: root.active ? 1px : 0px;
+            border-color: Theme.text;
+            clip: true;
+            background: root.kind == 0 ? @linear-gradient(135deg, #b7a6e6 0%, #7f6bb8 55%, #4a4664 100%)
+                : root.kind == 1 ? @linear-gradient(160deg, #2a2140 0%, #1d1830 100%)
+                : root.kind == 2 ? @linear-gradient(160deg, #101014 0%, #08080c 100%)
+                : root.kind == 3 ? @linear-gradient(160deg, #6a3f7d 0%, #2a1c33 100%)
+                : root.kind == 4 ? @linear-gradient(160deg, #6b4a86 0%, #241a33 100%)
+                : root.kind == 5 ? @linear-gradient(160deg, #efe7d2 0%, #d9cfb4 100%)
+                : root.kind == 6 ? @linear-gradient(160deg, #16202e 0%, #0d1420 100%)
+                : root.kind == 7 ? @linear-gradient(160deg, #3b3a4e 0%, #22212f 100%)
+                : root.kind == 8 ? @linear-gradient(160deg, #141026 0%, #0a0814 100%)
+                : @linear-gradient(160deg, #2c3550 0%, #131722 100%);
+
+            // 封面 / 大字 / 信笺这类给一点“歌词”暗示，避免十张都是纯色块
+            Text {
+                text: "歌词";
+                color: root.kind == 5 ? #6b6350 : #f4eaff;
+                font-size: root.kind == 1 ? 18px : 11px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                visible: root.kind == 0 || root.kind == 1 || root.kind == 5 || root.kind == 6 || root.kind == 7 || root.kind == 9;
+                opacity: root.kind == 0 ? 0.85 : 1;
+            }
+            // 唱片 / 彩胶：中央圆盘
+            Rectangle {
+                width: root.kind == 3 ? 52px : 44px;
+                height: self.width;
+                border-radius: self.width / 2;
+                visible: root.kind == 2 || root.kind == 3 || root.kind == 4;
+                background: root.kind == 3 ? @linear-gradient(135deg, #d8a6e8 0%, #8f5fb0 100%)
+                    : root.kind == 4 ? @linear-gradient(135deg, #c99ce8 0%, #6b4a86 100%)
+                    : #16161a;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: root.kind == 2 ? #6b5f8a : #f0d9ff;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            // 落川：几道竖细光（固定坐标，避免 int*length 的运算）
+            Rectangle {
+                visible: root.kind == 6 || root.kind == 8;
+                width: 1px; height: parent.height - 22px; y: 11px; x: 16px;
+                background: #ffffff24;
+            }
+            Rectangle {
+                visible: root.kind == 6 || root.kind == 8;
+                width: 1px; height: parent.height - 30px; y: 15px; x: 34px;
+                background: #ffffff1e;
+            }
+            Rectangle {
+                visible: root.kind == 6 || root.kind == 8;
+                width: 1px; height: parent.height - 18px; y: 9px; x: 52px;
+                background: #ffffff28;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text : Theme.text-secondary;
+            font-size: 11px;
+            horizontal-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+    }
+}
+
+export component PageAppearance inherits VerticalLayout {
+    callback select-choice(string,int);
+    in property <bool> theme-dark: true;
+    in property <string> wallpaper-text: "未启用";
+    in property <string> wallpaper-name: "";
+    in property <string> blur-text: "55%";
+    in property <float> blur: 0.55;
+    // S191：窗口透明强度（0..1 对应滑条 0%—100% 档位；实际不透明度由 Rust 按原版曲线换算）
+    in property <float> window-opacity-strength: 0;
+    in property <string> opacity-text: "0%";
+    in-out property <bool> hint-open: false;
+    in property <int> bg-mode: 0;
+    in property <bool> reduce-motion: false;
+    in property <bool> nav-library: true;
+    in property <bool> nav-ranking: true;
+    in property <bool> nav-mv: true;
+    in property <bool> nav-favorites: true;
+    in property <bool> nav-recent: true;
+    in property <string> bg-image-name: "";
+    in-out property <bool> wallpaper-preview-open: true;
+    in property <[BgModeOption]> bg-mode-options;
+    in property <string> bg-mode-count: "已选 6/6 项";
+    in-out property <bool> bg-picker-open: false;
+    in property <[bool]> bg-mode-enabled;
+    in property <string> blocklist-count: "已隐藏 0 张";
+
+    callback set-theme(bool);
+    callback toggle-bg-mode(string);
+    callback show-blocklist();
+    in property <image> wallpaper-frame;
+    in property <string> wallpaper-info;
+    callback toggle-wallpaper();
+    callback show-wallpaper-import();
+    callback set-reduce-motion(bool);
+    callback set-nav(int, bool);
+    callback pick-bg-image();
+    callback clear-bg-image();
+    callback pick-bg(int);
+    callback set-blur(float);
+    callback set-window-opacity(float);
+
+    // S194：默认听歌背景的横向滚动条状态（自绘 6px 滚动条；原版 .mode-choice-grid 底部）
+    property <length> hs-max: max(1121px - hs-flick.width, 0px);
+    property <length> hs-grip-wx: 0px;
+    property <length> hs-grip-left: 0px;
+    property <length> hs-track-w: 0px;
+    property <length> hs-thumb-w: 0px;
+    property <length> hs-max-scroll: 0px;
+    pure function hs-clamp(x: float) -> float { return max(0.0, min(1.0, x)); }
+    function hs-down(abs-x: length, local-x: length, track-w: length) {
+        let view-w = hs-flick.width;
+        let max-scroll = max(1121px - view-w, 0px);
+        let thumb-w = max(36px, track-w * (view-w / 1121px));
+        let travel = max(track-w - thumb-w, 1px);
+        let ratio0 = hs-clamp((-hs-flick.content-x) / max(max-scroll, 1px));
+        let thumb-left = travel * ratio0;
+        let on-thumb = local-x >= thumb-left && local-x <= thumb-left + thumb-w;
+        root.hs-grip-wx = abs-x + local-x;
+        root.hs-track-w = track-w;
+        root.hs-thumb-w = thumb-w;
+        root.hs-max-scroll = max-scroll;
+        root.hs-grip-left = on-thumb
+            ? local-x - thumb-left
+            : max(0px, min(travel, local-x - thumb-w / 2));
+        let ratio = hs-clamp(root.hs-grip-left / travel);
+        hs-flick.content-x = 0px - root.hs-max-scroll * ratio;
+    }
+    function hs-drag(abs-x: length, local-x: length) {
+        let travel = max(root.hs-track-w - root.hs-thumb-w, 1px);
+        let left = root.hs-grip-left + (abs-x + local-x - root.hs-grip-wx);
+        let ratio = hs-clamp(left / travel);
+        hs-flick.content-x = 0px - root.hs-max-scroll * ratio;
+    }
+
+    // S196：背景模式 key → 缩略图编号（与 ModeThumb 的 kind 一致）
+    pure function bg-kind(key: string) -> int {
+        if key == "cover" { return 0; }
+        if key == "large" { return 1; }
+        if key == "vinyl" { return 2; }
+        if key == "disc" { return 3; }
+        if key == "halo" { return 4; }
+        if key == "letter" { return 5; }
+        if key == "river" { return 6; }
+        if key == "mist" { return 7; }
+        if key == "star" { return 8; }
+        return 9;
+    }
+
+    spacing: 18px;
+
+    PageHeader { title: "外观"; subtitle: "主题、背景与听歌页视觉。"; }
+    Rectangle { height: 6px; }
+
+    SettingsCard {
+        heading: "外观";
+
+        FillRow {
+            label: "主题";
+            rule: false;
+            SelectPill {
+                label: root.theme-dark ? "深色" : "浅色";
+                current-label: root.theme-dark ? "深色" : "浅色";
+                options: ["浅色", "深色"];
+                horizontal-stretch: 1;
+                choice-key: "theme";
+            }
+        }
+
+        CardNote {
+            body: "选择喜欢的图片作为全局背景图；图片会复制到应用目录，原图移动后仍可使用。";
+        }
+
+        FillRow {
+            label: "随心换背景";
+            rule: false;
+            ChipButton { label: "导入壁纸"; clicked => { root.show-wallpaper-import(); } }
+            ChipButton { label: "选择图片"; clicked => { root.pick-bg-image(); } }
+            ChipButton { label: "清除背景"; clicked => { root.clear-bg-image(); } }
+            Text {
+                text: root.bg-image-name == "" ? "尚未选图" : root.bg-image-name;
+                color: Theme.text-muted;
+                font-size: 11px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+
+        FillRow {
+            label: "动态壁纸";
+            rule: false;
+            if root.wallpaper-name != "" : ChipButton { label: root.wallpaper-text == "已启用" ? "停用" : "启用"; clicked => { root.toggle-wallpaper(); } }
+            ChipButton { label: root.wallpaper-preview-open ? "收起壁纸预览" : "展开壁纸预览"; clicked => { root.wallpaper-preview-open = !root.wallpaper-preview-open; } }
+        }
+
+
+        FillRow {
+            label: "已隐藏的壁纸";
+            rule: false;
+            ChipButton { label: "管理"; clicked => { root.show-blocklist(); } }
+        }
+
+        Text {
+            text: root.blocklist-count;
+            color: Theme.text-secondary;
+            font-size: 11px;
+            height: 34px;
+            vertical-alignment: center;
+        }
+
+        // 支持哪些壁纸？（原版 <details>：点一下展开说明，S190）
+        Rectangle {
+            height: hint-body.preferred-height;
+            border-radius: Theme.radius-s;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            background: Theme.panel;
+            hint-body := VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 7px;
+                padding-bottom: 7px;
+                spacing: 7px;
+                HorizontalLayout {
+                    height: 18px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    LucideIcon {
+                        size: 14px;
+                        src: root.hint-open ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                        tone: Theme.text-secondary;
+                    }
+                    Text {
+                        text: "支持哪些壁纸？";
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                }
+                if root.hint-open : Text {
+                    text: "支持 Wallpaper Engine 的「视频」「图片」「场景」壁纸：选择创意工坊 content/431960 或 projects 文件夹后挑选。场景壁纸会解包并实时渲染平面与视差，粒子/脚本等复杂效果部分还原；web / application 类型依赖 Wallpaper Engine 运行时，暂不导入。视频需为 mp4 / webm，静音循环播放。";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+            TouchArea { clicked => { root.hint-open = !root.hint-open; } }
+        }
+        Rectangle { height: 12px; }
+
+        // 两条滑杆并排：窗口透明强度 / 壁纸毛玻璃
+        Rectangle {
+            height: 76px;
+            HorizontalLayout {
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 26px;
+                cross-axis-alignment: start;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 7px;
+                    HorizontalLayout {
+                        height: 18px;
+                        Text { text: "窗口透明强度"; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: root.opacity-text; color: Theme.text; font-size: 12px; vertical-alignment: center; font-family: Theme.mono-face; }
+                    }
+                    BarSlider { value: root.window-opacity-strength; moved(v) => { root.set-window-opacity(v); } }
+                    Text { text: "越小越透明·前半段更细调"; color: Theme.text-muted; font-size: 11px; wrap: no-wrap; overflow: elide; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 7px;
+                    HorizontalLayout {
+                        height: 18px;
+                        Text { text: "壁纸毛玻璃"; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: root.blur-text; color: Theme.text; font-size: 12px; vertical-alignment: center; font-family: Theme.mono-face; }
+                    }
+                    BarSlider { value: root.blur; moved(v) => { root.set-blur(v); } }
+                    Text { text: "仅动态壁纸·越小越清晰"; color: Theme.text-muted; font-size: 11px; wrap: no-wrap; overflow: elide; }
+                }
+            }
+        }
+
+        // S193：开关紧贴标签（原版 .option-row：标签 114 固定列 + 紧邻复选框）
+        FillRow {
+            label: "减少动态效果";
+            rule: false;
+            Switch { on: root.reduce-motion; toggled => { root.set-reduce-motion(!root.reduce-motion); } }
+        }
+
+        Rectangle { height: 10px; }
+
+        // 默认听歌背景
+        VerticalLayout {
+            spacing: 4px;
+            SectionLabel { body: "默认听歌背景"; }
+            Text {
+                text: "也可在听歌页右上角随时切换";
+                color: Theme.text-secondary;
+                font-size: 11px;
+            }
+            Rectangle { height: 6px; }
+
+            // 一行横滑：十种模式，滚轮/拖拽浏览（原版 .mode-choice-grid）
+            // S194：原版底部有 6px 横向滚动条（可拖）；迁移版此前只有拖拽、看不到位置。
+            Rectangle {
+                height: 116px;
+                background: transparent;
+
+                hs-flick := Flickable {
+                    x: 0px;
+                    y: 2px;
+                    width: parent.width;
+                    height: 104px;
+                    content-width: 1121px;
+                    content-height: 104px;
+                    interactive: true;
+                    HorizontalLayout {
+                        spacing: 9px;
+                        ModeThumb { label: "封面"; kind: 0; active: root.bg-mode == 0; pick(k) => { root.pick-bg(k); } }
+                        ModeThumb { label: "大字"; kind: 1; active: root.bg-mode == 1; pick(k) => { root.pick-bg(k); } }
+                        ModeThumb { label: "唱片"; kind: 2; active: root.bg-mode == 2; pick(k) => { root.pick-bg(k); } }
+                        ModeThumb { label: "彩胶"; kind: 3; active: root.bg-mode == 3; pick(k) => { root.pick-bg(k); } }
+                        ModeThumb { label: "光晕"; kind: 4; active: root.bg-mode == 4; pick(k) => { root.pick-bg(k); } }
+                        ModeThumb { label: "信笺"; kind: 5; active: root.bg-mode == 5; pick(k) => { root.pick-bg(k); } }
+                        ModeThumb { label: "落川"; kind: 6; active: root.bg-mode == 6; pick(k) => { root.pick-bg(k); } }
+                        ModeThumb { label: "雾屿"; kind: 7; active: root.bg-mode == 7; pick(k) => { root.pick-bg(k); } }
+                        ModeThumb { label: "星轨"; kind: 8; active: root.bg-mode == 8; pick(k) => { root.pick-bg(k); } }
+                        ModeThumb { label: "图片背景"; kind: 9; active: root.bg-mode == 9; pick(k) => { root.pick-bg(k); } }
+                    }
+                }
+
+                // 自绘横向滚动条（原版 scrollbar 6px 高、轨道透明、拇指用 --ui-line）
+                hs-bar := Rectangle {
+                    x: 0px;
+                    y: 110px;
+                    width: parent.width;
+                    height: 6px;
+                    background: transparent;
+                    visible: root.hs-max > 0px;
+
+                    Rectangle {
+                        x: (parent.width - self.width)
+                            * hs-clamp((-hs-flick.content-x) / max(root.hs-max, 1px));
+                        width: max(36px, parent.width * (parent.width / 1121px));
+                        height: 6px;
+                        border-radius: 3px;
+                        background: hs-ta.pressed
+                            ? (Theme.dark ? #ffffff55 : #1d243057)
+                            : (Theme.dark ? #ffffff2e : #1d243033);
+                    }
+
+                    hs-ta := TouchArea {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        pointer-event(event) => {
+                            if (event.button == PointerEventButton.left
+                                && event.kind == PointerEventKind.down) {
+                                root.hs-down(self.absolute-position.x, self.mouse-x, self.width);
+                                EventResult.accept
+                            } else {
+                                EventResult.reject
+                            }
+                        }
+                        moved => {
+                            if (self.pressed) {
+                                root.hs-drag(self.absolute-position.x, self.mouse-x);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 10px; }
+
+        HorizontalLayout {
+            height: 44px;
+            spacing: 12px;
+            cross-axis-alignment: center;
+            SectionLabel { body: "启用的背景模式"; }
+            Text {
+                text: "在下拉里逐项勾选，最多 6 项；听歌页只展示勾选的模式";
+                color: Theme.text-secondary;
+                font-size: 11px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            ChipButton {
+                label: root.bg-mode-count;
+                small-h: 32px;
+                clicked => { root.bg-picker-open = !root.bg-picker-open; }
+            }
+        }
+
+        // 展开的勾选列表：内联在卡片里（浮层在 ScrollView 里定位会飘）。
+        if root.bg-picker-open : Rectangle {
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            background: Theme.panel;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 2px;
+                for opt in root.bg-mode-options : Rectangle {
+                    height: 42px;
+                    border-radius: Theme.radius-s;
+                    background: opt.checked ? Theme.bg-hover : transparent;
+                    op-ta := TouchArea {
+                        enabled: !opt.disabled || opt.checked;
+                        clicked => { root.toggle-bg-mode(opt.key); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        spacing: 9px;
+                        cross-axis-alignment: center;
+                        // 自绘 checkbox：勾选态显示勾
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 3px;
+                            border-width: 1px;
+                            border-color: opt.checked ? Theme.primary : Theme.border;
+                            background: opt.checked ? Theme.primary : transparent;
+                            if opt.checked : LucideIcon {
+                                size: 12px;
+                                src: @image-url("icons/check.svg");
+                                tone: Theme.dark ? #181818 : #ffffff;
+                                x: 2px;
+                                y: 2px;
+                            }
+                        }
+                        // S196：原版每条带 54px 宽的模式小样，勾选前就能看出构图
+                        BgPickArt {
+                            width: 58px;
+                            height: 32px;
+                            kind: root.bg-kind(opt.key);
+                            opacity: op-ta.enabled ? 1 : 0.5;
+                        }
+                        Text {
+                            text: opt.label;
+                            color: op-ta.enabled ? Theme.text : Theme.text-muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SettingsCard {
+        heading: "侧边栏分页";
+
+        CardNote {
+            body: "按需隐藏左侧入口；“设置”不受影响，随时可以改回来。";
+        }
+
+        SettingsRow {
+            label: "音乐库";
+            Switch { on: root.nav-library; toggled => { root.set-nav(0, !root.nav-library); } }
+        }
+        SettingsRow {
+            label: "收听排行";
+            Switch { on: root.nav-ranking; toggled => { root.set-nav(1, !root.nav-ranking); } }
+        }
+        SettingsRow {
+            label: "MV";
+            Switch { on: root.nav-mv; toggled => { root.set-nav(2, !root.nav-mv); } }
+        }
+        SettingsRow {
+            label: "我喜欢";
+            Switch { on: root.nav-favorites; toggled => { root.set-nav(3, !root.nav-favorites); } }
+        }
+        SettingsRow {
+            label: "最近播放";
+            last: true;
+            Switch { on: root.nav-recent; toggled => { root.set-nav(4, !root.nav-recent); } }
+        }
+    }
+}
+
+export component PagePlayback inherits VerticalLayout {
+    in property <string> device: "";
+    in property <string> signal: "";
+    in property <string> rate: "48.0 kHz";
+    in property <bool> exclusive: false;
+    in property <string> policy: "智能记忆";
+    in property <string> channel: "按设备自动";
+    in property <bool> viz: true;
+    in property <string> mode-text: "顺序播放";
+    in property <string> speed-text: "1× 标准";
+    in property <bool> gapless: true;
+    in property <bool> replay-gain: true;
+    in property <string> crossfade: "500";
+    in property <bool> hw-accel: true;
+    in property <string> fir-text: "未启用";
+    // 输出设备下拉：候选列表 + 是否展开（由 Rust 点击时枚举后写入）
+    in property <[DeviceOption]> device-options;
+    in-out property <bool> device-open: false;
+
+    callback set-exclusive(bool);
+    callback set-gapless(bool);
+    callback set-replay-gain(bool);
+    callback set-hw-accel(bool);
+    // 真实动作：输出设备/策略/声道/播放顺序/速度/交叠/频谱/重连/诊断
+    callback cycle-mode();
+    callback cycle-speed();
+    callback cycle-channel();
+    callback cycle-policy();
+    // S209：交叉淡入改为可输入数值 + 上下微调（-1/+1 档，每档 500ms）与提交
+    callback step-crossfade(int);
+    callback commit-crossfade(string);
+    callback toggle-viz(bool);
+    callback reconnect();
+    callback diagnose();
+    // 卷积校正
+    callback fir-pick();
+    callback fir-apply();
+    callback fir-close();
+    // 输出设备下拉：打开时请求枚举；点选某台设备写回并重连
+    callback refresh-devices();
+    callback select-device(string);
+    // #22：真实下拉选中某个候选项（key 标识设置项，index 为选项序号）。
+    callback select-choice(string, int);
+    // 系统入口（Windows 声音设置 / 单声道 / 音效增强）
+    callback open-system(string);
+
+    spacing: 18px;
+
+    PageHeader { title: "播放"; subtitle: "输出方式、播放顺序与响度。"; }
+    Rectangle { height: 6px; }
+
+    SettingsCard {
+        heading: "输出链路";
+
+        CardNote {
+            body: "设备选择、切换策略与声道映射；改动会自动重连输出。";
+        }
+
+        FillRow {
+            label: "输出设备";
+            last: true;
+            SelectPill {
+                label: root.device;
+                horizontal-stretch: 1;
+                // 点击即枚举设备并展开候选（后台线程跑 cpal，结果回填后由 tick 打开）
+                clicked => { root.refresh-devices(); }
+            }
+            ChipButton { label: "重新连接"; icon: @image-url("icons/refresh-cw.svg"); show-icon: true; clicked => { root.reconnect(); } }
+        }
+
+        // 输出设备候选下拉：展开在卡片内、列表随内容增高（点外部 / 选中即收起）
+        if root.device-open : Rectangle {
+            height: min(root.device-options.length, 6) * 38px + 12px;
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            background: Theme.panel;
+            clip: true;
+
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                for opt in root.device-options : Rectangle {
+                    height: 38px;
+                    border-radius: Theme.radius-s;
+                    background: opt.current ? Theme.bg-active : (dopt.has-hover && opt.available ? Theme.bg-hover : transparent);
+                    // S203：未连接的设备置灰、不可点击，避免误选后无声
+                    dopt := TouchArea {
+                        enabled: opt.available;
+                        clicked => { root.device-open = false; root.select-device(opt.name); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: opt.available ? opt.name : opt.name + "（未连接）";
+                            color: opt.available ? Theme.text : Theme.text-muted;
+                            font-size: 12.5px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        if opt.current : LucideIcon { size: 15px; src: @image-url("icons/check.svg"); tone: Theme.text; }
+                    }
+                }
+            }
+        }
+
+        // 实时输出链路：状态点（带一圈光晕）+ 说明 + 采样率贴右
+        // S204：原版 signal-strip 的点有一圈 4px 半透明光环；采样率与右侧 LIVE 同位，贴容器右缘。
+        Rectangle {
+            height: 56px;
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            background: @linear-gradient(112deg, Theme.panel 0%, Theme.panel 62%, Theme.signal-green.with-alpha(0.07) 100%);
+            HorizontalLayout {
+                height: parent.height;
+                padding-left: 11px;
+                padding-right: 11px;
+                spacing: 11px;
+                cross-axis-alignment: center;
+
+                // 状态点 + 4px 光环（原版 box-shadow: 0 0 0 4px color-mix(...)）
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    background: Theme.signal-green.with-alpha(0.16);
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        x: 4px;
+                        y: 4px;
+                        background: Theme.signal-green;
+                    }
+                }
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    alignment: start;
+                    Text {
+                        text: "实时输出链路";
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        letter-spacing: 1px;
+                        wrap: no-wrap;
+                    }
+                    Text {
+                        text: root.signal;
+                        color: Theme.text;
+                        font-size: 12px;
+                        wrap: no-wrap;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+                Text {
+                    text: root.rate;
+                    color: Theme.signal-green;
+                    font-size: 10px;
+                    font-family: Theme.mono-face;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    width: 76px;
+                }
+            }
+        }
+        Rectangle { height: 12px; }
+
+        FillRow {
+            label: "新设备自动切换";
+            last: true;
+            SelectPill { label: root.policy; current-label: root.policy; options: ["智能记忆", "总是跟随", "仅手动"]; horizontal-stretch: 1; choice-key: "policy"; }
+        }
+
+        CardNote {
+            body: "核对输出设备、系统单声道与音效增强，或导出诊断信息。";
+        }
+
+        FillRow {
+            label: "声道映射";
+            last: true;
+            SelectPill { label: root.channel; current-label: root.channel; options: ["按设备自动", "始终立体声"]; horizontal-stretch: 1; choice-key: "channel"; }
+        }
+
+        // S208：长说明与卡片内其它说明条同宽、自动换行，卡片随内容增高（原固定 60 高会裁字）
+        CardNote {
+            body: "按设备自动：独占模式下，5.1 / 7.1 音源遇到同布局设备时逐声道直通，设备声道少于音源时按 ITU-R BS.775 下混；单声道会复制到全部声道。始终立体声：一律折成立体声，适合只有两只音箱或不确定设备能力时。共享模式始终立体声（Windows 混音器负责），改动会立刻重连输出。";
+        }
+
+        // S205：原版是 .option-row，开关紧跟标签文本右侧（不推到行尾）
+        HorizontalLayout {
+            height: 44px;
+            spacing: 14px;
+            cross-axis-alignment: center;
+            alignment: start;
+            Text {
+                text: "播放详情频谱";
+                color: Theme.text;
+                font-size: 12px;
+                width: 114px;
+                vertical-alignment: center;
+            }
+            Switch { on: root.viz; toggled => { root.toggle-viz(!root.viz); } }
+        }
+    }
+
+    SettingsCard {
+        metal: true;
+        heading: "ASIO 与 WASAPI 独占输出";
+
+        CardNote {
+            body: "在上方输出设备中选择 ASIO 驱动（声道 1 / 2）或 USB 独占（WASAPI）。未列出 ASIO 时请安装厂商驱动。选择普通设备退出直连。";
+        }
+
+        SettingsRow {
+            label: root.device.starts-with("ASIO · ") ? "ASIO 直连" : "WASAPI 独占";
+            // S206：提示语收短到一行；ASIO 说明保留在上面 CardNote
+            hint: root.device.starts-with("ASIO · ") || root.device.starts-with("USB 独占 · ") ? "当前由所选设备决定输出模式，切换到普通设备可退出。" : "绕过 Windows 混音器；设备不接受时自动回退共享模式。";
+            last: true;
+            if !root.device.starts-with("ASIO · ") && !root.device.starts-with("USB 独占 · "): Switch { on: root.exclusive; toggled => { root.set-exclusive(!root.exclusive); } }
+        }
+
+        Rectangle { height: 14px; }
+        // .metal-actions 的金色上边线（原版 border-top: 1px #c9ab6d 20%）
+        Rectangle { height: 1px; background: #c9ab6d33; }
+        Rectangle { height: 13px; }
+
+        ButtonRow {
+            ChipButton { label: "读取设备与声道诊断"; icon: @image-url("icons/headphones.svg"); show-icon: true; clicked => { root.diagnose(); } }
+            if !root.device.starts-with("ASIO · ") && !root.device.starts-with("USB 独占 · "): ChipButton { label: "立即切换为独占输出"; clicked => { root.set-exclusive(true); } }
+        }
+    }
+
+    SettingsCard {
+        heading: "卷积校正（FIR）";
+
+        CardNote {
+            body: "用 REW 等工具导出的脉冲响应 WAV 做房间/耳机校正；Bit-Perfect 独占会话自动排除卷积。";
+        }
+        SettingsRow {
+            label: "脉冲响应";
+            hint: "WAV（PCM 16/24/32 或 32 位浮点）";
+            SelectPill { label: root.fir-text; horizontal-stretch: 1; clicked => { root.fir-pick(); } }
+        }
+        Rectangle { height: 10px; }
+        ButtonRow {
+            ChipButton { label: "重新应用"; clicked => { root.fir-apply(); } }
+            ChipButton { label: "关闭卷积"; clicked => { root.fir-close(); } }
+        }
+    }
+
+    SettingsCard {
+        heading: "声音对照";
+
+        CardNote {
+            body: "同一首 FLAC、同一设备与音量，先关掉 EQ 与交叉淡入，再与 Foobar2000 对照。";
+        }
+        Rectangle { height: 2px; }
+
+        ButtonRow {
+            ChipButton { label: "Windows 输出设备"; clicked => { root.open-system("sound"); } }
+            ChipButton { label: "单声道设置"; clicked => { root.open-system("mono"); } }
+            ChipButton { label: "音效增强 / 设备属性"; clicked => { root.open-system("enhance"); } }
+        }
+    }
+
+    SettingsCard {
+        heading: "播放偏好";
+
+        CardNote {
+            body: "改完自动存，不用点保存。";
+        }
+
+        SettingsRow {
+            label: "播放顺序";
+            SelectPill { label: root.mode-text; current-label: root.mode-text; options: ["顺序播放", "随机播放", "单曲循环", "列表循环"]; width: 141px; choice-key: "mode"; }
+        }
+        SettingsRow {
+            label: "播放速度";
+            SelectPill { label: root.speed-text; current-label: root.speed-text; options: ["0.75×", "1× 标准", "1.25×", "1.5×", "2×"]; width: 141px; choice-key: "speed"; }
+        }
+        SettingsRow {
+            label: "无缝衔接";
+            Switch { on: root.gapless; toggled => { root.set-gapless(!root.gapless); } }
+        }
+        SettingsRow {
+            label: "响度均衡（ReplayGain）";
+            hint: "播放时按标签中的 ReplayGain/R128 增益拉平响度，并以曲目峰值收紧增益防止削波；无标签的曲目不受影响";
+            Switch { on: root.replay-gain; toggled => { root.set-replay-gain(!root.replay-gain); } }
+        }
+        SettingsRow {
+            label: "交叉淡入（毫秒）";
+            hint: "0 为关闭；1000 毫秒等于 1 秒；可直接输入或点右侧上下箭头按 500 步进";
+            // S209：原版是 number 输入框 + 步进箭头，可输入任意 0–12000 的值
+            SpinBox {
+                value: root.crossfade;
+                step: 500;
+                stepped(d) => { root.step-crossfade(d); }
+                committed(t) => { root.commit-crossfade(t); }
+            }
+        }
+        SettingsRow {
+            label: "硬件加速";
+            hint: "用显卡渲染界面，通常更顺；花屏或透明窗异常时关掉试试。改完要从托盘彻底退出再开，收进托盘不算重启";
+            last: true;
+            Switch { on: root.hw-accel; toggled => { root.set-hw-accel(!root.hw-accel); } }
+        }
+    }
+}
+
+export component PageLyrics inherits VerticalLayout {
+    callback select-choice(string,int);
+    in property <string> lyric-mode: "原文 + 翻译";
+    in property <string> word-mode: "逐字优先";
+    in property <bool> desktop-lyrics: false;
+    in property <string> desktop-layout: "横向歌词";
+    in property <string> font-size: "29";
+    in property <bool> low-refresh: false;
+    in property <bool> word-gradient: true;
+    in property <bool> desktop-locked: false;
+    in property <bool> desktop-click-through: false;
+
+    callback set-desktop-lyrics(bool);
+    // 真实动作：语言 / 高亮方式 / 桌面布局 / 刷新率 / 逐字渐变 / 字号 / 锁定 / 穿透 / 归位
+    callback cycle-lyric-mode();
+    callback cycle-word-mode();
+    callback cycle-desktop-layout();
+    callback toggle-low-refresh(bool);
+    callback toggle-word-gradient(bool);
+    callback step-desktop-font(int);
+    callback commit-desktop-font(string);
+    callback toggle-lock();
+    callback toggle-click-through();
+    callback restore-position();
+    // S212：对齐原版——「歌词样式与渐变配色」打开独立样式小窗，不再平铺配色
+    callback open-style-window();
+
+    spacing: 18px;
+
+    PageHeader { title: "歌词"; subtitle: "歌词显示与桌面歌词。"; }
+    Rectangle { height: 6px; }
+
+    SettingsCard {
+        heading: "听歌页歌词";
+        icon: @image-url("icons/captions.svg");
+        heading-icon: true;
+
+        CardNote {
+            body: "决定默认语言与逐字方式；单首校准在听歌页“歌词设置”里。";
+        }
+
+        SettingsRow {
+            label: "显示语言";
+            SelectPill { label: root.lyric-mode; current-label: root.lyric-mode; options: ["原文", "原文 + 翻译"]; width: 141px; choice-key: "lyric-mode"; }
+        }
+        SettingsRow {
+            label: "高亮方式";
+            hint: "逐字优先使用原时间点；普通 LRC 自动模拟，无时间点时整行显示";
+            last: true;
+            SelectPill { label: root.word-mode; current-label: root.word-mode; options: ["逐字优先", "整行高亮"]; width: 141px; choice-key: "word-mode"; }
+        }
+    }
+
+    SettingsCard {
+        heading: "桌面歌词";
+        icon: @image-url("icons/captions.svg");
+        heading-icon: true;
+
+        NoteBox { text: "独立透明窗悬浮在桌面上播放；锁定、穿透与位置都在这里调整。"; }
+        Rectangle { height: 12px; }
+
+        SubPanel {
+            show-head: true;
+            heading: "窗口控制";
+            icon: @image-url("icons/sliders-horizontal.svg");
+
+            HorizontalLayout {
+                spacing: 7px;
+
+                ChipButton {
+                    label: root.desktop-lyrics ? "关闭桌面歌词" : "开启桌面歌词";
+                    clicked => { root.set-desktop-lyrics(!root.desktop-lyrics); }
+                }
+                ChipButton { label: root.desktop-layout; icon: @image-url("icons/chevron-down.svg"); show-icon: true; clicked => { root.cycle-desktop-layout(); } }
+                ChipButton { label: root.desktop-locked ? "已锁定" : "锁定位置"; clicked => { root.toggle-lock(); } }
+                ChipButton { label: root.desktop-click-through ? "已穿透" : "恢复点击"; clicked => { root.toggle-click-through(); } }
+                ChipButton { label: "恢复屏内位置"; clicked => { root.restore-position(); } }
+            }
+        }
+        Rectangle { height: 10px; }
+
+        SettingsRow {
+            label: "桌面歌词字号";
+            hint: "范围为 18–48，横向与竖向分别保存";
+            SpinBox {
+                value: root.font-size;
+                width: 108px;
+                stepped(d) => { root.step-desktop-font(d); }
+                committed(t) => { root.commit-desktop-font(t); }
+            }
+        }
+        SettingsRow {
+            label: "降低桌面歌词刷新率";
+            hint: "极限省电：歌词约 8fps 重绘、状态推送降到 1 秒一次。游戏全屏已默认流畅自绘，一般无需开启";
+            Switch { on: root.low-refresh; toggled => { root.toggle-low-refresh(!root.low-refresh); } }
+        }
+        SettingsRow {
+            label: "逐字渐变";
+            hint: "关闭后歌词按整行高亮，不再逐字填充，降低渲染占用";
+            Switch { on: root.word-gradient; toggled => { root.toggle-word-gradient(!root.word-gradient); } }
+        }
+
+        Rectangle { height: 8px; }
+        ButtonRow {
+            ChipButton {
+                label: "歌词样式与渐变配色…";
+                icon: @image-url("icons/sliders-horizontal.svg");
+                show-icon: true;
+                clicked => { root.open-style-window(); }
+            }
+        }
+    }
+}

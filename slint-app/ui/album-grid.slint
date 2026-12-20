@@ -1,0 +1,281 @@
+// 专辑网格：对应原版 #album-grid（styles.css）+ .album-tile 系列（card-design.css）。
+// Slint 1.19 没有 GridView，用 Flickable + for x[i] 手动排布，
+// 列数按 CSS auto-fill minmax(155px,1fr) 的等价算式随宽度自适应。
+//
+// 卡片形态（原版注释：卡片样式只由内容决定）：
+// 有封面 → 「封面内嵌文字」：标题/曲目数压在封面底部的黑色渐变里；
+// 无封面 → 「字形封面」：专辑名缩写字 + accent 渐变底。
+import { Theme } from "theme.slint";
+import { CheckMark } from "track-table.slint";
+
+export struct AlbumTile {
+    id: string,
+    name: string,
+    meta: string,
+    monogram: string,
+    cover: image,
+    // 批量模式的组勾选态：0 未选 / 1 部分 / 2 全选（与原版 group-checkbox 同口径）
+    selected: int,
+}
+
+export component AlbumGrid inherits Rectangle {
+    in property <[AlbumTile]> rows;
+    in property <bool> bulk: false;
+    // S026：带上被点封面格的窗口坐标与尺寸，供根层做「封面飞入详情头图」过渡
+    callback open(string, length, length, length, length);
+    callback toggle-group(string);
+    // 滚动偏移外抛（正值）：曲库页按它折叠页头
+    callback scroll-moved(length);
+
+    background: transparent;
+
+    // #album-grid 的 gap：card-design.css 覆盖为 20px 18px（行距 20、列距 18）
+    property <length> gap-x: 18px;
+    property <length> gap-y: 20px;
+    // .album-grid padding: 6px 0 20px
+    property <length> pad-top: 6px;
+    property <length> pad-bottom: 20px;
+    // 列数：auto-fill minmax(155px, 1fr) → 能塞下几列排几列
+    property <int> cols: max(1, Math.floor((self.width + gap-x) / (155px + gap-x)));
+    // 列宽：剩余空间均分（1fr）
+    property <length> tile-w: (self.width - (cols - 1) * gap-x) / cols;
+    property <length> content-h: pad-top + Math.ceil(rows.length * 1.0 / cols) * (tile-w + gap-y) + pad-bottom;
+
+    // clip 只能落在 Rectangle 上，包一层再放 Flickable
+    Rectangle {
+        clip: true;
+        width: parent.width;
+        height: parent.height;
+
+        flick := Flickable {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            content-height: root.content-h;
+            // 鼠标拖动内容不滚动（滚轮 / 自绘滚动条仍可滚）
+            mouse-drag-pan-enabled: false;
+            changed content-y => {
+                root.scroll-moved(max(0px, -self.content-y));
+            }
+
+            for tile[i] in root.rows : Rectangle {
+                property <int> tile-col: Math.mod(i, root.cols);
+                property <int> tile-row: Math.floor(i / root.cols);
+                x: tile-col * (root.tile-w + root.gap-x);
+                y: root.pad-top + tile-row * (root.tile-w + root.gap-y);
+                width: root.tile-w;
+                height: root.tile-w;
+                background: transparent;
+
+                ta := TouchArea {
+                    clicked => {
+                        root.open(tile.id, self.absolute-position.x, self.absolute-position.y,
+                            self.width, self.height);
+                    }
+                }
+
+                // .album-tile .album-card：1px 描边、radius-m、ui-surface 底；
+                // hover 时 translateY(-3px) + accent 描边 + 阴影（card-design.css）
+                card := Rectangle {
+                    y: ta.has-hover ? -3px : 0;
+                    width: parent.width;
+                    height: parent.width;
+                    clip: true;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    // --ui-line = text 11%；hover = accent 38% 混 ui-line（近似定值）
+                    border-color: tile.selected > 0
+                        ? Theme.text-secondary
+                        : (ta.has-hover
+                            ? (Theme.dark ? #d7d7d772 : #2f3a4a70)
+                            : (Theme.dark ? #e0e0e01c : #1d24301c));
+                    background: tile.selected > 0 ? Theme.bg-active : Theme.bg-elevated;
+                    drop-shadow-blur: ta.has-hover ? 14px : 0px;
+                    drop-shadow-color: Theme.dark ? #00000059 : #1d24302e;
+
+                    // 封面（aspect-ratio 1、object-fit cover）
+                    Image {
+                        source: tile.cover;
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        image-fit: ImageFit.cover;
+                        visible: tile.cover.width > 0;
+                    }
+
+                    // 无封面：字形封面（.tile-initial .tile-monogram）
+                    // 原版是 accent 渐变叠 radial 光斑，这里用两层近似
+                    Rectangle {
+                        visible: tile.cover.width <= 0;
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        background: @linear-gradient(145deg,
+                            Theme.dark ? #2a2a2a : #eef0f6,
+                            Theme.bg-elevated);
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            // radial 光斑在原版偏左上（26% 18%），Slint 只有居中 radial，取近似
+                            background: @radial-gradient(circle,
+                                Theme.dark ? #d5d5d51f : #343d4d1f,
+                                transparent);
+                        }
+                        Text {
+                            text: tile.monogram;
+                            width: parent.width;
+                            height: parent.height;
+                            // clamp(28px, 3.2vw, 46px)：1322 窗口下约 42px，定值近似
+                            font-size: 40px;
+                            font-weight: 300;
+                            letter-spacing: 3px;
+                            color: Theme.dark ? #e0e0e0b3 : #1d2430b3;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // 内嵌文字（.tile-embed）：压在封面底部的黑色渐变，34/12/11 内边距
+                    Rectangle {
+                        x: 0;
+                        y: parent.height - 84px;
+                        width: parent.width;
+                        height: 84px;
+                        background: @linear-gradient(0deg,
+                            #000000db 0%,
+                            #0000008a 55%,
+                            #00000000 100%);
+                        VerticalLayout {
+                            alignment: end;
+                            spacing: 3px;
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-bottom: 11px;
+                            Text {
+                                text: tile.name;
+                                color: #ffffff;
+                                font-size: 13px;
+                                font-weight: 600;
+                                overflow: elide;
+                                wrap: no-wrap;
+                            }
+                            Text {
+                                text: tile.meta;
+                                color: #ffffffd1;
+                                font-size: 11px;
+                                overflow: elide;
+                                wrap: no-wrap;
+                            }
+                        }
+                    }
+                }
+
+                // 批量模式的组勾选框（原版 .group-checkbox：left/top 10px）
+                // 命中区放大到 30×30（视觉仍 18×18），比原版小复选框更好点
+                if root.bulk : Rectangle {
+                    x: 4px;
+                    y: 4px;
+                    width: 30px;
+                    height: 30px;
+                    background: transparent;
+                    Rectangle {
+                        x: 6px;
+                        y: 6px;
+                        width: 18px;
+                        height: 18px;
+                        border-radius: Theme.radius-xs;
+                        background: Theme.bg-elevated;
+                        drop-shadow-blur: 4px;
+                        drop-shadow-color: Theme.dark ? #00000080 : #1d243033;
+                        CheckMark {
+                            state: tile.selected;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                    TouchArea {
+                        clicked => { root.toggle-group(tile.id); }
+                    }
+                }
+            }
+        }
+    }
+
+    // 自绘滚动条：与 track-table 同款 6px 圆角细条，曲库页右缘偏移 23px。
+    // 拖动期间冻结按下瞬间的几何，用窗口坐标算位移，避免页头折叠引发比例重算抖动。
+    property <length> sb-grip-wy: 0px;
+    property <length> sb-grip-top: 0px;
+    property <length> sb-track-h: 0px;
+    property <length> sb-thumb-h: 0px;
+    property <length> sb-max-scroll: 0px;
+    function sb-down(abs-y: length, local-y: length, track-h: length) {
+        let view-h = flick.height;
+        let max-scroll = max(root.content-h - view-h, 0px);
+        let thumb-h = max(36px, track-h * view-h / max(root.content-h, 1px));
+        let travel = max(track-h - thumb-h, 1px);
+        let thumb-top = travel * ((-flick.content-y) / max(max-scroll, 1px));
+        let on-thumb = local-y >= thumb-top && local-y <= thumb-top + thumb-h;
+        root.sb-grip-wy = abs-y + local-y;
+        root.sb-track-h = track-h;
+        root.sb-thumb-h = thumb-h;
+        root.sb-max-scroll = max-scroll;
+        root.sb-grip-top = on-thumb
+            ? local-y - thumb-top
+            : max(0px, min(travel, local-y - thumb-h / 2));
+        let ratio = max(0, min(1, root.sb-grip-top / travel));
+        flick.content-y = -ratio * max-scroll;
+    }
+    function sb-drag(abs-y: length, local-y: length) {
+        let travel = max(root.sb-track-h - root.sb-thumb-h, 1px);
+        let top = root.sb-grip-top + (abs-y + local-y - root.sb-grip-wy);
+        let ratio = max(0, min(1, top / travel));
+        flick.content-y = -ratio * root.sb-max-scroll;
+    }
+
+    bar := Rectangle {
+        x: parent.width + 23px;
+        y: 1px;
+        width: 6px;
+        height: parent.height - 2px;
+        background: transparent;
+        visible: root.content-h > flick.height + 1px;
+
+        Rectangle {
+            x: 0;
+            width: 6px;
+            border-radius: 3px;
+            background: scroll-ta.pressed
+                ? (Theme.dark ? #ffffff55 : #1d243057)
+                : (Theme.dark ? #ffffff2e : #1d243033);
+            height: max(36px, bar.height * flick.height / max(root.content-h, 1px));
+            y: (bar.height - self.height)
+                * ((-flick.content-y) / max(root.content-h - flick.height, 1px));
+        }
+
+        scroll-ta := TouchArea {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.left
+                    && event.kind == PointerEventKind.down) {
+                    root.sb-down(self.absolute-position.y, self.mouse-y, self.height);
+                    EventResult.accept
+                } else {
+                    EventResult.reject
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    root.sb-drag(self.absolute-position.y, self.mouse-y);
+                }
+            }
+        }
+    }
+}

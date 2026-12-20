@@ -1,0 +1,1398 @@
+// 工具弹层（原版 openModal 的三个）：
+//   TrackPickPopup       选歌器            track-picker.js 的 pickTracks
+//   MetadataBatchPopup   补全任务与结果    metadata-batch.js 的 openMetadataBatch
+//   DecryptPopup         音乐解密          decrypt.js 的 openDecrypt
+// 形态同 mv-popups.slint：PopupWindow + 全窗遮罩 + 居中卡片（原版 .modal：590 宽、radius-m、
+// 头部 14/20 内边距 + 发丝分隔线、正文 20 内边距）。尺寸由 AppWindow 传入。
+// PopupWindow 的内容是独立 ItemTree，不会把 TextInput 带进 AppWindow 的组件树。
+// 数据全部由 Rust 侧算好下发（行模型、汇总文案、按钮可见 / 可用），这里只做排版与上报。
+import { Theme, LucideIcon } from "theme.slint";
+import { TrackRow } from "track-row.slint";
+import { SearchBox } from "search-box.slint";
+import { CheckMark } from "track-table.slint";
+import { ChipButton, TagChip } from "settings-controls.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+
+// 选歌器的一行以外的两类行模型
+export struct BatchItem {
+    id: string,
+    title: string,
+    status: string,
+    message: string,
+    // 任务结束后、状态为需核对 / 失败 / 已取消：给「手动核对」按钮
+    review: bool,
+}
+
+export struct DecryptItem {
+    // 「完成 · 酷狗 · 复用结果 · 已入库」
+    head: string,
+    source: string,
+    error: string,
+    output: string,
+    failed: bool,
+}
+
+export struct PickFile {
+    name: string,
+    path: string,
+}
+
+// 弹层头部：标题 + 关闭（原版 .modal-header）
+component ModalHeader inherits HorizontalLayout {
+    in property <string> heading: "";
+    callback close();
+
+    height: 51px;
+    padding-left: 20px;
+    padding-right: 14px;
+    spacing: 12px;
+
+    Text {
+        text: root.heading;
+        color: Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+    Rectangle {
+        width: 28px;
+        height: 28px;
+        border-radius: Theme.radius-s;
+        background: cls.has-hover ? Theme.bg-hover : transparent;
+        cls := TouchArea { clicked => { root.close(); } }
+        LucideIcon {
+            size: 14px;
+            src: @image-url("icons/x.svg");
+            tone: Theme.text-secondary;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+}
+
+// 进度条（原版 progress：5px 高、圆角、底 bg-hover、值 ui-accent）
+component ProgressBar inherits Rectangle {
+    in property <float> value: 0;
+
+    height: 5px;
+    border-radius: Theme.radius-s;
+    background: Theme.bg-hover;
+    clip: true;
+
+    Rectangle {
+        x: 0px;
+        width: clamp(0px, parent.width * root.value, parent.width);
+        height: parent.height;
+        border-radius: Theme.radius-s;
+        background: Theme.gold;
+    }
+}
+
+// 单选项（原版 input[type=radio] 换皮后的观感：圆圈 + 实心点）
+component RadioRow inherits Rectangle {
+    in property <bool> on: false;
+    in property <string> label: "";
+    in property <bool> enabled: true;
+    callback picked();
+
+    height: 22px;
+
+    HorizontalLayout {
+        spacing: 9px;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            border-width: 1.5px;
+            border-color: root.on ? Theme.text : Theme.border;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.text;
+                visible: root.on;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.picked(); }
+    }
+}
+
+// 勾选项（原版 .decrypt-checkbox / .metadata-embed：方框 + 文案整行可点）
+component CheckRow inherits Rectangle {
+    in property <bool> on: false;
+    in property <string> label: "";
+    in property <bool> enabled: true;
+    callback toggled();
+
+    HorizontalLayout {
+        padding-top: 3px;
+        spacing: 9px;
+        cross-axis-alignment: start;
+        CheckMark { state: root.on ? 2 : 0; }
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 12px;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.toggled(); }
+    }
+}
+
+// ───────────────────────── 选歌器 ─────────────────────────
+
+// 选歌（原版 pickTracks）：搜索 + 排序 + 勾选列表，底部「取消 / 添加所选」。
+// 列表只列可添加的曲目（已在目标里的不出现），勾选跨搜索保留（Rust 侧按 id 记）。
+export component TrackPickPopup inherits PopupWindow {
+    // PopupWindow 默认「点任意处都关闭」（close-on-click）：选歌器里点搜索框 / 排序 / 勾选
+    // 都会被当成点到弹窗外直接关掉（S030）。改为不自动关闭，关闭只走遮罩 / × / 取消 / 提交。
+    close-policy: no-auto-close;
+    in property <string> title: "";
+    in property <[TrackRow]> rows;
+    // 「已选 N 首 · 可添加 M 首」
+    in property <string> count-text: "";
+    // 「全选结果」框：0 未选 / 1 部分 / 2 全选
+    in property <int> select-all: 0;
+    in property <string> sort-label: "歌名";
+    in property <bool> can-submit: false;
+    // Rust 在弹出后 +1：把键盘焦点交给搜索框
+    in property <int> focus-request: 0;
+    callback query(string);
+    callback toggle(string);
+    callback select-all-toggled();
+    callback set-sort(int);
+    callback submit();
+    callback close-request();
+
+    // 排序下拉的五个选项（原版 pickerSortSelect；键与排序规则见 listing::SortKey）
+    property <[string]> sorts: ["歌名", "专辑", "时长", "音质", "评分"];
+    // 0 收起；1+k 表示展开且当前选中第 k 项
+    in-out property <int> sort-menu: 0;
+
+    changed focus-request => { search.grab-focus(); }
+
+    Rectangle {
+        // 原版 #modal-mask：半透明遮罩 + backdrop-filter: blur(9px)
+        background: Theme.dark ? #000000a6 : #00000080;
+        backdrop-blur: 9px;
+
+        TouchArea { clicked => { root.close-request(); } }
+
+        Rectangle {
+            // S028：对齐原版 #modal[data-kind=picker]（width min(880px, 100vw-48px)），
+            // 底部遮罩高斯模糊、正文 24 内边距，列表吃掉剩余高度。
+            width: min(880px, parent.width - 48px);
+            height: min(680px, parent.height - 48px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-l;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.dark ? #00000080 : #1d243040;
+            // 吞掉卡片内的点击，避免落到遮罩上
+            TouchArea { }
+
+            VerticalLayout {
+                width: parent.width;
+                height: parent.height;
+                spacing: 0px;
+
+                ModalHeader {
+                    heading: root.title;
+                    close() => { root.close-request(); }
+                }
+                Rectangle { height: 1px; background: Theme.hairline; }
+
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 20px;
+                    padding-bottom: 20px;
+                    spacing: 14px;
+
+                    search := SearchBox {
+                        box-height: 38px;
+                        placeholder: "搜索歌曲、歌手、专辑";
+                        edited(text) => { root.query(text); }
+                    }
+
+                    // 工具条：全选结果 + 计数 ····· 排序
+                    HorizontalLayout {
+                        height: 36px;
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+
+                        Rectangle {
+                            width: pick-all.preferred-width;
+                            height: 28px;
+                            border-radius: Theme.radius-s;
+                            background: all-ta.has-hover ? Theme.bg-hover : transparent;
+                            all-ta := TouchArea { clicked => { root.select-all-toggled(); } }
+                            pick-all := HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                CheckMark { state: root.select-all; }
+                                Text {
+                                    text: "全选结果";
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.count-text;
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        // 排序（原版是原生 select）：胶囊 + 下拉
+                        Rectangle {
+                            width: sort-inner.preferred-width;
+                            height: 36px;
+                            border-radius: Theme.radius-m;
+                            border-width: 1px;
+                            border-color: sort-ta.has-hover ? Theme.border : Theme.hairline;
+                            background: sort-ta.has-hover ? Theme.bg-hover : Theme.select-bg;
+                            sort-ta := TouchArea {
+                                clicked => { root.sort-menu = root.sort-menu == 0 ? 1 : 0; }
+                            }
+                            sort-inner := HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 9px;
+                                spacing: 6px;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: root.sort-label;
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                LucideIcon {
+                                    size: 15px;
+                                    src: @image-url("icons/chevron-down.svg");
+                                    tone: Theme.text-secondary;
+                                }
+                            }
+                        }
+                    }
+
+                    // 列表（原版 .picker-list：描边圆角框，行高 64，吃满剩余高度）
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 200px;
+                        border-radius: Theme.radius-s;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        background: Theme.dark ? #ffffff06 : #00000005;
+                        clip: true;
+
+                        if root.rows.length == 0 : Text {
+                            text: "没有可添加的歌曲";
+                            color: Theme.text-muted;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        // S031：关掉原生滚动条（深色下是白色底），改画曲库同款 6px 圆角深色细条
+                        pick-list := ListView {
+                            width: parent.width - 10px;
+                            height: parent.height;
+                            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                            for row in root.rows : Rectangle {
+                                height: 64px;
+                                background: pk.has-hover || row.selected ? Theme.bg-hover : transparent;
+
+                                pk := TouchArea { clicked => { root.toggle(row.id); } }
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 12px;
+                                    cross-axis-alignment: center;
+
+                                    CheckMark { state: row.selected ? 2 : 0; }
+                                    Rectangle {
+                                        width: 40px;
+                                        height: 40px;
+                                        border-radius: 6px;
+                                        background: Theme.dark ? #262626 : #e8ecf4;
+                                        clip: true;
+                                        Image {
+                                            source: row.cover;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            image-fit: ImageFit.cover;
+                                            visible: row.cover.width > 0;
+                                        }
+                                        LucideIcon {
+                                            size: 18px;
+                                            src: @image-url("icons/music.svg");
+                                            tone: Theme.text-muted;
+                                            visible: row.cover.width <= 0;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: 5px;
+                                            cross-axis-alignment: center;
+                                            // 音质徽标（原版 qualityBadge(t, 16)）
+                                            Text {
+                                                text: row.badge;
+                                                color: Theme.text-secondary;
+                                                font-size: 10px;
+                                                font-family: Theme.mono-face;
+                                                visible: row.badge != "";
+                                            }
+                                            Text {
+                                                text: row.title;
+                                                color: Theme.text;
+                                                font-size: 13px;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
+                                        Text {
+                                            text: row.artist == "" ? "未知歌手" : row.artist;
+                                            color: Theme.text-secondary;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    Text {
+                                        text: row.album == "" ? "未知专辑" : row.album;
+                                        color: Theme.text-muted;
+                                        font-size: 12px;
+                                        // 原版 .picker-album flex: 0 1 200px
+                                        width: 200px;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: row.duration;
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        width: 52px;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                        font-family: Theme.mono-face;
+                                    }
+                                }
+                            }
+                        }
+
+                        // 自绘滚动条：6px 圆角 thumb，点击 / 拖动映射到 content-y
+                        function pick-scroll-to(mouse-y: length) {
+                            let thumb-h = max(36px, (pick-list.height - 2px) * pick-list.visible-height
+                                / max(root.rows.length * 64px, 1px));
+                            let travel = max((pick-list.height - 2px) - thumb-h, 1px);
+                            let max-scroll = max(root.rows.length * 64px - pick-list.visible-height, 0px);
+                            let ratio = max(0, min(1, (mouse-y - thumb-h / 2) / travel));
+                            pick-list.content-y = -ratio * max-scroll;
+                        }
+                        bar := Rectangle {
+                            x: parent.width - 9px;
+                            y: 1px;
+                            width: 6px;
+                            height: parent.height - 2px;
+                            background: transparent;
+                            visible: root.rows.length * 64px > pick-list.visible-height + 1px;
+
+                            Rectangle {
+                                x: 0px;
+                                width: 6px;
+                                border-radius: 3px;
+                                background: pick-bar-ta.pressed
+                                    ? (Theme.dark ? #ffffff55 : #1d243066)
+                                    : (Theme.dark ? #ffffff2e : #1d24303d);
+                                height: max(36px, bar.height * pick-list.visible-height
+                                    / max(root.rows.length * 64px, 1px));
+                                y: (bar.height - self.height)
+                                    * ((-pick-list.content-y)
+                                       / max(root.rows.length * 64px - pick-list.visible-height, 1px));
+                            }
+                            pick-bar-ta := TouchArea {
+                                x: 0px;
+                                y: 0px;
+                                        height: parent.height;
+                                clicked => { pick-scroll-to(self.mouse-y); }
+                                moved => { pick-scroll-to(self.mouse-y); }
+                            }
+                        }
+                    }
+
+                    // 底部动作（原版 .modal-actions：上内边距 22、贴右）
+                    HorizontalLayout {
+                        height: 58px;
+                        padding-top: 22px;
+                        alignment: end;
+                        spacing: 8px;
+                        ChipButton {
+                            label: "取消";
+                            clicked => { root.close-request(); }
+                        }
+                        ChipButton {
+                            label: "添加所选";
+                            primary: true;
+                            enabled: root.can-submit;
+                            clicked => { root.submit(); }
+                        }
+                    }
+                }
+            }
+
+            // 排序下拉：点空白处收起
+            if root.sort-menu != 0 : Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                TouchArea { clicked => { root.sort-menu = 0; } }
+            }
+            if root.sort-menu != 0 : Rectangle {
+                x: parent.width - 152px;
+                y: 164px;
+                width: 128px;
+                height: root.sorts.length * 34px + 8px;
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: Theme.hairline;
+                background: Theme.bg-elevated;
+                drop-shadow-blur: 16px;
+                drop-shadow-offset-y: 4px;
+                drop-shadow-color: Theme.dark ? #00000080 : #1d243040;
+
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 0px;
+                    for name[i] in root.sorts : Rectangle {
+                        height: 34px;
+                        border-radius: Theme.radius-s;
+                        background: opt-ta.has-hover ? Theme.bg-hover : transparent;
+                        opt-ta := TouchArea {
+                            clicked => {
+                                root.sort-menu = 0;
+                                root.set-sort(i);
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: name;
+                                color: Theme.text;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            LucideIcon {
+                                size: 14px;
+                                src: @image-url("icons/check.svg");
+                                tone: Theme.text;
+                                visible: name == root.sort-label;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ───────────────────────── 补全任务与结果 ─────────────────────────
+
+// 歌词 / 封面补全（原版 openMetadataBatch）：进度、内嵌开关、开始 / 取消 / 重试 / 关闭，
+// 下面是逐首结果；任务结束后「需手动核对 / 失败 / 已取消」的行给「手动核对」。
+export component MetadataBatchPopup inherits PopupWindow {
+    close-policy: no-auto-close;
+    in property <string> title: "";
+    // 汇总行（原版 summary）：「歌词 · 当前曲目 · 3/10 · 已保存 2 / 失败 1」
+    in property <string> summary: "";
+    in property <bool> has-task: false;
+    in property <float> progress: 0;
+    in-out property <bool> embed: false;
+    in property <string> embed-label: "";
+    in property <string> plugins-notice: "";
+    in property <string> start-label: "";
+    in property <string> cancel-label: "";
+    in property <string> retry-label: "";
+    in property <string> close-label: "关闭";
+    in property <bool> can-start: true;
+    in property <bool> can-cancel: true;
+    in property <[BatchItem]> rows;
+    callback begin();
+    callback cancel-task();
+    callback retry();
+    callback review(string);
+    callback close-request();
+
+    in-out property <bool> note-open: false;
+
+    Rectangle {
+        background: Theme.dark ? #000000a6 : #00000080;
+        backdrop-blur: 9px;
+        TouchArea { clicked => { root.close-request(); } }
+
+        // #4/S114：对齐原版 workbench 弹层的空间层级——880 宽与解密/选歌器同口径，
+        // 正文 24 内边距 + 16 段距，进度卡与结果区留白更足
+        Rectangle {
+            width: min(880px, parent.width - 48px);
+            height: min(640px, parent.height - 48px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-l;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.dark ? #00000080 : #1d243040;
+            clip: true;
+            TouchArea { }
+
+            VerticalLayout {
+                spacing: 0px;
+
+                ModalHeader {
+                    heading: root.title;
+                    close() => { root.close-request(); }
+                }
+                Rectangle { height: 1px; background: Theme.hairline; }
+
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    padding: 24px;
+                    spacing: 16px;
+
+                    // 进度卡：标题 / 汇总 / 进度条 / 操作按钮，一次看全
+                    Rectangle {
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+
+                        VerticalLayout {
+                            padding: 15px;
+                            padding-left: 17px;
+                            padding-right: 17px;
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                height: 18px;
+                                spacing: 10px;
+                                Text {
+                                    text: "任务进度";
+                                    color: Theme.text;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: root.summary;
+                                    color: Theme.text-secondary;
+                                    font-size: 11.5px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                            }
+                            if root.has-task : ProgressBar { value: root.progress; }
+                            if root.plugins-notice != "" : Text {
+                                text: root.plugins-notice;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                            // 勾选项单独一行：和右侧按钮同排时，长说明会把按钮顶开、
+                            // 文字跑到按钮下面（截图可见），拆行后各占各的宽度。
+                            CheckRow {
+                                on: root.embed;
+                                label: root.embed-label;
+                                toggled => { root.embed = !root.embed; }
+                            }
+                            HorizontalLayout {
+                                height: 32px;
+                                spacing: 8px;
+                                Rectangle { horizontal-stretch: 1; }
+                                if root.start-label != "" : ChipButton {
+                                    label: root.start-label;
+                                    primary: true;
+                                    enabled: root.can-start;
+                                    clicked => { root.begin(); }
+                                }
+                                if root.cancel-label != "" : ChipButton {
+                                    label: root.cancel-label;
+                                    enabled: root.can-cancel;
+                                    clicked => { root.cancel-task(); }
+                                }
+                                if root.retry-label != "" : ChipButton {
+                                    label: root.retry-label;
+                                    clicked => { root.retry(); }
+                                }
+                                ChipButton {
+                                    label: root.close-label;
+                                    clicked => { root.close-request(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 逐首结果：占满剩余高度，列表内部滚动
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        clip: true;
+
+                        if root.rows.length == 0 : VerticalLayout {
+                            vertical-stretch: 1;
+                            alignment: center;
+                            spacing: 4px;
+                            Text {
+                                text: "还没有补全任务";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: "点上方按钮开始，结果会逐首列在这里";
+                                color: Theme.text-muted;
+                                font-size: 10.5px;
+                                horizontal-alignment: center;
+                            }
+                        }
+
+                        if root.rows.length > 0 : ListView {
+                                height: parent.height;
+                            for row in root.rows : Rectangle {
+                                height: row.review ? 78px : 64px;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: Theme.hairline;
+
+                                VerticalLayout {
+                                    padding: 9px;
+                                    padding-left: 13px;
+                                    padding-right: 13px;
+                                    spacing: 3px;
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        Text {
+                                            text: row.title;
+                                            color: Theme.text;
+                                            font-size: 12.5px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: row.status;
+                                            color: Theme.text-muted;
+                                            font-size: 11.5px;
+                                            vertical-alignment: center;
+                                        }
+                                        if row.review : ChipButton {
+                                            label: "手动核对";
+                                            small-h: 26px;
+                                            clicked => { root.review(row.id); }
+                                        }
+                                    }
+                                    Text {
+                                        text: row.message;
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                        visible: row.message != "";
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 使用说明：折叠成一行，点开才占高度
+                    Rectangle {
+                        height: root.note-open ? 92px : 34px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        VerticalLayout {
+                            padding: 8px;
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            Text {
+                                text: (root.note-open ? "▾ " : "▸ ") + "匹配方式与来源";
+                                color: Theme.text;
+                                font-size: 11.5px;
+                                vertical-alignment: center;
+                            }
+                            if root.note-open : Text {
+                                text: "自动保存要求歌名、歌手、时长及版本匹配；不确定的结果请手动核对。关闭窗口后任务继续，取消会停止后续请求。";
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                            if root.note-open : Text {
+                                text: "歌词：本地同名 LRC → LRCLIB / 网易云；封面：本地同名图片 → Apple Music / 网易云。";
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        TouchArea { clicked => { root.note-open = !root.note-open; } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ───────────────────────── 音乐解密 ─────────────────────────
+
+// 加密音频 → 解密副本（原版 decrypt.js openDecrypt）：来源平台卡 → 选择音乐/保存到双栏 →
+// 使用条件折叠说明 → 提交行 → 处理结果（任务开始后才出现，每页 50 行、可只看未完成项）。
+
+// 来源平台卡（原版 .decrypt-platform：名称 + 格式胶囊）
+component PlatformCard inherits Rectangle {
+    in property <string> name;
+    in property <[string]> formats;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    background: transparent;
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 9px;
+        Text {
+            text: root.name;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 500;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            for fmt in root.formats : Rectangle {
+                height: 20px;
+                width: pill.preferred-width + 14px;
+                border-radius: Theme.radius-s;
+                background: Theme.gold.with-alpha(0.08);
+                border-width: 1px;
+                border-color: Theme.gold.with-alpha(0.15);
+                pill := Text {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    text: fmt;
+                    color: Theme.text-secondary;
+                    font-size: 10px;
+                    font-family: Theme.mono-face;
+                }
+            }
+        }
+    }
+}
+
+export component DecryptPopup inherits PopupWindow {
+    close-policy: no-auto-close;
+    // 解密后台是否可用；不可用时给出提示并禁用「开始解密」
+    in property <bool> backend-ok: false;
+    in property <string> selection-title: "未选择文件";
+    in property <[PickFile]> files;
+    // 输出位置模式：false 跟随源文件所在文件夹；true 保存到指定文件夹
+    in property <bool> fixed-output: false;
+    in property <string> output-dir: "";
+    in property <bool> auto-import: true;
+    in property <string> output-note: "";
+    // 任务进行中：选择 / 模式 / 自动入库都锁住
+    in property <bool> busy: false;
+    in property <string> cancel-label: "";
+    in property <string> retry-label: "";
+    in property <bool> task-active: false;
+    // 处理结果面板：任务开始后（含上次结果）才出现（S112：空任务不再常驻结果栏）
+    in property <bool> has-task: false;
+    in property <string> summary: "";
+    in property <float> progress: 0;
+    in property <string> current: "";
+    in property <string> error: "";
+    in property <bool> can-reveal: false;
+    in property <bool> can-report: false;
+    in property <bool> failed-only: false;
+    in property <[DecryptItem]> rows;
+    in property <string> pagination: "";
+    in property <bool> can-prev: false;
+    in property <bool> can-next: false;
+
+    callback pick-files();
+    callback pick-folder();
+    callback clear-files();
+    callback change-output();
+    callback set-fixed(bool);
+    callback set-auto-import(bool);
+    callback set-failed-only(bool);
+    callback begin();
+    callback cancel-task();
+    callback retry();
+    callback reveal-output();
+    callback reveal-report();
+    callback page(int);
+    callback close-request();
+
+    // 「使用条件与文件保护」折叠态（原版 toolNote 的 <details>，默认收起）
+    in-out property <bool> note-open: false;
+
+    Rectangle {
+        // 原版 #modal-mask：半透明遮罩 + backdrop-filter: blur(9px)（S112 保留背景模糊）
+        background: Theme.dark ? #000000a6 : #00000080;
+        backdrop-blur: 9px;
+
+        TouchArea { clicked => { root.close-request(); } }
+
+        Rectangle {
+            width: min(880px, parent.width - 48px);
+            height: min(660px, parent.height - 48px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-l;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.dark ? #00000080 : #1d243040;
+            clip: true;
+            TouchArea { }
+
+            VerticalLayout {
+                spacing: 0px;
+
+                ModalHeader {
+                    heading: "音乐解密";
+                    close() => { root.close-request(); }
+                }
+                Rectangle { height: 1px; background: Theme.hairline; }
+
+                // 正文（原版 .decrypt-workbench：来源卡 → 双栏 io → 说明 → 提交 → 结果）
+                VerticalLayout {
+                    width: 880px;
+                    vertical-stretch: 1;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 18px;
+                    padding-bottom: 18px;
+                    spacing: 14px;
+
+                    // 来源分组卡（S113 返工：原版是 2×2 网格——QQ音乐/酷我 上排、酷狗/网易云 下排）
+                    // 注意：不要用 VerticalLayout 把两行包起来——嵌套 VerticalLayout 作正文子项
+                    // 时按首选宽收缩（两次实测均塌缩），拆成两个直接行（与旧版 1×4 行同构）。
+                    Rectangle {
+                        width: 832px;
+                        height: 74px;
+                        // 布局的显式 width 绑定实测不生效（按 preferred 收缩），改绝对定位
+                        PlatformCard { x: 0; width: 411px; height: parent.height; name: "QQ 音乐"; formats: ["MFLAC", "MGG", "MMP4"]; }
+                        PlatformCard { x: 421px; width: 411px; height: parent.height; name: "酷我"; formats: ["KWM"]; }
+                    }
+                    Rectangle {
+                        width: 832px;
+                        height: 74px;
+                        PlatformCard { x: 0; width: 411px; height: parent.height; name: "酷狗"; formats: ["KGM", "KGMA", "VPR", "KGG"]; }
+                        PlatformCard { x: 421px; width: 411px; height: parent.height; name: "网易云"; formats: ["NCM"]; }
+                    }
+
+                    if !root.backend-ok : Text {
+                        width: 832px;
+                        text: "未找到解密后台，请使用包含 qkkdecrypt 文件夹的完整便携包。";
+                        color: Theme.danger;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+
+                    // 双栏：选择音乐（1.2fr）｜ 保存到（1fr）（原版 .decrypt-io）
+                    Rectangle {
+                        width: 832px;
+                        height: 252px;
+                        // 绝对定位（1.2fr : 1fr ≈ 475 : 343）；布局的显式 width 实测不生效
+                        // ── 选择音乐 ──
+                        Rectangle {
+                            x: 0;
+                            width: 475px;
+                            height: parent.height;
+                            border-radius: Theme.radius-m;
+                            border-width: 1px;
+                            border-color: Theme.hairline;
+                            background: Theme.dark ? #ffffff08 : #00000006;
+
+                            VerticalLayout {
+                                padding: 15px;
+                                spacing: 12px;
+
+                                // S113 返工：标题独占一行，按钮另起一行（原版两行排布）
+                                Text {
+                                    text: "选择音乐";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                }
+                                HorizontalLayout {
+                                    height: 30px;
+                                    spacing: 8px;
+                                    ChipButton {
+                                        label: "选择文件";
+                                        small-h: 30px;
+                                        enabled: !root.busy;
+                                        clicked => { root.pick-files(); }
+                                    }
+                                    ChipButton {
+                                        label: "选择文件夹";
+                                        small-h: 30px;
+                                        enabled: !root.busy;
+                                        clicked => { root.pick-folder(); }
+                                    }
+                                    if root.files.length > 0 : ChipButton {
+                                        label: "清空选择";
+                                        small-h: 30px;
+                                        enabled: !root.busy;
+                                        clicked => { root.clear-files(); }
+                                    }
+                                }
+
+                                // 已选文件（原版 .decrypt-selection：min 105 / max 150，虚线框；
+                                // Slint 无虚线描边，用发丝实线同口径留白）
+                                Rectangle {
+                                    vertical-stretch: 1;
+                                    min-height: 118px;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: Theme.hairline;
+                                    clip: true;
+
+                                    if root.files.length == 0 : VerticalLayout {
+                                        alignment: center;
+                                        spacing: 6px;
+                                        LucideIcon {
+                                            size: 24px;
+                                            src: @image-url("icons/file-plus-2.svg");
+                                            tone: Theme.gold;
+                                            x: (parent.width - self.width) / 2;
+                                        }
+                                        Text {
+                                            text: "添加你要转换的音乐";
+                                            color: Theme.text;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            horizontal-alignment: center;
+                                        }
+                                        Text {
+                                            text: "选择文件，或选择文件夹批量查找";
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            horizontal-alignment: center;
+                                        }
+                                    }
+                                    if root.files.length > 0 : ListView {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        for file in root.files : Rectangle {
+                                            height: 42px;
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                spacing: 9px;
+                                                cross-axis-alignment: center;
+                                                LucideIcon {
+                                                    size: 16px;
+                                                    src: @image-url("icons/file-audio.svg");
+                                                    tone: Theme.gold;
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    spacing: 1px;
+                                                    alignment: center;
+                                                    Text {
+                                                        text: file.name;
+                                                        color: Theme.text;
+                                                        font-size: 12px;
+                                                        overflow: elide;
+                                                    }
+                                                    Text {
+                                                        text: file.path;
+                                                        color: Theme.text-secondary;
+                                                        font-size: 10px;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── 保存到 ──
+                        Rectangle {
+                            x: 489px;
+                            width: 343px;
+                            height: parent.height;
+                            border-radius: Theme.radius-m;
+                            border-width: 1px;
+                            border-color: Theme.hairline;
+                            background: Theme.dark ? #ffffff08 : #00000006;
+
+                            VerticalLayout {
+                                padding: 15px;
+                                spacing: 11px;
+
+                                Text {
+                                    text: "保存到";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                }
+                                RadioRow {
+                                    label: "跟随源文件所在文件夹（推荐）";
+                                    on: !root.fixed-output;
+                                    enabled: !root.busy;
+                                    picked => { root.set-fixed(false); }
+                                }
+                                RadioRow {
+                                    label: "保存到指定文件夹";
+                                    on: root.fixed-output;
+                                    enabled: !root.busy;
+                                    picked => { root.set-fixed(true); }
+                                }
+                                Rectangle {
+                                    height: 32px;
+                                    border-radius: Theme.radius-m;
+                                    border-width: 1px;
+                                    border-color: Theme.hairline;
+                                    background: Theme.select-bg;
+                                    opacity: root.fixed-output ? 1 : 0.55;
+                                    Text {
+                                        x: 10px;
+                                        width: parent.width - 20px;
+                                        height: parent.height;
+                                        text: root.output-dir;
+                                        color: Theme.text-secondary;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                                // S113 返工：更改文件夹独占一行（原版按钮在路径下方）
+                                HorizontalLayout {
+                                    height: 30px;
+                                    ChipButton {
+                                        label: "更改文件夹";
+                                        small-h: 30px;
+                                        enabled: root.fixed-output && !root.busy;
+                                        clicked => { root.change-output(); }
+                                    }
+                                }
+                                // S113 返工：自动入库独立成行（原版开关单独一行）
+                                CheckRow {
+                                    label: "完成后自动加入音乐库";
+                                    on: root.auto-import;
+                                    enabled: !root.busy;
+                                    toggled => { root.set-auto-import(!root.auto-import); }
+                                }
+                                Text {
+                                    text: root.output-note;
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // 使用条件与文件保护（原版 toolNote 折叠节）
+                    Rectangle {
+                        width: 832px;
+                        horizontal-stretch: 1;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+
+                        VerticalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
+                            spacing: 8px;
+
+                            // S113 返工：折叠头整行可点。此前 TouchArea 裸放在
+                            // HorizontalLayout 里没有 stretch，首选宽为 0，点击全部落空。
+                            Rectangle {
+                                height: 20px;
+                                // TouchArea 铺满整行（Rectangle 子项默认填充，显式 x/y 兜底）
+                                note-ta := TouchArea {
+                                    x: 0;
+                                    y: 0;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.note-open = !root.note-open; }
+                                }
+                                HorizontalLayout {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    spacing: 7px;
+                                    LucideIcon {
+                                        width: 13px;
+                                        height: 13px;
+                                        src: root.note-open
+                                            ? @image-url("icons/chevron-up.svg")
+                                            : @image-url("icons/chevron-down.svg");
+                                        tone: Theme.text;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                    Text {
+                                        text: "使用条件与文件保护";
+                                        color: Theme.text;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+                            if root.note-open : VerticalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "QQ / 酷我需要对应客户端运行并登录；KGG 可能需要本机酷狗缓存。仅处理你有权访问的本地文件。";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "输出目录已有同名文件时不会覆盖：内容一致直接复用，不一致另存新文件名。";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // 提交行（原版 .tool-submit：左说明、右按钮组）
+                    Rectangle {
+                        width: 832px;
+                        height: 40px;
+                        HorizontalLayout {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            padding-top: 6px;
+                            spacing: 8px;
+                        Text {
+                            text: "关闭窗口后继续处理";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        if root.cancel-label != "" : ChipButton {
+                            label: root.cancel-label;
+                            enabled: !root.busy;
+                            clicked => { root.cancel-task(); }
+                        }
+                        if root.retry-label != "" : ChipButton {
+                            label: root.retry-label;
+                            enabled: !root.busy;
+                            clicked => { root.retry(); }
+                        }
+                        ChipButton {
+                            label: "开始解密";
+                            primary: true;
+                            enabled: !root.busy && root.backend-ok && root.files.length > 0;
+                            clicked => { root.begin(); }
+                        }
+                        }
+                    }
+
+                    // 处理结果：任务开始后才出现（原版 resultPanel.hidden = !value.id）
+                    if root.has-task : Rectangle {
+                        width: 832px;
+                        horizontal-stretch: 1;
+                        vertical-stretch: 1;
+                        border-radius: Theme.radius-m;
+                        border-width: 1px;
+                        border-color: Theme.hairline;
+                        background: Theme.dark ? #ffffff08 : #00000006;
+                        clip: true;
+
+                        VerticalLayout {
+                            padding: 13px;
+                            spacing: 8px;
+
+                            Text {
+                                text: "处理结果";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: root.summary;
+                                color: Theme.text-secondary;
+                                font-size: 11.5px;
+                                wrap: word-wrap;
+                            }
+                            ProgressBar { value: root.progress; }
+                            if root.current != "" : Text {
+                                text: root.current;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                                overflow: elide;
+                            }
+                            if root.error != "" : Text {
+                                text: root.error;
+                                color: Theme.danger;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                height: 30px;
+                                spacing: 6px;
+                                ChipButton {
+                                    label: "打开输出位置";
+                                    small-h: 28px;
+                                    enabled: root.can-reveal;
+                                    clicked => { root.reveal-output(); }
+                                }
+                                ChipButton {
+                                    label: "查看完整报告";
+                                    small-h: 28px;
+                                    enabled: root.can-report;
+                                    clicked => { root.reveal-report(); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                CheckRow {
+                                    label: "只看未完成项";
+                                    on: root.failed-only;
+                                    toggled => { root.set-failed-only(!root.failed-only); }
+                                }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.hairline; }
+
+                            // 结果行：内部滚动
+                            Rectangle {
+                                vertical-stretch: 1;
+                                clip: true;
+
+                                if root.rows.length == 0 : Text {
+                                    text: "暂无结果";
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    width: parent.width;
+                                    height: parent.height;
+                                }
+                                if root.rows.length > 0 : ListView {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    for row in root.rows : Rectangle {
+                                        height: 62px;
+                                        border-radius: 8px;
+                                        border-width: 1px;
+                                        border-color: Theme.hairline;
+                                        Rectangle {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: 3px;
+                                            height: parent.height;
+                                            visible: row.failed;
+                                            background: Theme.danger;
+                                        }
+                                        VerticalLayout {
+                                            padding: 7px;
+                                            padding-left: 11px;
+                                            spacing: 1px;
+                                            Text {
+                                                text: row.head;
+                                                color: row.failed ? Theme.danger : Theme.gold;
+                                                font-size: 11.5px;
+                                                font-weight: 500;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: row.source;
+                                                color: Theme.text;
+                                                font-size: 11px;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: row.error != "" ? row.error : row.output;
+                                                color: row.error != "" ? Theme.danger : Theme.text-muted;
+                                                font-size: 10.5px;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                height: 28px;
+                                spacing: 10px;
+                                ChipButton {
+                                    label: "上一页";
+                                    small-h: 26px;
+                                    enabled: root.can-prev;
+                                    clicked => { root.page(-1); }
+                                }
+                                Text {
+                                    text: root.pagination;
+                                    color: Theme.text-muted;
+                                    font-size: 10.5px;
+                                    vertical-alignment: center;
+                                }
+                                ChipButton {
+                                    label: "下一页";
+                                    small-h: 26px;
+                                    enabled: root.can-next;
+                                    clicked => { root.page(1); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

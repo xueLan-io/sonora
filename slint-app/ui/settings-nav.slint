@@ -1,0 +1,131 @@
+// 设置页自己的左侧导航：进入设置后整条应用侧栏换成它（原版 body.settings-open #sidebar）。
+// 版式取自 experience.css：内边距 18/12、返回行 padding 8/12、标题 22px、分类项 38 高 radius 10、
+// 图标 17、字 12、项间距 5；底部两项用 20/14 的分隔带隔开。
+import { Theme, LucideIcon } from "theme.slint";
+
+component NavItem inherits Rectangle {
+    in property <string> label: "";
+    in property <image> icon;
+    in property <bool> active: false;
+    callback picked();
+
+    height: 38px;
+    border-radius: Theme.radius-m;
+    background: root.active ? Theme.bg-active : (ta.has-hover ? Theme.bg-hover : transparent);
+
+    ta := TouchArea { clicked => { root.picked(); } }
+
+    HorizontalLayout {
+        height: parent.height;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 11px;
+        cross-axis-alignment: center;
+
+        LucideIcon {
+            size: 17px;
+            src: root.icon;
+            tone: root.active ? Theme.text : Theme.text-secondary;
+        }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text : Theme.text-secondary;
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+}
+
+export component SettingsNav inherits Rectangle {
+    // 0..8 = 分类页；9 = 均衡器；10 = 投送与共享
+    in property <int> current: 0;
+
+    callback back();
+    callback picked(int);
+
+    background: Theme.bg-elevated;
+
+    // 右侧只画一条竖线（原版 border-right: 1px solid var(--border)）。
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border;
+    }
+
+    VerticalLayout {
+        padding-top: 18px;
+        padding-bottom: 18px;
+        padding-left: 12px;
+        padding-right: 12px;
+        // 原版 .settings-tabs 的 gap: 5px——分类项之间留 5，其余间距用垫片补足
+        spacing: 5px;
+
+        // 返回音乐
+        Rectangle {
+            height: 35px;
+            border-radius: Theme.radius-s;
+            background: back-ta.has-hover ? Theme.bg-hover : transparent;
+
+            back-ta := TouchArea { clicked => { root.back(); } }
+
+            HorizontalLayout {
+                height: parent.height;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+                LucideIcon { size: 17px; src: @image-url("icons/arrow-left.svg"); tone: Theme.text-secondary; }
+                Text {
+                    text: "返回音乐";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Rectangle { height: 9px; }
+
+        // 标题「设置」
+        VerticalLayout {
+    padding-left: 12px;
+    padding-right: 12px;
+    Text {
+            text: "设置";
+            color: Theme.text;
+            font-size: 22px;
+            font-weight: 600;
+            height: 24px;
+            vertical-alignment: center;
+        
+    }
+}
+
+        Rectangle { height: 14px; }
+
+        NavItem { label: "外观"; icon: @image-url("icons/palette.svg"); active: root.current == 0; picked => { root.picked(0); } }
+        NavItem { label: "播放"; icon: @image-url("icons/play.svg"); active: root.current == 1; picked => { root.picked(1); } }
+        NavItem { label: "歌词"; icon: @image-url("icons/captions.svg"); active: root.current == 2; picked => { root.picked(2); } }
+        NavItem { label: "插件管理"; icon: @image-url("icons/puzzle.svg"); active: root.current == 3; picked => { root.picked(3); } }
+        NavItem { label: "音乐库"; icon: @image-url("icons/music.svg"); active: root.current == 4; picked => { root.picked(4); } }
+        NavItem { label: "后台与快捷键"; icon: @image-url("icons/keyboard.svg"); active: root.current == 5; picked => { root.picked(5); } }
+        NavItem { label: "更新与集成"; icon: @image-url("icons/download.svg"); active: root.current == 6; picked => { root.picked(6); } }
+        NavItem { label: "格式与帮助"; icon: @image-url("icons/circle-help.svg"); active: root.current == 7; picked => { root.picked(7); } }
+        NavItem { label: "系统与关于"; icon: @image-url("icons/settings.svg"); active: root.current == 8; picked => { root.picked(8); } }
+
+        Rectangle { height: 10px; }
+        Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
+        Rectangle { height: 6px; }
+
+        NavItem { label: "均衡器与播放"; icon: @image-url("icons/sliders-horizontal.svg"); active: root.current == 9; picked => { root.picked(9); } }
+        NavItem { label: "投送与共享"; icon: @image-url("icons/cast.svg"); active: root.current == 10; picked => { root.picked(10); } }
+
+        Rectangle { vertical-stretch: 1; }
+    }
+}

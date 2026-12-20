@@ -1,0 +1,122 @@
+// 歌单右键菜单：重命名 / 更换封面 / 导出 / 刷新（智能歌单）或清空 / 删除。
+// 对应原版 app/js/views/playlists.js 的 playlistMenu()；入口有侧栏歌单行与歌单详情
+// Hero 封面两处（两处原版都绑了 oncontextmenu → playlistMenu）。
+// 形态与 song-menu.slint 一致：普通 Rectangle 页内浮层（不用 PopupWindow——
+// PopupWindow 会快照坐标、hover 进独立 ItemTree，且点菜单项后不自动收起，
+// 会把后面打开的输入弹层压在下面），由 PlaylistMenuCtl.menu-open 控制显隐。
+import { Theme, LucideIcon } from "theme.slint";
+
+export global PlaylistMenuCtl {
+    // 显隐：app-window 根层用 if 控制遮罩 + 菜单本体
+    in-out property <bool> menu-open: false;
+    // 智能歌单不显示「清空」，改成「刷新智能歌单」
+    in-out property <bool> smart: false;
+    // 菜单定位（Rust 写回，PlaylistMenu 直接绑定）
+    in-out property <length> menu-x: 0px;
+    in-out property <length> menu-y: 0px;
+
+    // 菜单动作（Rust 实现，歌单取自记住的上下文）
+    callback rename();
+    callback change-cover();
+    callback export-file();
+    callback refresh-smart();
+    callback clear();
+    callback remove();
+}
+
+// 菜单行：图标 15 + 13px 文案，危险项用 danger 色
+component PMRow inherits Rectangle {
+    in property <image> image;
+    in property <string> label: "";
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 34px;
+    border-radius: Theme.radius-s;
+    background: ta.has-hover
+        ? (root.danger ? (Theme.dark ? #d8a2a21f : #9a414114) : Theme.bg-hover)
+        : transparent;
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 9px;
+        cross-axis-alignment: center;
+
+        LucideIcon {
+            src: root.image;
+            size: 15px;
+            tone: root.danger ? Theme.danger : Theme.text-secondary;
+        }
+        Text {
+            text: root.label;
+            font-size: 13px;
+            color: root.danger ? Theme.danger : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component PlaylistMenu inherits Rectangle {
+    // 高度：padding 10 + 五行 34×5 + 分隔区 12 = 192
+    width: 190px;
+    height: 192px;
+    border-radius: Theme.radius-m;
+    background: Theme.bg-elevated;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: Theme.dark ? #00000080 : #1d243033;
+
+    VerticalLayout {
+        padding: 5px;
+        spacing: 0px;
+
+        PMRow {
+            image: @image-url("icons/square-pen.svg");
+            label: "重命名歌单…";
+            clicked => { PlaylistMenuCtl.menu-open = false; PlaylistMenuCtl.rename(); }
+        }
+        PMRow {
+            image: @image-url("icons/image.svg");
+            label: "更换歌单封面…";
+            clicked => { PlaylistMenuCtl.menu-open = false; PlaylistMenuCtl.change-cover(); }
+        }
+        PMRow {
+            image: @image-url("icons/download.svg");
+            label: "导出歌单…";
+            clicked => { PlaylistMenuCtl.menu-open = false; PlaylistMenuCtl.export-file(); }
+        }
+
+        Rectangle { height: 6px; }
+        HorizontalLayout {
+            height: 1px;
+            padding-left: 6px;
+            padding-right: 6px;
+            Rectangle { height: 1px; background: Theme.hairline; }
+        }
+        Rectangle { height: 5px; }
+
+        if PlaylistMenuCtl.smart : PMRow {
+            image: @image-url("icons/sparkles.svg");
+            label: "刷新智能歌单";
+            clicked => { PlaylistMenuCtl.menu-open = false; PlaylistMenuCtl.refresh-smart(); }
+        }
+        if !PlaylistMenuCtl.smart : PMRow {
+            image: @image-url("icons/minus.svg");
+            label: "清空歌单…";
+            danger: true;
+            clicked => { PlaylistMenuCtl.menu-open = false; PlaylistMenuCtl.clear(); }
+        }
+        PMRow {
+            image: @image-url("icons/trash-2.svg");
+            label: "删除歌单…";
+            danger: true;
+            clicked => { PlaylistMenuCtl.menu-open = false; PlaylistMenuCtl.remove(); }
+        }
+    }
+}

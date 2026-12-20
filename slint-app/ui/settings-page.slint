@@ -1,0 +1,846 @@
+// 设置页外壳：左导航在 app-window 里（SettingsNav），这里只管内容列。
+// 版式对齐原版 body.settings-open #main（padding 32/44）+ 内容列 max-width 920；
+// 「均衡器与播放」「投送与共享」两页是整宽版面（原版这两个是独立 view，不受 920 限制）。
+import { Switch, ChipButton, SelfScrollBar } from "settings-controls.slint";
+import { Theme, LucideIcon } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { FolderItem } from "settings-pages-library.slint";
+import { StorageItem, EqBandItem, RendererItem, FormatItem } from "settings-pages-more.slint";
+import { PageAppearance, PagePlayback, PageLyrics, DeviceOption, BgModeOption } from "settings-pages-general.slint";
+import { PageLibrary, PagePlugins, PageBackground } from "settings-pages-library.slint";
+import { PageIntegration, PageHelp, PageSystem, PageEq, PageCast, GuideFaq } from "settings-pages-more.slint";
+import { TrackRow } from "track-row.slint";
+
+export { FolderItem, StorageItem, EqBandItem, RendererItem, FormatItem, GuideFaq, DeviceOption, BgModeOption }
+
+// S199：缩略图带加载态与失败原因（0 生成中 / 1 就绪 / 2 失败），界面可显示占位与重试。
+// frames：GIF 预览的逐帧动画（多帧时按 90ms 轮播，单帧/静态图留空走 preview）。
+export struct WallThumb { key:string, title:string, preview:image, frames:[image], active:bool, state:int, note:string }
+
+component WallRail inherits Rectangle {
+    in property <[WallThumb]> items;
+    in property <image> frame;
+    in property <string> title;
+    in property <string> info;
+    in property <string> kind-label: "";
+    in property <bool> on;
+    callback toggle();
+    callback browse();
+    callback choose(string,bool);
+    callback retry-thumb(string);
+    callback retry-preview();
+    width: 292px;
+    height: 374px + (root.items.length == 0 ? 30px : min(196px, ceil(root.items.length / 2) * 98px));
+    background: Theme.panel;
+    border-color: Theme.hairline;
+    border-width: 1px;
+    border-radius: Theme.radius-m;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 11px;
+        HorizontalLayout {
+            height: 22px;
+            spacing: 8px;
+            Text { text: "壁纸预览"; color: Theme.text; font-weight: 600; font-size: 13px; horizontal-stretch: 1; }
+            Text { text: root.on ? "已启用" : "已暂停"; color: Theme.text-secondary; font-size: 11px; }
+            Switch { on: root.on; enabled: root.title != ""; toggled => { root.toggle(); } }
+        }
+        Rectangle {
+            height: 165px;
+            background: Theme.bg;
+            border-radius: Theme.radius-s;
+            clip: true;
+            if root.frame.width > 0 : Image { source: root.frame; image-fit: cover; width: parent.width; height: parent.height; }
+            if root.frame.width == 0 : VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                LucideIcon { size: 24px; src: @image-url("icons/image.svg"); tone: Theme.text-muted; }
+                Text {
+                    text: root.title == "" ? "导入壁纸后在这里预览" : (root.info == "" || root.info == root.title ? "正在渲染预览…" : root.info);
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    width: parent.width - 24px;
+                    overflow: elide;
+                }
+                if root.title != "" : Rectangle {
+                    width: 64px;
+                    height: 26px;
+                    border-radius: Theme.radius-s;
+                    border-width: 1px;
+                    border-color: retry-ta.has-hover ? Theme.gold : Theme.hairline;
+                    background: retry-ta.has-hover ? Theme.bg-hover : transparent;
+                    retry-ta := TouchArea { clicked => { root.retry-preview(); } }
+                    Text { text: "重试"; color: Theme.text; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+        VerticalLayout {
+            height: 36px;
+            spacing: 2px;
+            Text { text: root.title == "" ? "尚未导入壁纸" : root.title; font-size: 13px; font-weight: 600; color: Theme.text; overflow: elide; }
+            // S198：原版标题下是「类型 · 已缓存 N 张」提示
+            Text {
+                text: root.title == ""
+                    ? "导入后可直接在这里切换"
+                    : ((root.kind-label == "" ? "" : root.kind-label + " · ") + "已缓存 " + root.items.length + " 张");
+                font-size: 11px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            // S198：按钮补图标（原版 folder-plus / pause）
+            ChipButton { width: 128px; label: "导入壁纸"; icon: @image-url("icons/folder-plus.svg"); show-icon: true; clicked => { root.browse(); } }
+            ChipButton { width: 128px; label: root.on ? "暂停" : "已暂停"; icon: @image-url("icons/pause.svg"); show-icon: true; enabled: root.on && root.title != ""; clicked => { if root.on && root.title != "" { root.toggle(); } } }
+        }
+        Rectangle { height: 1px; background: Theme.hairline; }
+        HorizontalLayout {
+            height: 18px;
+            spacing: 8px;
+            Text { text: "已缓存"; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+            // S202：原版列表头右侧的「点一下直接切换」提示
+            Text { text: "点一下直接切换"; color: Theme.text-muted; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; horizontal-alignment: right; }
+        }
+        if root.items.length == 0 : Text {
+            height: 30px;
+            text: "还没有缓存的壁纸，导入后可以随时在这里切换。";
+            color: Theme.text-muted;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        if root.items.length > 0 : Rectangle {
+            height: min(196px,ceil(root.items.length / 2) * 98px);
+            rail-sv := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                content-height: ceil(root.items.length / 2) * 98px;
+            for item[i] in root.items : Rectangle {
+                x: Math.mod(i,2) * 129px;
+                y: floor(i / 2) * 98px;
+                width: 122px;
+                height: 91px;
+                border-radius: Theme.radius-s;
+                border-width: item.active ? 1px : 0px;
+                border-color: Theme.primary;
+                background: hover.has-hover ? Theme.bg-hover : Theme.bg;
+                clip: true;
+                // 预览图区域：就绪显示真实缩略图；生成中/失败显示占位与原因（S199）
+                // GIF 预览逐帧轮播（原版预览栏 GIF 会动）
+                gif-box := Rectangle {
+                    property <int> gif-i: 0;
+                    x: 0px; y: 0px; width: parent.width; height: 68px;
+                    background: Theme.bg-hover;
+                    if item.frames.length > 1 : Image { source: item.frames[Math.mod(gif-box.gif-i, item.frames.length)]; width: parent.width; height: parent.height; image-fit: cover; }
+                    Timer {
+                        interval: 90ms;
+                        running: item.frames.length > 1;
+                        triggered => { gif-box.gif-i = gif-box.gif-i + 1; }
+                    }
+                    if item.frames.length <= 1 && item.preview.width > 0 : Image { source: item.preview; width: parent.width; height: parent.height; image-fit: cover; }
+                    if item.frames.length <= 1 && item.preview.width == 0 : VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        LucideIcon { size: 18px; src: @image-url("icons/image.svg"); tone: Theme.text-muted; }
+                        Text {
+                            text: item.state == 2 ? (item.note == "" ? "暂无预览" : item.note) : "生成中…";
+                            color: item.state == 2 ? Theme.gold : Theme.text-muted;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            width: parent.width - 12px;
+                            overflow: elide;
+                        }
+                    }
+                }
+                Text { y: 68px; x: 6px; width: 110px; height: 23px; text: item.title; overflow: elide; color: Theme.text; font-size: 11px; vertical-alignment: center; }
+                hover := TouchArea { clicked => { root.choose(item.key,false); } }
+                // 失败重试（S199）
+                if item.state == 2 && item.preview.width == 0 : Rectangle {
+                    x: 3px; y: 3px; width: 20px; height: 20px; border-radius: 10px;
+                    background: retry-thumb-ta.has-hover ? Theme.gold : #0009;
+                    LucideIcon { size: 11px; src: @image-url("icons/refresh-cw.svg"); tone: #ffffff; x: 4px; y: 4px; }
+                    retry-thumb-ta := TouchArea { accessible-role: button; accessible-label: "重新生成预览"; clicked => { root.retry-thumb(item.key); } }
+                }
+                Rectangle {
+                    x: 98px; y: 4px; width: 20px; height: 20px; border-radius: 10px;
+                    background: remove.has-hover ? Theme.danger : #0009;
+                    Image { source: @image-url("icons/x.svg"); colorize: white; width: 13px; height: 13px; x: 4px; y: 3px; }
+                    remove := TouchArea { accessible-role: button; accessible-label: "从缓存移除"; clicked => { root.choose(item.key,true); } }
+                }
+            }
+            }
+            // 自绘滚动条（原版列表右侧也有滚动条）
+            SelfScrollBar {
+                x: parent.width - 7px;
+                y: 0px;
+                width: 5px;
+                height: parent.height;
+                content-size: rail-sv.content-height;
+                view-size: rail-sv.height;
+                offset: -rail-sv.content-y;
+                seek(r) => { rail-sv.content-y = -r * max(0px, rail-sv.content-height - rail-sv.height); }
+            }
+        }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    in-out property <int> page: 0;
+    // S228/S231：整窗宽度（由 AppWindow 传入），EQ 页据此切换窄窗布局
+    in property <length> window-width: 1180px;
+    // S217：整窗高度（由 AppWindow 传入），音乐库预览高度按视口算，避免布局环
+    in property <length> window-height: 800px;
+
+    // 外观
+    in property <bool> theme-dark: true;
+    in property <string> wallpaper-text: "未启用";
+    in property <string> wallpaper-name: "";
+    in property <string> blur-text: "55%";
+    in property <float> blur: 0.55;
+    in property <int> bg-mode: 0;
+    in property <bool> reduce-motion: false;
+    in property <bool> nav-library: true;
+    in property <bool> nav-ranking: true;
+    in property <bool> nav-mv: true;
+    in property <bool> nav-favorites: true;
+    in property <bool> nav-recent: true;
+    in property <string> bg-image-name: "";
+    in property <[BgModeOption]> bg-mode-options;
+    in property <string> bg-mode-count: "已选 6/6 项";
+    in-out property <bool> bg-picker-open: false;
+    in property <[bool]> bg-mode-enabled;
+    in property <string> blocklist-count: "已隐藏 0 张";
+
+    // 播放
+    in property <string> output-device: "";
+    in property <string> signal-text: "";
+    in property <string> sample-rate: "48.0 kHz";
+    in property <[DeviceOption]> device-options;
+    in-out property <bool> device-open: false;
+    in property <bool> exclusive: false;
+    in property <string> device-policy: "智能记忆";
+    in property <string> channel-text: "按设备自动";
+    in property <bool> viz: true;
+    in property <string> mode-text: "";
+    in property <string> speed-text: "1× 标准";
+    in property <bool> gapless: true;
+    in property <bool> replay-gain: true;
+    in property <string> crossfade-text: "500";
+    in property <bool> hw-accel: true;
+    in property <string> fir-text: "未启用";
+
+    // 歌词
+    in property <string> lyric-mode: "原文 + 翻译";
+    in property <string> word-mode: "逐字优先";
+    in property <bool> desktop-lyrics: false;
+    in property <string> desktop-layout: "横向歌词";
+    in property <string> lyric-font-size: "29";
+    in property <bool> lyric-low-refresh: false;
+    in property <bool> lyric-gradient: true;
+    in property <bool> desktop-locked: false;
+    in property <bool> desktop-click-through: false;
+    // 音乐库
+    in property <[FolderItem]> folders;
+    in property <[TrackRow]> tracks;
+    in property <string> track-total: "";
+    in property <string> folder-name: "音乐";
+    in property <string> folder-path: "";
+    in property <bool> auto-scan: true;
+    in property <bool> quality-merge: true;
+    in property <string> nested-hint: "";
+    in property <bool> nested-show: false;
+
+    // 插件
+    in property <string> plugin-name: "sonora-plugins";
+    in property <string> plugin-meta: "v0.1.0 · ABI v2";
+    in property <string> plugin-path: "";
+    in property <string> diagnostic-text: "本次扫描没有加载失败的插件。";
+    in property <bool> plugin-present: false;
+    in property <bool> plugin-enabled: true;
+
+    // 后台
+    in property <bool> close-to-tray: true;
+    in property <bool> shortcuts: false;
+
+    // 更新与集成
+    in property <string> version: "";
+    in property <string> video-assoc: "未注册";
+    in property <bool> video-assoc-ok: false;
+    in property <string> data-dir: "";
+    in property <[StorageItem]> storage;
+    in property <string> total-files: "";
+    in property <string> total-size: "";
+    in property <string> estimate: "";
+    // 更新与集成
+    in property <string> assoc-status: "正在读取注册状态…";
+    in property <string> assoc-note: "";
+    in property <int> assoc-legacy: 0;
+    in property <string> update-status: "正在读取版本…";
+    in property <bool> update-portable: false;
+    in property <string> update-preview: "";
+    in property <bool> update-ready: false;
+    in property <string> update-progress: "";
+    in property <bool> bundle-core: true;
+    in property <bool> bundle-scenes: true;
+    in property <bool> bundle-decrypted: true;
+    in property <string> bundle-status: "";
+    in property <bool> bundle-running: false;
+    // 格式与帮助
+    in-out property <string> help-query: "";
+    // S224：格式能力行（Rust 按搜索词重建）
+    in property <[FormatItem]> format-items: [];
+    in property <[GuideFaq]> help-faqs;
+    in property <int> help-opened: 1;
+    callback show-whats-new();
+    callback replay-onboarding();
+    callback show-licenses();
+    callback format-query-changed(string);
+    callback toggle-faq(int);
+
+    // 均衡器
+    in property <[EqBandItem]> bands;
+    in property <string> eq-curve-line: "";
+    in property <string> eq-curve-fill: "";
+    in property <bool> eq-enabled: true;
+    in property <string> eq-preset: "平面";
+    in property <[string]> eq-preset-options: [];
+    in property <string> eq-crossfade: "0.5 秒";
+    in property <float> eq-crossfade-value: 0.05;
+    in property <bool> eq-gapless: true;
+    in property <string> eq-speed: "1.00×";
+    in property <float> eq-speed-value: 0.5;
+    in property <string> eq-ab-text: "未设置";
+    in property <string> eq-sleep-text: "关闭";
+
+    // 投送与共享
+    in property <[RendererItem]> renderers;
+    in property <string> cast-status: "点击「发现设备」搜索同一局域网的电视或音箱";
+    in property <string> mount-status: "还没有挂载共享。填入上面的路径并点“挂载”，把它加入音乐文件夹后就能扫描入库。";
+    in property <string> cast-current: "";
+    in property <string> cast-state: "未投送";
+    in property <float> cast-volume: 0.6;
+    in property <[string]> smb-mounts;
+
+    callback discover();
+    callback cast-to(string);
+    callback mount-smb(string);
+    callback cast-toggle();
+    callback cast-stop();
+    callback set-cast-volume(float);
+    callback unmount-smb(string);
+
+    callback set-theme(bool);
+    callback set-reduce-motion(bool);
+    callback set-nav(int, bool);
+    callback pick-bg-image();
+    callback clear-bg-image();
+    callback pick-bg(int);
+    callback toggle-bg-mode(string);
+    callback show-blocklist();
+    in property <image> wallpaper-frame;
+    in property <string> wallpaper-info;
+    in property <string> wallpaper-kind: "";
+    callback retry-wall-thumb(string);
+    callback retry-wall-preview();
+    callback toggle-wallpaper();
+    callback show-wallpaper-import();
+    callback set-blur(float);
+    callback set-window-opacity(float);
+    callback set-exclusive(bool);
+    callback set-gapless(bool);
+    callback set-replay-gain(bool);
+    callback set-hw-accel(bool);
+    // 播放页真实动作
+    callback cycle-mode();
+    callback cycle-speed();
+    callback cycle-channel();
+    callback cycle-policy();
+    callback step-crossfade(int);
+    callback commit-crossfade(string);
+    callback toggle-viz(bool);
+    callback reconnect();
+    callback diagnose();
+    callback refresh-devices();
+    callback select-device(string);
+    callback select-choice(string, int);
+    callback fir-pick();
+    callback fir-apply();
+    callback fir-close();
+    callback open-system(string);
+    callback open-data-dir();
+    callback open-cache-dialog();
+    callback clean-video-cache();
+    callback register-all();
+    callback register-audio();
+    callback open-default-apps();
+    // S227：关于页外链交给原生壳打开系统浏览器
+    callback open-link(string);
+    callback unregister-player();
+    callback cleanup-legacy();
+    callback pick-update();
+    callback install-update();
+    callback export-bundle();
+    callback restore-bundle();
+    callback cancel-bundle();
+    callback toggle-bundle(int, bool);
+    callback set-desktop-lyrics(bool);
+    // 歌词页真实动作
+    callback cycle-lyric-mode();
+    callback cycle-word-mode();
+    callback cycle-desktop-layout();
+    callback toggle-low-refresh(bool);
+    callback toggle-word-gradient(bool);
+    callback toggle-desktop-lock();
+    callback toggle-desktop-click-through();
+    callback restore-desktop-position();
+    callback step-desktop-font(int);
+    callback commit-desktop-font(string);
+    callback open-style-window();
+    callback set-auto-scan(bool);
+    callback set-quality-merge(bool);
+    callback set-plugin-enabled(bool);
+    callback import-plugin();
+    callback open-plugin-dir();
+    callback set-close-to-tray(bool);
+    callback set-shortcuts(bool);
+    // 后台与快捷键：五组组合键 + 录入
+    in property <string> sc-toggle: "Ctrl+Alt+Space";
+    in property <string> sc-next: "Ctrl+Alt+Right";
+    in property <string> sc-previous: "Ctrl+Alt+Left";
+    in property <string> sc-show: "Ctrl+Alt+Home";
+    in property <string> sc-lyrics: "Ctrl+Alt+L";
+    in property <string> sc-recording: "";
+    in property <string> sc-status: "";
+    in property <string> sc-error-action: "";
+    in property <string> sc-error-text: "";
+    callback record-shortcut(string);
+    callback cancel-record();
+    callback save-background();
+    callback reset-shortcuts();
+    callback add-folder();
+    callback remove-folder(string);
+    callback dismiss-nested-folders();
+    // 均衡器页动作
+    callback set-eq-enabled(bool);
+    callback set-eq-gain(int, float);
+    callback eq-cycle-preset();
+    callback eq-reset-flat();
+    callback set-crossfade(float);
+    callback set-speed(float);
+    callback ab-mark(string);
+    callback cycle-sleep();
+    callback eq-save-preset();
+    callback eq-delete-preset();
+    callback eq-import-preset();
+    callback eq-export-preset();
+    callback open-eq-device();
+
+    background: transparent;
+
+    in property <[WallThumb]> wall-items;
+    in property <image> wall-preview;
+    callback choose-wall(string,bool);
+    // S191：窗口透明强度（滑条 0..1 档位，Rust 按原版曲线换算为不透明度）与显示文本
+    in property <float> window-opacity-strength: 0;
+    in property <string> opacity-text: "0%";
+    property <bool> rail-open: true;
+    property <bool> rail-visible: root.page == 0 && root.rail-open;
+    // S188：原版断点 @media (max-width:1180px)（视口）≈ 内容区 978px（扣侧栏 202）。
+    // 宽屏预览作为内容右侧一栏（920 + 24 + 292 左对齐，不再贴窗口最右）；窄屏排到卡片下方。
+    property <bool> wide: root.width >= 978px;
+    // 内容列宽：原版 grid minmax(0,920px) 292px / gap 24 / justify-content:start；
+    // 均衡器 / 投送两页是独立整宽视图。
+    property <length> col-w: (root.page == 9 || root.page == 10)
+        ? max(0px, sv.width - 88px)
+        : (root.wide
+            ? min(920px, max(0px, sv.width - 88px - (root.rail-visible ? 316px : 0px)))
+            : max(0px, sv.width - 88px));
+    // 与 WallRail 根高度公式保持一致（S187 窄窗展开/收起做高度过渡）
+    pure function rail-h() -> length {
+        return 374px + (root.wall-items.length == 0 ? 30px : min(196px, ceil(root.wall-items.length / 2) * 98px));
+    }
+
+    // S187：窄窗展开预览后，像原版 rail.scrollIntoView({block:"nearest",behavior:"smooth"})
+    // 一样把预览栏平滑滚进视野；先等高度过渡完成，再分 14 帧缓动到预览栏顶部。
+    property <bool> reveal-pending: false;
+    property <bool> scrolling: false;
+    property <length> scroll-from: 0px;
+    property <length> scroll-to: 0px;
+    property <float> scroll-frame: 0.0;
+    function start-reveal() {
+        if (!root.wide && root.page == 0) {
+            let view-h = sv.height;
+            let max-y = max(0px, sv.content-height - view-h);
+            let cur = max(0px, 0px - sv.content-y);
+            let want = min(max-y, max(0px, sv.content-height - (root.rail-h() + 16px) - 24px - 4px));
+            if (max-y > 0px && cur < want - 8px) {
+                root.scroll-from = 0px - cur;
+                root.scroll-to = 0px - want;
+                root.scroll-frame = 0.0;
+                root.scrolling = true;
+            }
+        }
+    }
+    changed rail-open => {
+        if (root.rail-open && !root.wide && root.page == 0) { root.reveal-pending = true; }
+    }
+    Timer {
+        interval: 260ms;
+        running: root.reveal-pending;
+        triggered => {
+            root.reveal-pending = false;
+            root.start-reveal();
+        }
+    }
+    Timer {
+        interval: 16ms;
+        running: root.scrolling;
+        triggered => {
+            root.scroll-frame += 1.0;
+            let t = min(1.0, root.scroll-frame / 14.0);
+            let e = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+            sv.content-y = root.scroll-from + (root.scroll-to - root.scroll-from) * e;
+            if (t >= 1.0) { root.scrolling = false; }
+        }
+    }
+
+    sv := ScrollView {
+        horizontal-stretch: 1;
+        vertical-stretch: 1;
+        // S189 / 滚动条自绘：原生条走 FluentPalette（从未设置 → 深色模式下是白底原生条），
+        // 这里关掉原生条，改用下方叠放的 SelfScrollBar 自绘。
+        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+
+        // 整页（内容 + 预览栏）同一个滚动面，与原版 #main 滚动一致
+        content := VerticalLayout {
+            width: sv.width;
+            padding-left: 44px;
+            padding-right: 44px;
+            padding-top: 32px;
+            padding-bottom: 24px;
+            spacing: 0px;
+
+            HorizontalLayout {
+                spacing: 24px;
+                cross-axis-alignment: start;
+
+                content-col := VerticalLayout {
+                    width: root.col-w;
+                    spacing: 18px;
+
+                    if root.page == 0 : PageAppearance {
+                    select-choice(k,i) => { root.select-choice(k,i); }
+                    wallpaper-preview-open <=> root.rail-open;
+                    window-opacity-strength: root.window-opacity-strength;
+                    opacity-text: root.opacity-text;
+                    theme-dark: root.theme-dark;
+                    wallpaper-text: root.wallpaper-text;
+                    wallpaper-name: root.wallpaper-name;
+                    blur-text: root.blur-text;
+                    blur: root.blur;
+                    bg-mode: root.bg-mode;
+                    reduce-motion: root.reduce-motion;
+                    nav-library: root.nav-library;
+                    nav-ranking: root.nav-ranking;
+                    nav-mv: root.nav-mv;
+                    nav-favorites: root.nav-favorites;
+                    nav-recent: root.nav-recent;
+                    bg-image-name: root.bg-image-name;
+                    bg-mode-options: root.bg-mode-options;
+                    bg-mode-count: root.bg-mode-count;
+                    bg-picker-open <=> root.bg-picker-open;
+                    bg-mode-enabled: root.bg-mode-enabled;
+                    blocklist-count: root.blocklist-count;
+                    set-theme(dark) => { root.set-theme(dark); }
+                    toggle-bg-mode(key) => { root.toggle-bg-mode(key); }
+                    show-blocklist() => { root.show-blocklist(); }
+                    wallpaper-info: root.wallpaper-info;
+                    wallpaper-frame: root.wallpaper-frame;
+                    toggle-wallpaper() => { root.toggle-wallpaper(); }
+                    show-wallpaper-import() => { root.show-wallpaper-import(); }
+                    set-reduce-motion(on) => { root.set-reduce-motion(on); }
+                    set-nav(index, on) => { root.set-nav(index, on); }
+                    pick-bg-image() => { root.pick-bg-image(); }
+                    clear-bg-image() => { root.clear-bg-image(); }
+                    pick-bg(k) => { root.pick-bg(k); }
+                    set-blur(v) => { root.set-blur(v); }
+                    set-window-opacity(v) => { root.set-window-opacity(v); }
+                }
+
+                if root.page == 1 : PagePlayback {
+                    device: root.output-device;
+                    signal: root.signal-text;
+                    rate: root.sample-rate;
+                    device-options: root.device-options;
+                    device-open <=> root.device-open;
+                    exclusive: root.exclusive;
+                    policy: root.device-policy;
+                    channel: root.channel-text;
+                    viz: root.viz;
+                    mode-text: root.mode-text;
+                    speed-text: root.speed-text;
+                    gapless: root.gapless;
+                    replay-gain: root.replay-gain;
+                    crossfade: root.crossfade-text;
+                    hw-accel: root.hw-accel;
+                    set-exclusive(on) => { root.set-exclusive(on); }
+                    set-gapless(on) => { root.set-gapless(on); }
+                    set-replay-gain(on) => { root.set-replay-gain(on); }
+                    set-hw-accel(on) => { root.set-hw-accel(on); }
+                    cycle-mode() => { root.cycle-mode(); }
+                    cycle-speed() => { root.cycle-speed(); }
+                    cycle-channel() => { root.cycle-channel(); }
+                    cycle-policy() => { root.cycle-policy(); }
+                    step-crossfade(d) => { root.step-crossfade(d); }
+                    commit-crossfade(t) => { root.commit-crossfade(t); }
+                    toggle-viz(on) => { root.toggle-viz(on); }
+                    reconnect() => { root.reconnect(); }
+                    diagnose() => { root.diagnose(); }
+                    refresh-devices() => { root.refresh-devices(); }
+                    select-device(name) => { root.select-device(name); }
+                    select-choice(key, index) => { root.select-choice(key, index); }
+                    fir-text: root.fir-text;
+                    fir-pick() => { root.fir-pick(); }
+                    fir-apply() => { root.fir-apply(); }
+                    fir-close() => { root.fir-close(); }
+                    open-system(kind) => { root.open-system(kind); }
+                }
+
+                if root.page == 2 : PageLyrics {
+                    select-choice(k,i) => { root.select-choice(k,i); }
+                    lyric-mode: root.lyric-mode;
+                    word-mode: root.word-mode;
+                    desktop-lyrics: root.desktop-lyrics;
+                    desktop-layout: root.desktop-layout;
+                    font-size: root.lyric-font-size;
+                    low-refresh: root.lyric-low-refresh;
+                    word-gradient: root.lyric-gradient;
+                    desktop-locked: root.desktop-locked;
+                    desktop-click-through: root.desktop-click-through;
+                    set-desktop-lyrics(on) => { root.set-desktop-lyrics(on); }
+                    cycle-lyric-mode() => { root.cycle-lyric-mode(); }
+                    cycle-word-mode() => { root.cycle-word-mode(); }
+                    cycle-desktop-layout() => { root.cycle-desktop-layout(); }
+                    toggle-low-refresh(on) => { root.toggle-low-refresh(on); }
+                    toggle-word-gradient(on) => { root.toggle-word-gradient(on); }
+                    toggle-lock() => { root.toggle-desktop-lock(); }
+                    toggle-click-through() => { root.toggle-desktop-click-through(); }
+                    restore-position() => { root.restore-desktop-position(); }
+                    step-desktop-font(d) => { root.step-desktop-font(d); }
+                    commit-desktop-font(t) => { root.commit-desktop-font(t); }
+                    open-style-window() => { root.open-style-window(); }
+                }
+
+                if root.page == 3 : PagePlugins {
+                    plugin-name: root.plugin-name;
+                    plugin-meta: root.plugin-meta;
+                    plugin-path: root.plugin-path;
+                    diagnostic-text: root.diagnostic-text;
+                    plugin-present: root.plugin-present;
+                    plugin-enabled: root.plugin-enabled;
+                    set-plugin-enabled(on) => { root.set-plugin-enabled(on); }
+                    import-plugin() => { root.import-plugin(); }
+                    open-plugin-dir() => { root.open-plugin-dir(); }
+                }
+
+                if root.page == 4 : PageLibrary {
+                    window-height: root.window-height;
+                    folders: root.folders;
+                    tracks: root.tracks;
+                    total: root.track-total;
+                    primary-name: root.folder-name;
+                    primary-path: root.folder-path;
+                    auto-scan: root.auto-scan;
+                    quality-merge: root.quality-merge;
+                    set-auto-scan(on) => { root.set-auto-scan(on); }
+                    set-quality-merge(on) => { root.set-quality-merge(on); }
+                    nested-hint: root.nested-hint;
+                    nested-show: root.nested-show;
+                    dismiss-nested() => { root.dismiss-nested-folders(); }
+                    add-folder() => { root.add-folder(); }
+                    remove-folder(path) => { root.remove-folder(path); }
+                }
+
+                if root.page == 5 : PageBackground {
+                    close-to-tray: root.close-to-tray;
+                    shortcuts: root.shortcuts;
+                    sc-toggle: root.sc-toggle;
+                    sc-next: root.sc-next;
+                    sc-previous: root.sc-previous;
+                    sc-show: root.sc-show;
+                    sc-lyrics: root.sc-lyrics;
+                    sc-recording: root.sc-recording;
+                    sc-status: root.sc-status;
+                    sc-error-action: root.sc-error-action;
+                    sc-error-text: root.sc-error-text;
+                    set-close-to-tray(on) => { root.set-close-to-tray(on); }
+                    set-shortcuts(on) => { root.set-shortcuts(on); }
+                    record-shortcut(action) => { root.record-shortcut(action); }
+                    cancel-record() => { root.cancel-record(); }
+                    save-background() => { root.save-background(); }
+                    reset-shortcuts() => { root.reset-shortcuts(); }
+                }
+
+                if root.page == 6 : PageIntegration {
+                    version: root.version;
+                    data-dir: root.data-dir;
+                    storage: root.storage;
+                    total-files: root.total-files;
+                    total-size: root.total-size;
+                    estimate: root.estimate;
+                    assoc-status: root.assoc-status;
+                    assoc-note: root.assoc-note;
+                    assoc-legacy: root.assoc-legacy;
+                    update-status: root.update-status;
+                    update-portable: root.update-portable;
+                    update-preview: root.update-preview;
+                    update-ready: root.update-ready;
+                    update-progress: root.update-progress;
+                    bundle-core: root.bundle-core;
+                    bundle-scenes: root.bundle-scenes;
+                    bundle-decrypted: root.bundle-decrypted;
+                    bundle-status: root.bundle-status;
+                    bundle-running: root.bundle-running;
+                    open-data-dir() => { root.open-data-dir(); }
+                    open-cache-dialog() => { root.open-cache-dialog(); }
+                    clean-video-cache() => { root.clean-video-cache(); }
+                    register-all() => { root.register-all(); }
+                    register-audio() => { root.register-audio(); }
+                    open-default-apps() => { root.open-default-apps(); }
+                    unregister() => { root.unregister-player(); }
+                    cleanup-legacy() => { root.cleanup-legacy(); }
+                    pick-update() => { root.pick-update(); }
+                    install-update() => { root.install-update(); }
+                    export-bundle() => { root.export-bundle(); }
+                    restore-bundle() => { root.restore-bundle(); }
+                    cancel-bundle() => { root.cancel-bundle(); }
+                    toggle-bundle(i, on) => { root.toggle-bundle(i, on); }
+                }
+
+                if root.page == 7 : PageHelp {
+                    query <=> root.help-query;
+                    faqs: root.help-faqs;
+                    opened: root.help-opened;
+                    show-whats-new() => { root.show-whats-new(); }
+                    replay-onboarding() => { root.replay-onboarding(); }
+                    show-licenses() => { root.show-licenses(); }
+                    format-items: root.format-items;
+                    format-query-changed(q) => { root.format-query-changed(q); }
+                    toggle-faq(i) => { root.toggle-faq(i); }
+                }
+
+                if root.page == 8 : PageSystem {
+                    version: root.version;
+                    video-assoc: root.video-assoc;
+                    video-assoc-ok: root.video-assoc-ok;
+                    open-default-apps() => { root.open-default-apps(); }
+                    open-link(u) => { root.open-link(u); }
+                }
+
+                if root.page == 9 : PageEq {
+                    window-width: root.window-width;
+                    bands: root.bands;
+                    curve-line: root.eq-curve-line;
+                    curve-fill: root.eq-curve-fill;
+                    eq-enabled: root.eq-enabled;
+                    preset: root.eq-preset;
+                    preset-options: root.eq-preset-options;
+                    crossfade: root.eq-crossfade;
+                    crossfade-value: root.eq-crossfade-value;
+                    gapless: root.eq-gapless;
+                    speed: root.eq-speed;
+                    speed-value: root.eq-speed-value;
+                    ab-text: root.eq-ab-text;
+                    sleep-text: root.eq-sleep-text;
+                    set-eq-enabled(on) => { root.set-eq-enabled(on); }
+                    set-eq-gain(i, g) => { root.set-eq-gain(i, g); }
+                    cycle-preset() => { root.eq-cycle-preset(); }
+                    select-choice(key, index) => { root.select-choice(key, index); }
+                    reset-flat() => { root.eq-reset-flat(); }
+                    set-crossfade(v) => { root.set-crossfade(v); }
+                    set-gapless(on) => { root.set-gapless(on); }
+                    set-speed(v) => { root.set-speed(v); }
+                    ab-mark(which) => { root.ab-mark(which); }
+                    cycle-sleep() => { root.cycle-sleep(); }
+                    save-preset() => { root.eq-save-preset(); }
+                    delete-preset() => { root.eq-delete-preset(); }
+                    import-preset() => { root.eq-import-preset(); }
+                    export-preset() => { root.eq-export-preset(); }
+                    open-device() => { root.open-eq-device(); }
+                }
+
+                if root.page == 10 : PageCast {
+                    renderers: root.renderers;
+                    cast-status: root.cast-status;
+                    mount-status: root.mount-status;
+                    discover() => { root.discover(); }
+                    cast-to(id) => { root.cast-to(id); }
+                    mount(path) => { root.mount-smb(path); }
+                    cast-current: root.cast-current;
+                    cast-state: root.cast-state;
+                    cast-volume: root.cast-volume;
+                    mounts: root.smb-mounts;
+                    cast-toggle() => { root.cast-toggle(); }
+                    cast-stop() => { root.cast-stop(); }
+                    set-cast-volume(v) => { root.set-cast-volume(v); }
+                    unmount(m) => { root.unmount-smb(m); }
+                    }
+                }
+                // S188：宽屏预览栏紧跟内容列（gap 24），与内容左对齐而非贴窗口最右。
+                // 顶部下移 78px 才能与左侧「外观」卡片顶边齐平：PageHeader 36 + 页内
+                // 间距 18 + 垫块 6 + 页内间距 18（VerticalLayout spacing 18 对三段都生效），
+                // 之前按 42px 算漏了两个 18px spacing，预览栏飘在标题行上。
+                if root.wide && root.rail-visible : Rectangle {
+                    width: 292px;
+                    height: root.rail-h() + 78px;
+                    WallRail {
+                        y: 78px;
+                        width: 292px;
+                        height: root.rail-h();
+                        items: root.wall-items; frame: root.wall-preview; title: root.wallpaper-name; info: root.wallpaper-info; kind-label: root.wallpaper-kind; on: root.wallpaper-text == "已启用";
+                        choose(k,r) => { root.choose-wall(k,r); }
+                        toggle => { root.toggle-wallpaper(); }
+                        browse => { root.show-wallpaper-import(); }
+                        retry-thumb(k) => { root.retry-wall-thumb(k); }
+                        retry-preview() => { root.retry-wall-preview(); }
+                    }
+                }
+            }
+            // S184/S187：窄窗预览排在设置卡片下方（原版 max-width:1180 的 block 布局），
+            // 展开/收起以高度过渡完成，内容卡片位置不动、不会跳到顶部。
+            if !root.wide && root.page == 0 : Rectangle {
+                clip: true;
+                height: root.rail-open ? (root.rail-h() + 16px) : 0px;
+                animate height { duration: root.reduce-motion ? 0ms : 240ms; easing: ease-out; }
+                WallRail {
+                    y: 16px;
+                    width: min(292px, max(0px, sv.width - 88px));
+                    height: root.rail-h();
+                    items: root.wall-items; frame: root.wall-preview; title: root.wallpaper-name; info: root.wallpaper-info; kind-label: root.wallpaper-kind; on: root.wallpaper-text == "已启用";
+                    choose(k,r) => { root.choose-wall(k,r); }
+                    toggle => { root.toggle-wallpaper(); }
+                    browse => { root.show-wallpaper-import(); }
+                    retry-thumb(k) => { root.retry-wall-thumb(k); }
+                    retry-preview() => { root.retry-wall-preview(); }
+                }
+            }
+        }
+    }
+
+    // S189 / 滚动条自绘：叠在 sv 右侧的自绘滚动条（原生条已 always-off）。
+    SelfScrollBar {
+        x: sv.width - 8px;
+        y: 0px;
+        width: 6px;
+        height: sv.height;
+        content-size: sv.content-height;
+        view-size: sv.height;
+        offset: -sv.content-y;
+        seek(r) => { sv.content-y = -r * max(0px, sv.content-height - sv.height); }
+    }
+}

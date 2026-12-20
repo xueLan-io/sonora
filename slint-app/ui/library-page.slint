@@ -1,0 +1,976 @@
+// 曲库页：按现版截图对齐。主区内容左边距 32，
+// 页头 100 · 页签 40 · 间隔 20 · 工具条 48 · 表头 40 · 行 64。
+// 工具条口径同原版 .library-toolbar：播放全部 + （批量时）全选 在左，搜索框与图标组贴右；
+// 批量模式下另起「已选计数」与操作按钮两行。排序下拉 / 显示列 / 导入面板是页面内浮层。
+import { Theme, Glyph, LucideIcon, GhostButton } from "theme.slint";
+import { TrackTable, CheckMark } from "track-table.slint";
+import { TrackRow } from "track-row.slint";
+import { AlbumGrid, AlbumTile } from "album-grid.slint";
+import { ArtistList, ArtistEntry, RailLetter } from "artist-list.slint";
+import { MvRow } from "mv-page.slint";
+import { SearchBox } from "search-box.slint";
+
+// 排序下拉的一项：显示名 + 说明（原版 #library-sort 的 option 文案与 title）
+export struct SortOption {
+    index: int,
+    label: string,
+    hint: string,
+}
+
+// 「显示列」面板的一项（流派 / 年份 / 格式 / 评分）
+export struct ColumnOption {
+    index: int,
+    label: string,
+    on: bool,
+}
+
+component TabButton inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> current: false;
+    callback picked();
+
+    width: root.natural-width;
+    height: 47px;
+    background: transparent;
+    // 页签的自然宽度：调用方按需把不显示的页签收成 0 宽（label-text 是组件内 id，外面读不到）
+    out property <length> natural-width: label-text.preferred-width;
+
+    ta := TouchArea { clicked => { root.picked(); } }
+
+    VerticalLayout {
+        alignment: center;
+        label-text := Text {
+            text: root.label;
+            color: root.current ? Theme.text : Theme.text-secondary;
+            font-size: 13px;
+            font-weight: root.current ? 600 : 400;
+        }
+    }
+}
+
+// 工具条图标按钮：对应原版 .icon-btn（34px 命中区、radius 6、text-secondary 描边图标）
+component ToolIcon inherits Rectangle {
+    in property <image> src;
+    in property <bool> active: false;
+    // S123：true 时在「按下沿」触发 clicked。搜索输入框聚焦期间，点击本图标
+    // 的释放事件不会产生 clicked（实测：收起要点两下），按下沿不受影响。
+    in property <bool> fire-on-down: false;
+    callback clicked();
+
+    // 原版 .icon-btn：34px 命中区、radius 6、图标 19px
+    width: 34px;
+    height: 34px;
+    border-radius: Theme.radius-s;
+    background: ta.has-hover ? Theme.bg-hover : transparent;
+
+    ta := TouchArea {
+        pointer-event(event) => {
+            if (root.fire-on-down && event.button == PointerEventButton.left
+                && event.kind == PointerEventKind.down) {
+                root.clicked();
+            }
+        }
+        clicked => { if (!root.fire-on-down) { root.clicked(); } }
+    }
+    LucideIcon {
+        size: 19px;
+        src: root.src;
+        tone: root.active ? Theme.text : (ta.has-hover ? Theme.text : Theme.text-secondary);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+// 页面内浮层的外壳（原版 .glass 浮层：bg-elevated + 发丝边 + 大圆角 + 投影）
+component PopoverPanel inherits Rectangle {
+    background: Theme.bg-elevated;
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: Theme.dark ? #00000080 : #1d243033;
+}
+
+// 带图标的竖排动作行（原版 .floating-action：min-height 44、padding 10、gap 12、13px）
+component PopoverAction inherits Rectangle {
+    in property <bool> compact: false;
+    in property <image> src;
+    in property <string> label: "";
+    callback clicked();
+
+    height: root.compact ? 36px : 44px;
+    border-radius: Theme.radius-m;
+    background: act.has-hover ? Theme.bg-hover : transparent;
+
+    act := TouchArea { clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: root.compact ? 9px : 12px;
+        cross-axis-alignment: center;
+        LucideIcon {
+            size: root.compact ? 16px : 18px;
+            src: root.src;
+            tone: Theme.text-secondary;
+        }
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component LibraryPage inherits Rectangle {
+    // 定宽：内容 1053 + 左右 32 内边距，保证主区在 1322 窗口下刚好对齐参考图
+    min-width: 1117px;
+    // 视频网格几何（与原版 recent-mv-grid：minmax(220,1fr)、gap 25/20）
+    property <int> video-cols: max(1, Math.floor((root.width - 64px + 20px) / 240px));
+    property <length> video-card-w: (root.width - 64px - (root.video-cols - 1) * 20px) / root.video-cols;
+    property <length> video-card-h: root.video-card-w * 9 / 16 + 96px;
+    property <length> video-content-h: Math.ceil(root.video-rows.length * 1.0 / root.video-cols)
+        * (root.video-card-h + 20px) + 20px;
+    // 过滤视图（我喜欢 / 最近播放复用本页）：自定义标题、隐藏导入入口
+    in property <string> page-title: "音乐库";
+    in property <bool> filter-mode: false;
+    // 「我喜欢」才有的入口：导入面板里的「批量添加收藏」、批量条的「取消收藏」
+    in property <bool> favorites-view: false;
+    in property <[TrackRow]> tracks;
+    in property <[AlbumTile]> albums;
+    in property <[ArtistEntry]> artists;
+    in property <[RailLetter]> artist-rail;
+    in property <length> artist-content-h: 0px;
+    in property <int> album-count: 0;
+    in property <int> artist-count: 0;
+    // 最近播放的「视频」页签（原版 recent-mv-grid，仅该过滤视图开启）
+    in property <bool> video-tab: false;
+    in property <[MvRow]> video-rows;
+    in property <string> video-count: "";
+    in property <string> count-text: "";
+    in property <bool> playing-all: false;
+    in-out property <int> tab: 0;
+    in-out property <bool> searching: false;
+    in-out property <bool> covers-visible: true;
+    // 当前分类的搜索词：与输入框双向绑定，切分类时由 Rust 换成该分类记住的词
+    in-out property <string> query: "";
+    in property <int> sort-field: 0;
+    // 排序方向箭头：播放次数 / 评分 / 音质是「从高到低」，图标转 180°（原版 .sort-arrow.desc）
+    in property <bool> sort-desc: false;
+    in property <string> sort-label: "默认排序";
+    in property <[SortOption]> sort-options;
+    in property <[ColumnOption]> column-options;
+    in property <bool> show-genre: false;
+    in property <bool> show-year: false;
+    in property <bool> show-format: false;
+    in property <bool> show-rating: false;
+    // 批量模式：勾选列 + 批量条
+    in property <bool> bulk: false;
+    in property <int> selected-count: 0;
+    // 表头 / 工具条的全选框：0 未选 / 1 部分选中 / 2 全选
+    in property <int> select-all: 0;
+    // 有补全任务在跑时，「补全任务」常驻批量条，文案带进度（补全中 3/10）
+    in property <bool> batch-report: false;
+    in property <string> batch-report-label: "补全任务";
+    in property <bool> reduce-motion: false;
+    // 歌曲页签滚动位置（负值，与 TrackTable.content-y 双向绑定）
+    in-out property <length> song-scroll: 0px;
+    // 专辑 / 歌手 / 视频页签的滚动位置（正值 px）：三个曲库入口共用页头折叠
+    property <length> other-scroll: 0px;
+    property <length> scroll-pos: root.tab == 0 ? max(0px, -root.song-scroll) : root.other-scroll;
+    // 任何可滚动的分页都能折叠页头；内容不足一屏时滚动偏移恒为 0，不会误折
+    property <bool> can-fold: !root.bulk && !root.searching;
+    property <bool> header-collapsed: false;
+    // 折叠释放高度 = 页头 100 + 留白 10 = 110px。触发阈值必须大于释放高度 + 展开阈值，
+    // 否则临界长度的列表折叠后最大滚动距离被压缩、滚动位置被夹回 <8 又立刻展开，来回回弹。
+    property <length> fold-enter: 118px;
+    property <length> fold-leave: 8px;
+    function eval-fold() {
+        if (!root.can-fold) {
+            root.header-collapsed = false;
+            return;
+        }
+        if (root.scroll-pos > root.fold-enter) {
+            root.header-collapsed = true;
+        } else if (root.scroll-pos < root.fold-leave) {
+            root.header-collapsed = false;
+        }
+    }
+    // 原版 #library-body 的 scroll 监听（>96 收起、<8 展开，中间区段保持现状）；
+    // 阈值在 Slint 视口式列表里上调到 118 防回弹。
+    changed scroll-pos => { root.eval-fold(); }
+    // 退出搜索 / 批量管理后立即按当前滚动位置重新判定，不能一直停在展开态。
+    changed can-fold => { root.eval-fold(); }
+    changed tab => {
+        root.song-scroll = 0px;
+        root.other-scroll = 0px;
+        root.header-collapsed = false;
+        root.popover = 0;
+    }
+    property <float> fold: root.header-collapsed ? 1 : 0;
+    animate fold { duration: root.reduce-motion ? 0ms : 220ms; easing: ease-out; }
+    // 视频页签自绘滚动条拖动锚点（窗口坐标 + 按下时几何；避免页头折叠高度变化反馈）
+    property <length> vsb-grip-wy: 0px;
+    property <length> vsb-grip-top: 0px;
+    property <length> vsb-track-h: 0px;
+    property <length> vsb-thumb-h: 0px;
+    property <length> vsb-max-scroll: 0px;
+    // 「定位当前歌曲」：把某行滚到视口中间并闪一下（Rust 算好下标后写入）
+    in property <int> flash-row: -1;
+    in property <bool> flash-on: false;
+
+    // 页面内的三个浮层：0 无 / 1 排序下拉 / 2 显示列 / 3 导入面板
+    in-out property <int> popover: 0;
+
+    // 空态文案（原版 empty()：随搜索词与分类变）
+    property <bool> no-result: root.tracks.length == 0;
+    property <string> empty-title: root.query != ""
+        ? "没有找到匹配的歌曲"
+        : root.favorites-view ? "还没有收藏的歌曲"
+        : root.filter-mode ? "还没有播放记录" : "音乐库还是空的";
+    property <string> empty-hint: root.query != ""
+        ? "试试其他关键词，或清除搜索"
+        : "导入音乐，点击歌曲旁的爱心即可收藏";
+    // 搜索框宽度：原版 clamp(160px, 22vw, 300px)，vw 按整窗宽算
+    property <length> search-w: clamp(160px, (root.width + Theme.sidebar-w + 1px) * 0.22, 300px);
+
+    callback play-track(string);
+    callback toggle-playing();
+    callback play-all();
+    callback shuffle();
+    callback import-music();
+    callback import-files();
+    // playlists.020：音乐库空态里的「新建歌单」引导
+    callback new-playlist();
+    callback open-collection(string, length, length, length, length);
+    callback open-video(string);
+    callback search(string);
+    callback toggle-search();
+    callback locate-playing();
+    callback set-sort(int);
+    callback toggle-bulk();
+    callback toggle-column(int);
+    // 专辑 / 歌手分组勾选框：按组切换组内曲目的选中态
+    callback toggle-group(string);
+    callback select-row(string);
+    callback select-row-range(string, bool);
+    callback select-all-toggled();
+    callback paint-select(int, int, bool);
+    callback toggle-favorite(string);
+    // 批量条：playlist / queue / lyrics / covers / batch / unfavorite / remove / clear
+    callback bulk-action(string);
+    // 导入面板里的三个入口 + 我喜欢的「批量添加收藏」
+    callback open-decrypt();
+    callback open-batch();
+    callback open-repair();
+    callback add-favorites();
+
+    background: transparent;
+
+    // 搜索框展开时把键盘焦点交给它：由 SearchBox.focus-request（绑定 root.searching）
+    // 在 false→true 时自己输入框聚焦，避免条件工具条里的 id 在根上取不到。
+
+    // 列表键盘导航状态在 AppWindow 根上（页面是条件实例化的，根函数拿不到表里的 id），经页面透传
+    in property <int> list-cursor: -1;
+    in property <int> list-reveal-row: -1;
+    in property <int> list-reveal-seq: 0;
+    in property <bool> list-reveal-center: false;
+    callback cursor-moved(int);
+    callback focus-release();
+
+    VerticalLayout {
+        padding-left: 32px;
+        padding-right: 32px;
+        spacing: 0px;
+
+        // 页头（标题垂直中心 = 主区顶 + 51）
+        Rectangle {
+            height: 100px * (1 - root.fold);
+            opacity: 1 - root.fold;
+            clip: true;
+            HorizontalLayout {
+            y: -36px * root.fold;
+            height: 100px;
+            alignment: space-between;
+            Text {
+                text: root.page-title;
+                color: Theme.text;
+                font-size: 26px;
+                font-weight: 600;
+                vertical-alignment: center;
+                letter-spacing: -0.2px;
+            }
+            VerticalLayout {
+                width: 104px;
+                alignment: center;
+                // 「导入音乐 ▾」：点开是导入面板（原版 popovertarget），不是直接选文件夹。
+                // 三个分类入口都有这个按钮（原版 .view-actions 是静态的），面板内容随分类变。
+                Rectangle {
+                    height: 36px;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: imp.has-hover ? Theme.bg-hover : (Theme.dark ? #272727 : #ffffff);
+                    imp := TouchArea {
+                        clicked => { root.popover = root.popover == 3 ? 0 : 3; }
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        spacing: 6px;
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        Text {
+                            text: "导入音乐";
+                            color: Theme.text;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            wrap: no-wrap;
+                        }
+                        // 原版 data-icon="chevron-down"（.btn .icon = 16px）
+                        LucideIcon {
+                            size: 16px;
+                            src: @image-url("icons/chevron-down.svg");
+                            tone: Theme.text;
+                        }
+                    }
+                }
+            }
+        }
+
+        }
+
+        // 页签 + 计数（原版 .tabs：高 48、间距 22、底部 1px 分隔线）
+        VerticalLayout {
+            spacing: 0px;
+            // 裸 Rectangle 当容器：滑动下划线要读各页签在行内的 x（布局里拿不到）
+            Rectangle {
+                height: 47px;
+                HorizontalLayout {
+                    spacing: 22px;
+                    tab-songs := TabButton { label: "歌曲"; current: root.tab == 0; picked => { root.tab = 0; } }
+                    tab-albums := TabButton { label: "专辑"; current: root.tab == 1; picked => { root.tab = 1; } }
+                    tab-artists := TabButton { label: "歌手"; current: root.tab == 2; picked => { root.tab = 2; } }
+                    // 「视频」页签只有最近播放才有：常驻实例、不显示时收成 0 宽
+                    // （条件实例化的 id 下面的滑动下划线读不到）
+                    tab-videos := TabButton {
+                        label: "视频";
+                        visible: root.video-tab;
+                        width: root.video-tab ? self.natural-width : 0px;
+                        current: root.tab == 3;
+                        picked => { root.tab = 3; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            // 原版 #track-count 按页签显示：「N 首 / N 张专辑 / N 位歌手」
+                            text: root.tab == 1
+                                ? "\{root.album-count} 张专辑"
+                                : root.tab == 2
+                                    ? "\{root.artist-count} 位歌手"
+                                    : root.tab == 3
+                                        ? root.video-count
+                                        : root.count-text;
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // 页签下划线（原版 .tab-underline）：一条线随当前页签滑动，
+                // 只动 x / 宽度（原版走 transform，180ms）；减少动效时不做过渡
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 2px;
+                    x: root.tab == 1 ? tab-albums.x
+                        : root.tab == 2 ? tab-artists.x
+                        : root.tab == 3 ? tab-videos.x : tab-songs.x;
+                    width: root.tab == 1 ? tab-albums.width
+                        : root.tab == 2 ? tab-artists.width
+                        : root.tab == 3 ? tab-videos.width : tab-songs.width;
+                    background: Theme.text;
+                    animate x, width { duration: root.reduce-motion ? 0ms : 180ms; }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+        }
+
+        // 工具条：第一行是播放全部 / 全选 + 右侧检索工具（原版上下 16 内边距 + 36 按钮）；
+        // 批量模式再加「已选计数」与操作按钮两行（原版 flex-wrap 换行后的版式）。
+        // 视频页签对齐原版：整个工具条隐藏。
+        // 页头、工具条和留白共用一个进度，避免反向滚动时错位。
+        if root.tab != 3 : Rectangle {
+            height: toolbar.preferred-height;
+            toolbar := VerticalLayout {
+            spacing: 0px;
+            y: 0px;
+            height: self.preferred-height;
+
+            HorizontalLayout {
+                height: 68px;
+                spacing: 0px;
+                cross-axis-alignment: center;
+                padding-top: 16px;
+                padding-right: 6px;
+
+                VerticalLayout {
+                    width: 100px;
+                    alignment: center;
+                    Rectangle {
+                        height: 36px;
+                        border-radius: Theme.radius-m;
+                        border-width: 0px;
+                        background: pl.pressed
+                            ? (Theme.dark ? #c4c4c4 : #2b3340)
+                            : Theme.primary;
+                        // 原版专辑 / 歌手页签同样显示「播放全部」（播放当前分类全部可见曲目）
+                        pl := TouchArea { clicked => { root.play-all(); } }
+                        HorizontalLayout {
+                            alignment: center;
+                            cross-axis-alignment: center;
+                            spacing: 7px;
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            LucideIcon {
+                                size: 16px;
+                                src: @image-url("icons/play.svg");
+                                tone: Theme.on-primary;
+                            }
+                            Text {
+                                text: "播放全部";
+                                color: Theme.on-primary;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                wrap: no-wrap;
+                            }
+                        }
+                    }
+                }
+
+                // 批量模式的「全选」（原版 .select-all-control：复选框 + 文案，整块可点）
+                if root.bulk : Rectangle {
+                    width: all-inner.preferred-width;
+                    height: 34px;
+                    border-radius: Theme.radius-s;
+                    background: all-ta.has-hover ? Theme.bg-hover : transparent;
+                    all-ta := TouchArea { clicked => { root.select-all-toggled(); } }
+                    all-inner := HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        cross-axis-alignment: center;
+                        CheckMark { state: root.select-all; }
+                        Text {
+                            text: "全选";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                // 搜索展开时占住图标组左侧（原版 .library-search-control.search-open）
+                // S123：对齐原版动效 width 160ms ease + opacity 120ms ease，
+                // 展开/收起都有过渡；宽度收到 1px 以下才隐藏，收起动画不被打断
+                Rectangle {
+                    height: 28px;
+                    width: root.searching ? root.search-w : 0px;
+                    visible: self.width > 1px;
+                    clip: true;
+                    opacity: root.searching ? 1 : 0;
+                    animate width { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
+                    animate opacity { duration: Theme.reduce-motion ? 0ms : 120ms; easing: ease-out; }
+                    search := SearchBox {
+                        width: parent.width;
+                        text <=> root.query;
+                        placeholder: "搜索歌曲、歌手、专辑…";
+                        focus-request: root.searching;
+                        edited(text) => { root.search(text); }
+                    }
+                }
+                Rectangle {
+                    width: root.searching ? 8px : 0px;
+                    animate width { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
+                }
+
+                // 图标组：与原版 #library-search-toggle / #library-locate / #library-sort /
+                // #library-bulk / #library-columns 一一对应
+                ToolIcon {
+                    src: @image-url("icons/search.svg");
+                    // 收起搜索框不会清掉搜索词（原版只切 .search-open），有词时图标保持高亮
+                    active: root.searching || root.query != "";
+                    fire-on-down: true;
+                    clicked => { root.toggle-search(); }
+                }
+                Rectangle { width: 8px; }
+                ToolIcon {
+                    // locate-fixed：定位当前播放曲目
+                    src: @image-url("icons/locate-fixed.svg");
+                    clicked => { root.locate-playing(); }
+                }
+                // 排序 / 显示列只对歌曲表有意义（原版 table 为假时隐藏），专辑 / 歌手页签不显示
+                if root.tab == 0 : Rectangle { width: 8px; }
+                // 排序：图标 + 当前字段名（原版 .sort-control 的 icon-btn + select）
+                if root.tab == 0 : Rectangle {
+                    width: sort-inner.preferred-width;
+                    height: 34px;
+                    border-radius: Theme.radius-s;
+                    background: sort-ta.has-hover ? Theme.bg-hover : transparent;
+                    sort-ta := TouchArea {
+                        clicked => { root.popover = root.popover == 1 ? 0 : 1; }
+                    }
+                    sort-inner := HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        LucideIcon {
+                            size: 19px;
+                            src: @image-url("icons/arrow-up-down.svg");
+                            tone: Theme.text-secondary;
+                            transform-rotation: root.sort-desc ? 180deg : 0deg;
+                            transform-origin: { x: 9.5px, y: 9.5px };
+                            animate transform-rotation { duration: root.reduce-motion ? 0ms : 180ms; }
+                        }
+                        // 原版排序是隐藏的原生 select，工具条只显示纯图标；
+                        // Slint 自加的 sort-label 文字已移除，改回 34×34 纯图标（#02②）。
+
+                    }
+                }
+                Rectangle { width: 8px; }
+                ToolIcon {
+                    // list-checks：批量操作；批量中变成对勾（原版「完成批量操作」）
+                    src: root.bulk ? @image-url("icons/check.svg") : @image-url("icons/list-checks.svg");
+                    active: root.bulk;
+                    clicked => { root.toggle-bulk(); }
+                }
+                if root.tab == 0 : Rectangle { width: 8px; }
+                if root.tab == 0 : ToolIcon {
+                    // columns-3：显示列
+                    src: @image-url("icons/columns-3.svg");
+                    active: root.show-any-column();
+                    clicked => { root.popover = root.popover == 2 ? 0 : 2; }
+                }
+            }
+
+            // 批量条第二行：已选计数（原版 #selection-count：12px muted）
+            if root.bulk : Text {
+                height: 20px;
+                text: root.selected-count > 0
+                    ? "已选择 \{root.selected-count} 首" : "选择需要操作的歌曲";
+                color: Theme.text-secondary;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            // 批量条第三行：有勾选才出现操作按钮（原版 n == 0 时全部隐藏）。
+            // 按钮按内容自适应宽度（原版 .btn 的 padding 7px 12px），定宽会把四字标签截掉
+            if root.bulk && root.selected-count > 0 : HorizontalLayout {
+                height: 46px;
+                spacing: 10px;
+                alignment: start;
+                cross-axis-alignment: center;
+                GhostButton { label: "加入歌单"; clicked => { root.bulk-action("playlist"); } }
+                GhostButton { label: "加入队列"; clicked => { root.bulk-action("queue"); } }
+                GhostButton { label: "下载歌词"; clicked => { root.bulk-action("lyrics"); } }
+                GhostButton { label: "补全封面"; clicked => { root.bulk-action("covers"); } }
+                // 有补全任务在跑时常驻（原版 #metadata-batch-report.task-indicator）
+                if root.batch-report : GhostButton {
+                    label: root.batch-report-label;
+                    clicked => { root.bulk-action("batch"); }
+                }
+                if root.favorites-view : GhostButton {
+                    label: "取消收藏";
+                    clicked => { root.bulk-action("unfavorite"); }
+                }
+                GhostButton {
+                    label: "批量移除";
+                    danger: true;
+                    clicked => { root.bulk-action("remove"); }
+                }
+                GhostButton { label: "取消选择"; clicked => { root.bulk-action("clear"); } }
+            }
+            }
+        }
+
+        Rectangle { height: 10px * (1 - root.fold); }
+
+        if root.tab == 0 : songs := TrackTable {
+            vertical-stretch: 1;
+            rows: root.tracks;
+            content-y <=> root.song-scroll;
+            show-covers: root.covers-visible;
+            scrollbar-offset: 23px;
+            show-genre: root.show-genre;
+            show-year: root.show-year;
+            show-format: root.show-format;
+            show-rating: root.show-rating;
+            bulk: root.bulk;
+            select-all: root.select-all;
+            empty-title: root.empty-title;
+            empty-hint: root.empty-hint;
+            empty-action-label: root.query == "" && !root.favorites-view && !root.filter-mode
+                ? "新建歌单" : "";
+            empty-action => { root.new-playlist(); }
+            flash-row: root.flash-row;
+            flash-on: root.flash-on;
+            playing-all: root.playing-all;
+            focus-release() => { root.focus-release(); }
+            // 焦点行 / 滚动请求（根下发）与行点击上报
+            cursor: root.list-cursor;
+            reveal-row: root.list-reveal-row;
+            reveal-seq: root.list-reveal-seq;
+            reveal-center: root.list-reveal-center;
+            cursor-moved(index) => { root.cursor-moved(index); }
+            activate(id) => { root.play-track(id); }
+            toggle-playing() => { root.toggle-playing(); }
+            toggle-select(id) => { root.select-row(id); }
+            select-range(id, keep) => { root.select-row-range(id, keep); }
+            select-all-toggled() => { root.select-all-toggled(); }
+            paint-select(first, last, want) => { root.paint-select(first, last, want); }
+            toggle-favorite(id) => { root.toggle-favorite(id); }
+        }
+
+        if root.tab == 1 : AlbumGrid {
+            vertical-stretch: 1;
+            rows: root.albums;
+            bulk: root.bulk;
+            scroll-moved(offset) => { root.other-scroll = offset; }
+            toggle-group(id) => { root.toggle-group(id); }
+            open(id, sx, sy, sw, sh) => { root.open-collection(id, sx, sy, sw, sh); }
+        }
+
+        if root.tab == 2 : ArtistList {
+            vertical-stretch: 1;
+            rows: root.artists;
+            rail: root.artist-rail;
+            content-h: root.artist-content-h;
+            bulk: root.bulk;
+            scroll-moved(offset) => { root.other-scroll = offset; }
+            toggle-group(id) => { root.toggle-group(id); }
+            open(id, sx, sy, sw, sh) => { root.open-collection(id, sx, sy, sw, sh); }
+        }
+
+        // 最近播放「视频」页签：原版 #recent-videos .recent-mv-grid
+        if root.tab == 3 : Rectangle {
+            vertical-stretch: 1;
+            Rectangle {
+                clip: true;
+                width: parent.width;
+                height: parent.height;
+                video-flick := Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: root.video-content-h;
+                    mouse-drag-pan-enabled: false;
+                    changed content-y => {
+                        root.other-scroll = max(0px, -self.content-y);
+                    }
+                    for v[i] in root.video-rows : Rectangle {
+                        x: 32px + Math.mod(i, root.video-cols) * (root.video-card-w + 20px);
+                        y: Math.floor(i / root.video-cols) * (root.video-card-h + 20px);
+                        width: root.video-card-w;
+                        height: root.video-card-h;
+                        card-ta := TouchArea { clicked => { root.open-video(v.id); } }
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: root.video-card-w * 9 / 16;
+                            border-radius: Theme.radius-m;
+                            clip: true;
+                            background: Theme.dark ? #262626 : #e8ecf4;
+                            Image {
+                                source: v.cover;
+                                width: parent.width;
+                                height: parent.height;
+                                image-fit: ImageFit.cover;
+                                visible: v.cover.width > 0;
+                            }
+                            LucideIcon {
+                                size: 26px;
+                                src: @image-url("icons/film.svg");
+                                tone: Theme.text-muted;
+                                visible: v.cover.width <= 0;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+                        Text {
+                            y: root.video-card-w * 9 / 16 + 8px;
+                            width: parent.width;
+                            text: v.title;
+                            color: card-ta.has-hover ? Theme.text : Theme.text;
+                            font-size: 12px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            y: root.video-card-w * 9 / 16 + 27px;
+                            width: parent.width;
+                            text: v.status + " · " + v.progress-text;
+                            color: Theme.text-muted;
+                            font-size: 10px;
+                            overflow: elide;
+                        }
+                        Rectangle {
+                            y: root.video-card-h - 14px;
+                            x: 0px;
+                            width: parent.width;
+                            height: 3px;
+                            border-radius: 2px;
+                            background: Theme.control;
+                            Rectangle {
+                                x: 0px;
+                                width: parent.width * v.progress;
+                                height: 3px;
+                                border-radius: 2px;
+                                background: Theme.primary;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 自绘滚动条（与歌曲 / 专辑 / 歌手页同款，可点击 / 拖动）
+            vbar := Rectangle {
+                x: parent.width + 23px;
+                y: 1px;
+                width: 6px;
+                height: parent.height - 2px;
+                background: transparent;
+                visible: root.video-content-h > video-flick.height + 1px;
+
+                Rectangle {
+                    x: 0px;
+                    width: 6px;
+                    border-radius: 3px;
+                    background: vbar-ta.pressed
+                        ? (Theme.dark ? #ffffff55 : #1d243057)
+                        : (Theme.dark ? #ffffff2e : #1d243033);
+                    height: max(36px, vbar.height * video-flick.height / max(root.video-content-h, 1px));
+                    y: (vbar.height - self.height)
+                        * ((-video-flick.content-y) / max(root.video-content-h - video-flick.height, 1px));
+                }
+
+                vbar-ta := TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    pointer-event(event) => {
+                        if (event.button == PointerEventButton.left
+                            && event.kind == PointerEventKind.down) {
+                            let view-h = video-flick.height;
+                            let max-scroll = max(root.video-content-h - view-h, 0px);
+                            let track-h = self.height;
+                            let thumb-h = max(36px, track-h * view-h / max(root.video-content-h, 1px));
+                            let travel = max(track-h - thumb-h, 1px);
+                            let thumb-top = travel * ((-video-flick.content-y) / max(max-scroll, 1px));
+                            let local-y = self.mouse-y;
+                            let on-thumb = local-y >= thumb-top && local-y <= thumb-top + thumb-h;
+                            root.vsb-grip-wy = self.absolute-position.y + local-y;
+                            root.vsb-track-h = track-h;
+                            root.vsb-thumb-h = thumb-h;
+                            root.vsb-max-scroll = max-scroll;
+                            root.vsb-grip-top = on-thumb
+                                ? local-y - thumb-top
+                                : max(0px, min(travel, local-y - thumb-h / 2));
+                            video-flick.content-y = -max(0, min(1, root.vsb-grip-top / travel)) * max-scroll;
+                            EventResult.accept
+                        } else {
+                            EventResult.reject
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            let travel = max(root.vsb-track-h - root.vsb-thumb-h, 1px);
+                            let top = root.vsb-grip-top
+                                + (self.absolute-position.y + self.mouse-y - root.vsb-grip-wy);
+                            video-flick.content-y = -max(0, min(1, top / travel)) * root.vsb-max-scroll;
+                        }
+                    }
+                }
+            }
+
+            if root.video-rows.length == 0 : Text {
+                text: "还没有 MV 播放记录";
+                color: Theme.text-muted;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // 四个可选列的开关（Rust 按用户偏好写入；任意一项打开时「显示列」图标高亮）
+    function show-any-column() -> bool {
+        root.show-genre || root.show-year || root.show-format || root.show-rating;
+    }
+
+    // ── 页面内浮层 ────────────────────────────────────────────────────────────
+    // 先铺透明命中层（点空白处收起），再放面板；面板按原版 .import-popover /
+    // .column-options 的 inset 定位在工具条右缘。
+    if root.popover != 0 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: transparent;
+        TouchArea {
+            clicked => { root.popover = 0; }
+        }
+    }
+
+    // 排序下拉：七项，每项「字段名 + 一句说明」，当前项打勾。
+    // 原版是原生 select，没有浮层；这里让面板右缘对齐工具条里的排序按钮
+    //（右侧内边距 6 + 「批量」「显示列」两个 34 按钮与 8 间隙 = 122）
+    if root.popover == 1 && root.tab == 0 : PopoverPanel {
+        x: root.width - 122px - self.width;
+        y: 196px - 100px * root.fold;
+        width: 268px;
+        height: 8px * 2 + root.sort-options.length * 54px;
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 0px;
+            for opt in root.sort-options : Rectangle {
+                height: 54px;
+                border-radius: Theme.radius-s;
+                background: opt-ta.has-hover ? Theme.bg-hover : transparent;
+
+                // 选完即收起（原版 select 的 change 事件后面板消失）
+                opt-ta := TouchArea { clicked => { root.set-sort(opt.index); root.popover = 0; } }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        alignment: center;
+                        Text {
+                            text: opt.label;
+                            color: Theme.text;
+                            font-size: 13px;
+                            font-weight: opt.index == root.sort-field ? 600 : 400;
+                        }
+                        Text {
+                            text: opt.hint;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                    LucideIcon {
+                        size: 15px;
+                        src: @image-url("icons/check.svg");
+                        tone: Theme.text;
+                        visible: opt.index == root.sort-field;
+                    }
+                }
+            }
+        }
+    }
+
+    // 显示列：四个勾选（原版 #library-column-options：padding 12、gap 12、radius-m；
+    // features.css 把它定位在 .library-toolbar 的 right:0 / top:48px，工具条顶在 148）。
+    // S120：面板按内容收窄（勾选框 16 + 间距 10 + 两个汉字 ≈ 74），不再撑 148 宽的空白
+    if root.popover == 2 && root.tab == 0 : PopoverPanel {
+        x: root.width - 32px - self.width;
+        y: 196px - 100px * root.fold;
+        width: 96px;
+        height: 24px * 2 + root.column-options.length * 20px
+            + (root.column-options.length - 1) * 12px;
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 12px;
+            for col in root.column-options : Rectangle {
+                height: 20px;
+                col-ta := TouchArea { clicked => { root.toggle-column(col.index); } }
+                HorizontalLayout {
+                    spacing: 10px;
+                    cross-axis-alignment: center;
+                    CheckMark { state: col.on ? 2 : 0; }
+                    Text {
+                        text: col.label;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // 导入面板（原版 #library-import-panel：右上角 92 / 26，S110 紧凑尺寸：宽 240，padding 10）
+    // #3：页头高 100、按钮 36 垂直居中（底边 68），面板贴着按钮底边下 4px，不再空一大截。
+    if root.popover == 3 : PopoverPanel {
+        x: root.width - 32px - self.width;
+        y: 72px;
+        width: 240px;
+        // 原版 .import-popover padding:14；之前把 28 加在面板高度里、
+        // 内容却顶到上缘，底部多出一条空白。改为由内容布局自带 padding。
+        height: import-body.preferred-height;
+
+        import-body := VerticalLayout {
+            padding: 10px;
+            spacing: 2px;
+            // 原版 h3：margin 4 10 10、12px、text-secondary、常规字重
+            VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 4px;
+                padding-bottom: 6px;
+                Text {
+                    text: "添加到音乐库";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                }
+            }
+            if root.favorites-view : PopoverAction {
+                compact: true;
+                src: @image-url("icons/heart.svg");
+                label: "批量添加收藏";
+                clicked => { root.add-favorites(); }
+            }
+            PopoverAction {
+                compact: true;
+                src: @image-url("icons/folder-plus.svg");
+                label: "导入文件夹";
+                clicked => { root.import-music(); }
+            }
+            PopoverAction {
+                compact: true;
+                src: @image-url("icons/file-audio.svg");
+                label: "添加文件";
+                clicked => { root.import-files(); }
+            }
+            // 分隔：原版 .import-popover hr（上下各 8px 的 1px 线）
+            Rectangle { height: 11px; Rectangle { y: 5px; height: 1px; background: Theme.border; } }
+            PopoverAction {
+                compact: true;
+                src: @image-url("icons/file-key.svg");
+                label: "音乐解密";
+                clicked => { root.open-decrypt(); }
+            }
+            PopoverAction {
+                compact: true;
+                src: @image-url("icons/check-check.svg");
+                label: "补全记录";
+                clicked => { root.open-batch(); }
+            }
+            PopoverAction {
+                compact: true;
+                src: @image-url("icons/folder-search.svg");
+                label: "失效检查与修复";
+                clicked => { root.open-repair(); }
+            }
+        }
+    }
+}

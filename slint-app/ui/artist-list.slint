@@ -1,0 +1,377 @@
+// 歌手列表：对应原版 #artist-list（styles.css）+ .artist-alpha 字母索引（card-design.css）。
+// 默认按拼音排序（Rust 侧 pinyin_cmp），字母分段头插在换字母处；
+// 右侧竖排字母索引贴在列表右缘：点字母直达分段，滚动时高亮当前所在分段。
+//
+// 行高常量须与 Rust 侧 build_artist_view 的分段偏移口径一致：
+// 字母头 30 内容 + 8 间隔 = 38；歌手行 78 行体（12+54+12）+ 8 间隔 = 86。
+import { Theme, LucideIcon } from "theme.slint";
+import { CheckMark } from "track-table.slint";
+
+export struct ArtistEntry {
+    is-head: bool,
+    letter: string,
+    id: string,
+    name: string,
+    meta: string,
+    // 「下一位还是歌手」时在底部 8px 间隔带里画一道组间分隔线
+    // （原版 .artist-group + .artist-group::before，画在后者上方 4px，像素等价）
+    separator: bool,
+    cover: image,
+    // 批量模式的组勾选态：0 未选 / 1 部分 / 2 全选；字母头恒为 0
+    selected: int,
+    // 行在内容坐标里的 y（px，Rust 侧按 head-h / row-h 累计算好）
+    top: float,
+}
+
+export struct RailLetter {
+    letter: string,
+    available: bool,
+    // 该字母分段头在内容里的 y 偏移 / 分段结束位置（px，Rust 侧算好）
+    offset: float,
+    end: float,
+}
+
+export component ArtistList inherits Rectangle {
+    in property <[ArtistEntry]> rows;
+    in property <[RailLetter]> rail;
+    in property <length> content-h;
+    in property <bool> bulk: false;
+    // S026：头像的窗口坐标与尺寸（供根层封面飞行用）
+    callback open(string, length, length, length, length);
+    callback toggle-group(string);
+    // 滚动偏移外抛（正值）：曲库页按它折叠页头
+    callback scroll-moved(length);
+
+    background: transparent;
+
+    property <length> head-h: 38px;
+    property <length> row-h: 86px;
+
+    // #28：字母条高亮只看「当前视口顶部落在哪个分段」，clamp 到真实可滚动范围。
+    // 滚到底时若最后一段比视口短，分段头永远越不过视口顶，按 bottom 直接锁定末段，
+    // 避免旧字母（Y / 上一有内容字母）残留；任意位置最多只有一颗高亮。
+    property <length> max-scroll: max(root.content-h - lv.height, 0px);
+    property <bool> rail-bottom: root.max-scroll > 0px && -lv.content-y >= root.max-scroll - 0.5px;
+    property <length> rail-pos: root.rail-bottom
+        ? max(root.content-h - 1px, 0px)
+        : min(max(0px, -lv.content-y + 8px), root.max-scroll + 8px);
+    // 0.5px 容差：点击定位后 content-y 为 f32，恰好落在分段头边界时
+    // 不加容差会因舍入落回上一个字母（点 M 高亮成 L）。
+    property <length> rail-edge: root.rail-pos + 0.5px;
+    function rail-current(idx: int) -> bool {
+        if (idx < 0 || idx >= root.rail.length) { return false; }
+        return root.rail[idx].available
+            && root.rail[idx].offset * 1px <= root.rail-edge
+            && root.rail-edge < root.rail[idx].end * 1px;
+    }
+    // 点 / 拖字母栏：分段头落在列表顶下 7px（原版 8px，留 1px 余量稳住高亮）
+    function rail-jump(idx: int) {
+        if (idx < 0 || idx >= root.rail.length) { return; }
+        if (!root.rail[idx].available) { return; }
+        let max-scroll = max(root.content-h - lv.height, 0px);
+        let target = min(max(root.rail[idx].offset * 1px - 7px, 0px), max-scroll);
+        lv.content-y = -target;
+    }
+    function rail-jump-at(mouse-y: length) {
+        let idx = Math.floor((mouse-y - 8px) / 15px);
+        root.rail-jump(idx);
+    }
+
+    // 自绘滚动条：拖动期间冻结按下瞬间的轨道/滑块几何，用窗口坐标算位移，
+    // 不随页头折叠动画改变视口高度而重算比例（否则拖动跨过折叠阈值会来回抖）。
+    property <length> sb-grip-wy: 0px;
+    property <length> sb-grip-top: 0px;
+    property <length> sb-track-h: 0px;
+    property <length> sb-thumb-h: 0px;
+    property <length> sb-max-scroll: 0px;
+    property <length> rail-anchor-y: 0px;
+    function rail-down(abs-y: length, local-y: length) {
+        root.rail-anchor-y = abs-y;
+        root.rail-jump-at(local-y);
+    }
+    function rail-drag(abs-y: length, local-y: length) {
+        root.rail-jump-at(abs-y + local-y - root.rail-anchor-y);
+    }
+    function sb-down(abs-y: length, local-y: length, track-h: length) {
+        let view-h = lv.height;
+        let max-scroll = max(root.content-h - view-h, 0px);
+        let thumb-h = max(36px, track-h * view-h / max(root.content-h, 1px));
+        let travel = max(track-h - thumb-h, 1px);
+        let thumb-top = travel * ((-lv.content-y) / max(max-scroll, 1px));
+        let on-thumb = local-y >= thumb-top && local-y <= thumb-top + thumb-h;
+        root.sb-grip-wy = abs-y + local-y;
+        root.sb-track-h = track-h;
+        root.sb-thumb-h = thumb-h;
+        root.sb-max-scroll = max-scroll;
+        root.sb-grip-top = on-thumb
+            ? local-y - thumb-top
+            : max(0px, min(travel, local-y - thumb-h / 2));
+        let ratio = max(0, min(1, root.sb-grip-top / travel));
+        lv.content-y = -ratio * max-scroll;
+    }
+    function sb-drag(abs-y: length, local-y: length) {
+        let travel = max(root.sb-track-h - root.sb-thumb-h, 1px);
+        let top = root.sb-grip-top + (abs-y + local-y - root.sb-grip-wy);
+        let ratio = max(0, min(1, top / travel));
+        lv.content-y = -ratio * root.sb-max-scroll;
+    }
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        clip: true;
+
+        // 用 Flickable + 绝对定位行，不用 ListView：ListView 的行高估算在页头折叠
+        // 改变视口高度时会重算 content-y（不同高度的字母头/歌手行尤其明显），
+        // 回流到页头折叠判定形成来回抖动，字母栏与自绘滚动条跟着上下飞。
+        lv := Flickable {
+            x: 0;
+            y: 0;
+            width: parent.width - 8px;
+            height: parent.height;
+            content-height: root.content-h;
+            // 鼠标拖动内容不滚动（与原版桌面端一致；滚轮 / 自绘滚动条 / 字母栏仍可滚）
+            mouse-drag-pan-enabled: false;
+            changed content-y => {
+                root.scroll-moved(max(0px, -self.content-y));
+            }
+
+            for e in root.rows : Rectangle {
+                x: 0;
+                y: e.top * 1px;
+                width: lv.width;
+                height: e.is-head ? root.head-h : root.row-h;
+
+                // 字母分段头：.artist-letter-head padding 12px 14px 2px，11px/700，字距 .14em
+                if e.is-head : Text {
+                    x: 14px;
+                    y: 12px;
+                    height: 16px;
+                    text: e.letter;
+                    color: Theme.primary;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 1.5px;
+                }
+
+                if !e.is-head : Rectangle {
+                    // 行体：.artist-row padding 12px 16px 12px 40px、gap 18px、hover bg
+                    row := Rectangle {
+                        y: 0;
+                        width: parent.width;
+                        height: 78px;
+                        border-radius: Theme.radius-s;
+                        border-width: 1px;
+                        border-color: e.selected > 0 ? Theme.text-secondary : transparent;
+                        background: e.selected > 0
+                            ? Theme.bg-active
+                            : (ta.has-hover ? Theme.bg-hover : transparent);
+
+                        HorizontalLayout {
+                            padding-left: 40px;
+                            padding-right: 16px;
+                            spacing: 18px;
+
+                            // .artist-avatar：54px 圆形
+                            av := Rectangle {
+                                y: (parent.height - 54px) / 2;
+                                width: 54px;
+                                height: 54px;
+                                border-radius: 27px;
+                                background: Theme.bg-hover;
+                                clip: true;
+                                Image {
+                                    source: e.cover;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    image-fit: ImageFit.cover;
+                                }
+                                LucideIcon {
+                                    size: 20px;
+                                    src: @image-url("icons/user-round.svg");
+                                    tone: Theme.text-muted;
+                                    visible: e.cover.width <= 0;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 6px;
+                                Text {
+                                    text: e.name;
+                                    color: Theme.text;
+                                    font-size: 13px;
+                                    overflow: elide;
+                                    wrap: no-wrap;
+                                }
+                                Text {
+                                    text: e.meta;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    wrap: no-wrap;
+                                }
+                            }
+                        }
+                        // 点击层放在内容之后：tab 命中整行，同时能读到头像 av 的窗口坐标
+                        ta := TouchArea {
+                            clicked => {
+                                root.open(e.id, av.absolute-position.x, av.absolute-position.y,
+                                    av.width, av.height);
+                            }
+                        }
+                    }
+
+                    // 组间分隔线：1px，left/right 收进 16px，画在 8px 间隔带中间
+                    Rectangle {
+                        y: 81.5px;
+                        x: 16px;
+                        width: parent.width - 32px;
+                        height: 1px;
+                        background: Theme.border;
+                        visible: e.separator;
+                    }
+
+                    // 批量模式的组勾选框（原版 .artist-group .group-checkbox：left 12 / top 30）
+                    // 命中区放大到 30×30（视觉仍 18×18）
+                    if root.bulk : Rectangle {
+                        x: 6px;
+                        y: 24px;
+                        width: 30px;
+                        height: 30px;
+                        background: transparent;
+                        Rectangle {
+                            x: 6px;
+                            y: 6px;
+                            width: 18px;
+                            height: 18px;
+                            border-radius: Theme.radius-xs;
+                            background: Theme.bg-elevated;
+                            drop-shadow-blur: 4px;
+                            drop-shadow-color: Theme.dark ? #00000080 : #1d243033;
+                            CheckMark {
+                                state: e.selected;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+                        TouchArea {
+                            clicked => { root.toggle-group(e.id); }
+                        }
+                    }
+                }
+            }
+        }
+
+        bar := Rectangle {
+            x: parent.width + 15px;
+            y: 1px;
+            width: 6px;
+            height: parent.height - 2px;
+            background: transparent;
+            visible: root.content-h > lv.height + 1px;
+
+            Rectangle {
+                x: 0;
+                width: 6px;
+                border-radius: 3px;
+                background: scroll-ta.pressed
+                    ? (Theme.dark ? #ffffff55 : #1d243057)
+                    : (Theme.dark ? #ffffff2e : #1d243033);
+                height: max(36px, bar.height * lv.height / max(root.content-h, 1px));
+                y: (bar.height - self.height)
+                    * ((-lv.content-y) / max(root.content-h - lv.height, 1px));
+            }
+
+            scroll-ta := TouchArea {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                pointer-event(event) => {
+                    if (event.button == PointerEventButton.left
+                        && event.kind == PointerEventKind.down) {
+                        root.sb-down(self.absolute-position.y, self.mouse-y, self.height);
+                        EventResult.accept
+                    } else {
+                        EventResult.reject
+                    }
+                }
+                moved => {
+                    if (self.pressed) {
+                        root.sb-drag(self.absolute-position.y, self.mouse-y);
+                    }
+                }
+            }
+        }
+    }
+
+    // 字母索引栏（.artist-alpha）：绝对定位在列表右缘、竖直居中，列表滚动时不动。
+    // 当前所在分段只亮一颗（原版 aria-current），无内容的字母压暗禁用。
+    rail-bar := Rectangle {
+        x: parent.width - self.width - 12px;
+        y: (parent.height - self.height) / 2;
+        width: 28px;
+        height: root.rail.length * 15px + 16px;
+        border-radius: 999px;
+        border-width: 1px;
+        border-color: Theme.dark ? #e0e0e01c : #1d24301c;
+        // 原版 .artist-alpha：--bg 74% + backdrop-filter: blur(10px)
+        background: Theme.dark ? #141414bd : #eef1f6bd;
+        backdrop-blur: 10px;
+
+        for r[idx] in root.rail : Rectangle {
+            y: 8px + 15px * idx;
+            x: (parent.width - 16px) / 2;
+            width: 16px;
+            height: 15px;
+            border-radius: 5px;
+            opacity: !r.available ? 0.28 : 1.0;
+            background: root.rail-current(idx)
+                ? (Theme.dark ? #d5d5d52e : #343d4d2e)
+                : transparent;
+            Text {
+                text: r.letter;
+                width: parent.width;
+                height: parent.height;
+                color: root.rail-current(idx) ? Theme.primary : Theme.text-secondary;
+                font-size: 10px;
+                font-weight: 600;
+                font-family: Theme.mono-face;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        // 整条字母栏统一接指针：按下即定位；按住拖动走 moved（pointer-event 的
+        // move 事件 button 为 Other，之前按 left 判断导致拖动期间完全不更新，
+        // 要松手/下一个事件才反应，看上去像「划过一串字母才跳」）。
+        rail-ta := TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            moved => {
+                if (self.pressed) {
+                    // 拖动时用窗口坐标 + 按下时的字母栏锚点：页头折叠动画会推行
+                    // 本栏，直接用局部 mouse-y 会让选中的字母随动画越跳越远。
+                    root.rail-drag(self.absolute-position.y, self.mouse-y);
+                }
+            }
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.left
+                    && event.kind == PointerEventKind.down) {
+                    root.rail-down(self.absolute-position.y, self.mouse-y);
+                    EventResult.accept
+                } else {
+                    EventResult.reject
+                }
+            }
+        }
+    }
+}

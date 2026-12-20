@@ -1,0 +1,1252 @@
+// 设置页 · 更新与集成 / 格式与帮助 / 系统与关于 / 均衡器 / 投送与共享
+import { Theme, LucideIcon } from "theme.slint";
+import { EqScale } from "eq-scale.slint";
+import {
+    SettingsCard, SettingsRow, FillRow, Switch, SelectPill, ChipButton, NoteBox, CardNote,
+    SubPanel, SectionLabel, TagChip, ButtonRow, PageHeader, KeyCap, CheckBox, BarSlider,
+} from "settings-controls.slint";
+
+// 均衡器单段：增益值、读数文本与频率名（读数文本由 Rust 侧格式化，Slint 不做 float→string）
+export struct EqBandItem {
+    index: int,
+    gain: float,
+    label: string,
+    freq: string,
+}
+
+// 均衡器单段的可交互版本：竖向轨道 + 滑块，拖动/点击改增益（-12..+12 dB）。
+// EqBandItem 是只读模型，拖拽值经 index→回调 交回 Rust，由 Rust 改设置并重发 SetEq。
+component EqBandControl inherits VerticalLayout {
+    in property <float> gain: 0;
+    in property <string> label: "";
+    in property <string> freq: "";
+    in property <int> index: 0;
+    in property <length> band-w: 88px;
+    in property <length> band-h: 262px;
+    callback set-gain(int, float);
+
+    width: root.band-w;
+    height: root.band-h;
+    spacing: 8px;
+    alignment: start;
+    cross-axis-alignment: center;
+
+    Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: 10px;
+        horizontal-alignment: center;
+        font-family: Theme.mono-face;
+        height: 14px;
+    }
+
+    // 轨道区：拖动改增益。y=0 → +12dB，y=1 → -12dB。
+    track := Rectangle {
+        height: root.band-h - 52px;
+        width: 3px;
+        border-radius: 2px;
+        background: Theme.control;
+
+        // 命中区比视觉轨道宽（24px），方便点击
+        TouchArea {
+            x: (parent.width - 24px) / 2;
+            width: 24px;
+            height: parent.height;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.set-gain(root.index, EqScale.y-gain(self.mouse-y / max(1px, self.height)));
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    root.set-gain(root.index, EqScale.y-gain(self.mouse-y / max(1px, self.height)));
+                }
+            }
+            double-clicked => { root.set-gain(root.index, 0); }
+        }
+
+        Rectangle {
+            width: 11px;
+            height: 11px;
+            border-radius: 5.5px;
+            background: Theme.text;
+            x: (parent.width - self.width) / 2;
+            y: parent.height * EqScale.gain-y(root.gain) - self.height / 2;
+        }
+    }
+
+    Text {
+        text: root.freq;
+        color: Theme.text-secondary;
+        font-size: 11px;
+        horizontal-alignment: center;
+        height: 16px;
+    }
+}
+
+// 格式能力行（S224：单列排布、标签行数与宽度统一，搜索过滤由 Rust 重建模型）
+export struct FormatTagRow {
+    tags: [string],
+}
+
+export struct FormatItem {
+    index: int,
+    title: string,
+    note: string,
+    rows: [FormatTagRow],
+}
+
+// 存储明细一行（原版 .package-row：项目 / 文件数 / 体积）
+export struct StorageItem {
+    label: string,
+    files: string,
+    size: string,
+}
+
+component StorageRowLine inherits Rectangle {
+    in property <string> label: "";
+    in property <string> files: "";
+    in property <string> size: "";
+    in property <bool> head: false;
+    in property <bool> total: false;
+
+    height: root.total ? 40px : 33px;
+
+    HorizontalLayout {
+        height: parent.height;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.label;
+            color: root.head ? Theme.text-muted : Theme.text;
+            font-size: root.head ? 11px : 12px;
+            font-weight: root.total ? 600 : 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        Text {
+            text: root.files;
+            color: root.head ? Theme.text-muted : Theme.text-secondary;
+            font-size: root.head ? 11px : 12px;
+            width: 76px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            font-weight: root.total ? 600 : 400;
+        }
+        Text {
+            text: root.size;
+            color: root.head ? Theme.text-muted : Theme.text-secondary;
+            font-size: root.head ? 11px : 12px;
+            width: 96px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            font-weight: root.total ? 600 : 400;
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        width: parent.width;
+        background: Theme.hairline;
+        visible: !root.total;
+    }
+}
+
+export component PageIntegration inherits VerticalLayout {
+    in property <string> version: "";
+    in property <string> data-dir: "";
+    in property <[StorageItem]> storage;
+    in property <string> total-files: "";
+    in property <string> total-size: "";
+    in property <string> estimate: "";
+
+    // 文件关联状态
+    in property <string> assoc-status: "正在读取注册状态…";
+    in property <string> assoc-note: "";
+    // #10：旧版残留项数。0 时不再摆一个永远「清理 0 项」的按钮。
+    in property <int> assoc-legacy: 0;
+    // 本地更新
+    in property <string> update-status: "正在读取版本…";
+    in property <bool> update-portable: false;
+    in property <string> update-preview: "";
+    in property <bool> update-ready: false;
+    in property <string> update-progress: "";
+    // 资料包
+    in property <bool> bundle-core: true;
+    in property <bool> bundle-scenes: true;
+    in property <bool> bundle-decrypted: true;
+    in property <string> bundle-status: "";
+    in property <bool> bundle-running: false;
+
+    callback open-data-dir();
+    callback open-cache-dialog();
+    callback clean-video-cache();
+    callback register-all();
+    callback register-audio();
+    callback open-default-apps();
+    callback unregister();
+    callback cleanup-legacy();
+    callback pick-update();
+    callback install-update();
+    callback export-bundle();
+    callback restore-bundle();
+    callback cancel-bundle();
+    callback toggle-bundle(int, bool);
+
+    spacing: 18px;
+
+    PageHeader { title: "更新与集成"; subtitle: "文件关联、更新与投送共享。"; }
+    Rectangle { height: 6px; }
+
+    SettingsCard {
+        heading: "Windows 文件关联";
+
+        Text {
+            text: root.assoc-status;
+            color: Theme.text;
+            font-size: 12px;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        if root.assoc-note != "" : VerticalLayout {
+            padding-top: 4px;
+            Text {
+                text: root.assoc-note;
+                color: Theme.text-secondary;
+                font-size: 11.5px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+    padding-top: 4px;
+    padding-bottom: 14px;
+    Text {
+            text: "让声屿出现在右键“打开方式”中；仅注册当前用户，无需管理员权限。注册后可到 Windows 默认应用选择默认播放器。";
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        
+    }
+}
+
+        ButtonRow {
+            ChipButton { label: "注册音乐和视频"; primary: true; clicked => { root.register-all(); } }
+            ChipButton { label: "仅注册音乐"; clicked => { root.register-audio(); } }
+            ChipButton { label: "Windows 默认应用"; clicked => { root.open-default-apps(); } }
+            ChipButton { label: "移除声屿注册"; icon: @image-url("icons/trash-2.svg"); show-icon: true; danger: true; clicked => { root.unregister(); } }
+        }
+        Rectangle { height: 10px; }
+        // #10：只有真的检测到旧版残留才给按钮；清零后按钮一并消失，
+        // 不再出现「已清理 0 项」却还留着按钮的自相矛盾状态。
+        if root.assoc-legacy > 0 : ButtonRow {
+            ChipButton {
+                label: "清理旧版残留（" + root.assoc-legacy + " 项）";
+                clicked => { root.cleanup-legacy(); }
+            }
+        }
+        Rectangle { height: 12px; }
+        Text {
+            text: "首次注册后留在此目录使用；原地更新会保持关联。整个目录移动后，重新注册即可修复路径。";
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+    }
+
+    SettingsCard {
+        heading: "本地更新";
+
+        Text {
+            text: "当前版本 " + root.version + " · 绿色便携版";
+            color: Theme.text;
+            font-size: 12px;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        VerticalLayout {
+    padding-top: 4px;
+    padding-bottom: 14px;
+    Text {
+            text: "首次解压并注册，以后选择 .sonora-update.zip 更新包即可。保留音乐库、歌单、收藏、歌词、播放记录和设置，更新前自动备份资料。";
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        
+    }
+}
+
+        ButtonRow {
+            ChipButton { label: "选择本地更新包"; primary: true; clicked => { root.pick-update(); } }
+            if root.update-ready : ChipButton {
+                label: "重启并更新";
+                icon: @image-url("icons/refresh-cw.svg");
+                show-icon: true;
+                clicked => { root.install-update(); }
+            }
+        }
+        if root.update-preview != "" : Rectangle {
+            height: preview-text.preferred-height + 6px;
+            background: transparent;
+            preview-text := Text {
+                text: root.update-preview;
+                color: Theme.text;
+                font-size: 11.5px;
+                wrap: word-wrap;
+                y: 6px;
+                width: parent.width;
+            }
+        }
+        if root.update-progress != "" : Rectangle {
+            height: prog-text.preferred-height + 4px;
+            background: transparent;
+            prog-text := Text {
+                text: root.update-progress;
+                color: Theme.signal-green;
+                font-size: 11.5px;
+                wrap: word-wrap;
+                y: 4px;
+                width: parent.width;
+            }
+        }
+        Rectangle { height: 14px; }
+        Text {
+            text: "请选择可信来源的声屿专用更新包。当前使用文件完整性校验，尚无发布者数字签名；完整便携 ZIP 不能直接作为更新包。";
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+    }
+
+    SettingsCard {
+        heading: "存储与恢复";
+
+        Text {
+            text: "data 保存个人资料；.sonora-backups 保存本地更新前的资料和旧程序。原音乐文件保留在你选择的位置。";
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+    padding-top: 2px;
+    padding-bottom: 10px;
+    Text {
+            text: "data 里共 " + root.total-files + " 个文件，" + root.total-size + "；data/webview 与统计库的临时文件不参与打包。";
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        
+    }
+}
+
+        Rectangle { height: 1px; background: Theme.hairline; }
+        StorageRowLine { label: "项目"; files: "文件"; size: "体积"; head: true; }
+
+        for item in root.storage : StorageRowLine {
+            label: item.label;
+            files: item.files;
+            size: item.size;
+        }
+
+        StorageRowLine {
+            label: "合计（按当前开关）";
+            files: root.total-files;
+            size: root.total-size;
+            total: true;
+        }
+
+        Rectangle { height: 8px; }
+        HorizontalLayout {
+            height: 24px;
+            spacing: 18px;
+            cross-axis-alignment: center;
+            HorizontalLayout {
+                spacing: 7px;
+                cross-axis-alignment: center;
+                CheckBox { on: root.bundle-core; toggled => { root.toggle-bundle(0, !root.bundle-core); } }
+                Text { text: "核心资料（必选）"; color: Theme.text; font-size: 11.5px; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                spacing: 7px;
+                cross-axis-alignment: center;
+                CheckBox { on: root.bundle-scenes; toggled => { root.toggle-bundle(1, !root.bundle-scenes); } }
+                Text { text: "包含场景壁纸解包结果"; color: Theme.text; font-size: 11.5px; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                spacing: 7px;
+                cross-axis-alignment: center;
+                CheckBox { on: root.bundle-decrypted; toggled => { root.toggle-bundle(2, !root.bundle-decrypted); } }
+                Text { text: "包含解密后的音频副本"; color: Theme.text; font-size: 11.5px; vertical-alignment: center; }
+            }
+        }
+        VerticalLayout {
+    padding-top: 4px;
+    Text {
+            text: "预计 " + root.total-size + " · 约 27 秒";
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+        
+    }
+}
+
+        Rectangle { height: 12px; }
+        if root.bundle-status != "" : Rectangle {
+            height: bundle-text.preferred-height + 6px;
+            background: transparent;
+            bundle-text := Text {
+                text: root.bundle-status;
+                color: Theme.text-secondary;
+                font-size: 11.5px;
+                wrap: word-wrap;
+                width: parent.width;
+            }
+        }
+        ButtonRow {
+            ChipButton { label: "导出资料包"; primary: true; enabled: !root.bundle-running; clicked => { root.export-bundle(); } }
+            ChipButton { label: "从资料包恢复"; enabled: !root.bundle-running; clicked => { root.restore-bundle(); } }
+            if root.bundle-running : ChipButton { label: "取消"; danger: true; clicked => { root.cancel-bundle(); } }
+            ChipButton { label: "打开数据目录"; icon: @image-url("icons/folder-open.svg"); show-icon: true; clicked => { root.open-data-dir(); } }
+        }
+        Rectangle { height: 10px; }
+        ButtonRow {
+            ChipButton { label: "清理缓存..."; clicked => { root.open-cache-dialog(); } }
+            ChipButton { label: "清理视频兼容缓存"; clicked => { root.clean-video-cache(); } }
+        }
+        Rectangle { height: 12px; }
+        Text {
+            text: "「清理缓存」列出所有可重建的缓存体积（封面、歌词版本、场景解包、解密工作区等），勾选并确认后才执行；文件进回收站，不会直接删除。";
+            color: Theme.text-secondary;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+    padding-top: 3px;
+    Text {
+            text: "当前目录：" + root.data-dir;
+            color: Theme.text-secondary;
+            font-size: 11px;
+            wrap: word-wrap;
+        
+    }
+}
+    }
+}
+
+export struct GuideFaq {
+    index: int,
+    title: string,
+    body: string,
+}
+
+export component PageHelp inherits VerticalLayout {
+    // 格式/功能搜索词（原版 #format-search）：过滤由 Rust 重建 format-items
+    in-out property <string> query: "";
+    in property <[FormatItem]> format-items: [];
+    callback format-query-changed(string);
+    // 使用指南 FAQ（搜索命中即展开）
+    in property <[GuideFaq]> faqs;
+    // 0 = 全部收起；1 + k 表示展开第 k 条
+    in property <int> opened: 1;
+    callback show-whats-new();
+    callback replay-onboarding();
+    callback show-licenses();
+    callback toggle-faq(int);
+
+    spacing: 18px;
+
+    PageHeader { title: "格式与帮助"; subtitle: "格式能力、使用指南与版权说明。"; }
+    Rectangle { height: 6px; }
+
+    SettingsCard {
+        heading: "格式能力";
+
+        VerticalLayout {
+    padding-bottom: 14px;
+    Text {
+            text: "兼容组件已就位。下面列出的都能试着打开。";
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: no-wrap;
+        
+    }
+}
+
+        // 搜索框（原版 #format-search）：过滤下面的 FAQ 条目
+        Rectangle {
+            height: 42px;
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            background: Theme.select-bg;
+            TextInput {
+                text <=> root.query;
+                color: Theme.text;
+                font-size: 12px;
+                x: 13px;
+                width: parent.width - 26px;
+                height: parent.height;
+                vertical-alignment: center;
+                changed text => { root.format-query-changed(root.query); }
+            }
+            Text {
+                text: "搜索格式或功能，例如 APE、HEVC、歌词";
+                color: Theme.text-muted;
+                font-size: 12px;
+                x: 14px;
+                width: parent.width - 28px;
+                height: parent.height;
+                vertical-alignment: center;
+                overflow: elide;
+                visible: root.query == "";
+            }
+        }
+        Rectangle { height: 16px; }
+
+        // S224：单列 format-row（原版 .format-row）——统一宽度与内边距，不再两列卡片高低不齐
+        for item in root.format-items : VerticalLayout {
+            padding-top: 13px;
+            padding-bottom: 12px;
+            spacing: 0px;
+
+            Text {
+                text: item.title;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            Rectangle { height: 6px; }
+            for line in item.rows : HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                height: 27px;
+                for t in line.tags : TagChip { label: t; }
+            }
+            Rectangle { height: 8px; }
+            Text {
+                text: item.note;
+                color: Theme.text-secondary;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 12px; }
+            Rectangle { height: 1px; background: Theme.hairline; }
+        }
+        if root.format-items.length == 0 : Rectangle {
+            height: 40px;
+            Text {
+                y: 12px;
+                text: "没有匹配的格式说明。";
+                color: Theme.text-secondary;
+                font-size: 12px;
+            }
+        }
+    }
+
+    SettingsCard {
+        heading: "使用指南";
+
+        ButtonRow {
+            ChipButton { label: "查看本版更新"; primary: true; clicked => { root.show-whats-new(); } }
+            ChipButton { label: "重看新手引导"; clicked => { root.replay-onboarding(); } }
+        }
+        Rectangle { height: 14px; }
+
+        // FAQ：点标题展开，搜索词命中标题或正文即展开
+        for faq in root.faqs : Rectangle {
+            // 展开时多给正文空间（正文自身按内容折行，外层用固定档位避免依赖子布局尺寸）
+            height: root.opened == faq.index + 1 ? 68px : 36px;
+            border-radius: Theme.radius-s;
+            background: fq-ta.has-hover ? Theme.bg-hover : transparent;
+
+            fq-ta := TouchArea { clicked => { root.toggle-faq(faq.index); } }
+
+            VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    height: 20px;
+                    spacing: 7px;
+                    cross-axis-alignment: center;
+                    LucideIcon {
+                        size: 13px;
+                        src: @image-url("icons/chevron-right.svg");
+                        tone: Theme.text-secondary;
+                    }
+                    faq-body := Text {
+                        text: faq.title;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+                if root.opened == faq.index + 1 : Text {
+                    text: faq.body;
+                    color: Theme.text-secondary;
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+    }
+
+    SettingsCard {
+        heading: "版权与第三方许可";
+
+        Text {
+            text: "Sonora 的源代码与界面文档按 MIT 许可；第三方组件各随其条款分发。";
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+    padding-top: 3px;
+    padding-bottom: 12px;
+    Text {
+            text: "音乐、歌词、封面和包装素材版权归权利人所有，本项目不提供这方面的授权；导入、查询、解密输出不改变著作权。";
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        
+    }
+}
+        ChipButton { label: "查看第三方声明"; clicked => { root.show-licenses(); } }
+    }
+}
+
+// 关于页链接（原版 settings-layout.js 的 about-links）：可点、可聚焦，走系统浏览器。
+component AboutLink inherits TouchArea {
+    in property <string> label: "";
+    in property <image> glyph;
+    callback open-link(string);
+    in property <string> url: "";
+
+    width: link-row.preferred-width;
+    height: 28px;
+    link-row := HorizontalLayout {
+        spacing: 6px;
+        cross-axis-alignment: center;
+        LucideIcon { size: 14px; src: root.glyph; tone: Theme.text-secondary; }
+        Text {
+            text: root.label;
+            color: root.has-hover ? Theme.gold : Theme.text;
+            font-size: 12px;
+            vertical-alignment: center;        }
+    }
+    clicked => { root.open-link(root.url); }
+}
+
+// 关于徽章：左侧彩色键、右侧深色值（原版 .about-badge）
+component AboutBadge inherits Rectangle {
+    in property <string> key-label: "";
+    in property <string> value: "";
+    in property <color> key-bg: #0078d4;
+
+    height: 21px;
+    // 徽章宽度由两段内容决定（父级是 HorizontalLayout，Rectangle 默认会被拉伸）
+    width: badge-line.preferred-width;
+    border-radius: 4px;
+    clip: true;
+
+    badge-line := HorizontalLayout {
+        height: parent.height;
+        spacing: 0px;
+
+        Rectangle {
+            height: parent.height;
+            width: key-box.preferred-width;
+            background: root.key-bg;
+            key-box := HorizontalLayout {
+                height: parent.height;
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                Text { text: root.key-label; color: #ffffff; font-size: 10px; font-weight: 600; font-family: Theme.mono-face; vertical-alignment: center; }
+            }
+        }
+        Rectangle {
+            height: parent.height;
+            width: val-box.preferred-width;
+            background: Theme.bg-active;
+            val-box := HorizontalLayout {
+                height: parent.height;
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                Text { text: root.value; color: Theme.text; font-size: 10px; font-family: Theme.mono-face; vertical-alignment: center; }
+            }
+        }
+    }
+}
+
+export component PageSystem inherits VerticalLayout {
+    in property <string> version: "";
+    in property <string> sample-rate: "48000";
+    // 视频默认应用状态（原版「视频默认应用」一行）
+    in property <string> video-assoc: "未注册";
+    in property <bool> video-assoc-ok: false;
+    callback open-default-apps();
+    // S227：关于页三个链接恢复为真实可点（原版 GitHub / MIT / 插件 SDK）
+    callback open-link(string);
+
+    spacing: 18px;
+
+    PageHeader { title: "系统与关于"; subtitle: "存储维护与应用信息。"; }
+    Rectangle { height: 6px; }
+
+    SettingsCard {
+        heading: "";
+        pad: 40px;
+
+        VerticalLayout {
+            spacing: 0px;
+            alignment: center;
+
+            HorizontalLayout {
+                alignment: center;
+                height: 64px;
+                Image {
+                    source: @image-url("icons/sonora-mark.svg");
+                    width: 64px;
+                    height: 64px;
+                    image-fit: contain;
+                }
+            }
+            Rectangle { height: 18px; }
+            Text {
+                text: "声屿 · SONORA";
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+            Rectangle { height: 12px; }
+            Text {
+                text: "Windows 本地音乐播放器 · Slint + Rust";
+                color: Theme.text-secondary;
+                font-size: 12px;
+                horizontal-alignment: center;
+            }
+            Rectangle { height: 12px; }
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                AboutBadge { key-label: "platform"; value: "Windows x64"; key-bg: #0078d4; }
+                AboutBadge { key-label: "stack"; value: "Slint + Rust"; key-bg: #24b47e; }
+                AboutBadge { key-label: "version"; value: root.version; key-bg: #0976a6; }
+                AboutBadge { key-label: "license"; value: "MIT"; key-bg: #4c1; }
+            }
+            Rectangle { height: 16px; }
+            Text {
+                text: "声屿 Sonora " + root.version + " · 输出采样率 " + root.sample-rate + " Hz · 格式、版权与使用说明见“格式与帮助”；本地更新和文件关联见“更新与集成”。";
+                color: Theme.text-secondary;
+                font-size: 11.5px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 14px; }
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 18px;
+                AboutLink {
+                    label: "GitHub";
+                    glyph: @image-url("icons/external-link.svg");
+                    url: "https://github.com/xueLan-io/sonora";
+                    open-link(u) => { root.open-link(u); }
+                }
+                AboutLink {
+                    label: "MIT License";
+                    glyph: @image-url("icons/file-text.svg");
+                    url: "https://github.com/xueLan-io/sonora/blob/main/LICENSE";
+                    open-link(u) => { root.open-link(u); }
+                }
+                AboutLink {
+                    label: "插件 SDK";
+                    glyph: @image-url("icons/puzzle.svg");
+                    url: "https://github.com/xueLan-io/sonora/blob/main/docs/%E6%8F%92%E4%BB%B6%20SDK%20%E6%96%87%E6%A1%A3.md";
+                    open-link(u) => { root.open-link(u); }
+                }
+            }
+        }
+    }
+
+}
+
+// 单个频段（只读版已被 EqBandControl 取代，此处删除避免「未使用组件」编译错）
+
+export component PageEq inherits VerticalLayout {
+    // S228：整窗宽度，用于窄窗收起次要动作按钮；默认宽窗
+    in property <length> window-width: 1180px;
+    in property <[EqBandItem]> bands;
+    // 增益曲线（Rust 按十段增益算好 SVG path；viewbox 320×120）
+    in property <string> curve-line: "";
+    in property <string> curve-fill: "";
+    in property <bool> eq-enabled: true;
+    in property <string> preset: "平面";
+    // #22：真实下拉候选（Rust 按内置 + 用户曲线生成）。
+    in property <[string]> preset-options: [];
+    in property <string> crossfade: "0.5 秒";
+    in property <float> crossfade-value: 0.05;
+    in property <bool> gapless: true;
+    in property <string> speed: "1.00×";
+    in property <float> speed-value: 0.5;
+    in property <string> ab-text: "未设置";
+    in property <string> sleep-text: "关闭";
+
+    // 真实动作：启用 / 拖拽改十段增益 / 预设循环 / 平直复位 / 交叉淡入 / 无缝 / 速度 /
+    // AB / 睡眠（全部由 Rust 接引擎命令并落盘设置）
+    callback set-eq-enabled(bool);
+    callback set-eq-gain(int, float);
+    callback cycle-preset();
+    callback select-choice(string, int);
+    callback reset-flat();
+    callback set-crossfade(float);
+    callback set-gapless(bool);
+    callback set-speed(float);
+    callback ab-mark(string);
+    callback cycle-sleep();
+    // 均衡器预设：保存 / 删除 / 导入 / 导出
+    callback save-preset();
+    callback delete-preset();
+    callback import-preset();
+    callback export-preset();
+    // 打开设备 EQ 独立视图
+    callback open-device();
+
+    spacing: 18px;
+
+    PageHeader {
+        title: "均衡器";
+        subtitle: "";
+        // 顺序对齐原版：启用(勾选) → 预设下拉 → 保存 → 删除 → 导入 → 导出 → 设备 EQ。
+        // S228：启用键原来是独立 HorizontalLayout，被 title 的 stretch 顶到左端；
+        // 现在与预设胶囊同组、固定宽度，窄窗只留图标按钮，不再溢出页头。
+        HorizontalLayout {
+            spacing: 7px;
+            cross-axis-alignment: center;
+            HorizontalLayout {
+                width: 62px;
+                spacing: 6px;
+                cross-axis-alignment: center;
+                CheckBox { on: root.eq-enabled; toggled => { root.set-eq-enabled(!root.eq-enabled); } }
+                Text { text: "启用"; color: Theme.text; font-size: 12px; vertical-alignment: center; }
+            }
+            SelectPill {
+                label: root.preset;
+                current-label: root.preset;
+                options: root.preset-options;
+                width: root.window-width < 1000px ? 104px : 118px;
+                choice-key: "eq-preset";
+            }
+            ChipButton {
+                label: root.window-width < 1000px ? "" : "保存预设";
+                icon: @image-url("icons/check.svg");
+                show-icon: true;
+                clicked => { root.save-preset(); }
+            }
+            if root.window-width >= 1000px : ChipButton {
+                label: "删除预设";
+                enabled: root.preset != "自定义" && root.preset != "平直";
+                clicked => { root.delete-preset(); }
+            }
+            if root.window-width >= 1000px : ChipButton {
+                label: "导入";
+                icon: @image-url("icons/download.svg");
+                show-icon: true;
+                clicked => { root.import-preset(); }
+            }
+            ChipButton {
+                label: root.window-width < 1000px ? "" : "导出";
+                icon: @image-url("icons/arrow-up-right.svg");
+                show-icon: true;
+                clicked => { root.export-preset(); }
+            }
+            ChipButton {
+                label: root.window-width < 1000px ? "" : "设备 EQ";
+                icon: @image-url("icons/headphones.svg");
+                show-icon: true;
+                clicked => { root.open-device(); }
+            }
+        }
+    }
+    Rectangle { height: 2px; }
+
+    Rectangle {
+        border-radius: Theme.radius-m;
+        border-width: 1px;
+        border-color: Theme.hairline;
+        background: Theme.bg-elevated;
+
+        VerticalLayout {
+            padding-top: 22px;
+            padding-bottom: 28px;
+            padding-left: 28px;
+            padding-right: 28px;
+            spacing: 0px;
+
+            // 增益曲线（原版 canvas 曲线）：只读呈现，拖动改增益走下面的推子
+            Rectangle {
+                height: 132px;
+                // 十个节点与下方十列推子的中心共用横向坐标。
+                property <length> plot-x: 26px + (self.width - 52px) * 0.02;
+                property <length> plot-w: (self.width - 52px) * 0.96;
+                border-radius: Theme.radius-s;
+                background: Theme.panel;
+
+                Path {
+                    x: parent.plot-x;
+                    y: 8px;
+                    width: parent.plot-w;
+                    height: parent.height - 16px;
+                    viewbox-width: 320;
+                    viewbox-height: 120;
+                    fit: ImageFit.fill;
+                    fill: Theme.dark ? #6d5df62e : #6d5df61f;
+                    stroke-width: 0px;
+                    commands: root.curve-fill;
+                }
+                Path {
+                    x: parent.plot-x;
+                    y: 8px;
+                    width: parent.plot-w;
+                    height: parent.height - 16px;
+                    viewbox-width: 320;
+                    viewbox-height: 120;
+                    fit: ImageFit.fill;
+                    fill: transparent;
+                    stroke: Theme.text;
+                    stroke-width: 2px;
+                    commands: root.curve-line;
+                }
+
+                // 曲线上的可拖节点（eq.009）：每段一列透明拖拽区，纵向拖任意位置即改该段增益，
+                // 与下方十段推子写同一设置（Rust 侧 set-eq-gain → SetEq）。圆点只做视觉落点。
+                for band in root.bands : Rectangle {
+                    x: parent.plot-x + parent.plot-w * ((10 + band.index * 33.3333) / 320) - parent.plot-w / 19.2;
+                    y: 8px;
+                    width: parent.plot-w / 9.6;
+                    height: parent.height - 16px;
+                    background: transparent;
+                    ta := TouchArea {
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                                root.set-eq-gain(band.index, EqScale.y-gain(self.mouse-y / max(1px, self.height)));
+                            }
+                        }
+                        moved => {
+                            if (self.pressed) {
+                                root.set-eq-gain(band.index, EqScale.y-gain(self.mouse-y / max(1px, self.height)));
+                            }
+                        }
+                        double-clicked => { root.set-eq-gain(band.index, 0); }
+                    }
+                }
+                for band in root.bands : Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: Theme.text;
+                    x: parent.plot-x + parent.plot-w * ((10 + band.index * 33.3333) / 320) - 5px;
+                    y: 8px + (parent.height - 16px) * EqScale.gain-y(band.gain) - 5px;
+                }
+            }
+            Rectangle { height: 14px; }
+
+            Rectangle {
+                height: 262px;
+
+                // 与推子轨道一致：strip.y + 读数/间距(22px) + 210px 轨道。
+                Text { text: "12"; color: Theme.text-secondary; font-size: 10px; font-family: Theme.mono-face; x: 2px; y: 28px + 210px * EqScale.gain-y(12) - self.height / 2; }
+                Text { text: "0"; color: Theme.text-secondary; font-size: 10px; font-family: Theme.mono-face; x: 6px; y: 133px - self.height / 2; }
+                Text { text: "-12"; color: Theme.text-secondary; font-size: 10px; font-family: Theme.mono-face; x: 0px; y: 28px + 210px * EqScale.gain-y(-12) - self.height / 2; }
+
+                Rectangle { x: 26px; y: 28px + 210px * EqScale.gain-y(12); width: parent.width - 52px; height: 1px; background: Theme.hairline; }
+                Rectangle { x: 26px; y: 133px; width: parent.width - 52px; height: 1px; background: Theme.border; }
+                Rectangle { x: 26px; y: 28px + 210px * EqScale.gain-y(-12); width: parent.width - 52px; height: 1px; background: Theme.hairline; }
+
+                strip := HorizontalLayout {
+                    x: 26px;
+                    y: 6px;
+                    width: parent.width - 52px;
+                    height: 262px;
+                    spacing: 0px;
+
+                    for band in root.bands : EqBandControl {
+                        gain: band.gain;
+                        label: band.label;
+                        freq: band.freq;
+                        index: band.index;
+                        band-w: strip.width * 0.1;
+                        band-h: 262px;
+                        set-gain(i, g) => { root.set-eq-gain(i, g); }
+                    }
+                }
+            }
+        }
+    }
+
+    NoteBox { text: "保留录音原本的频率平衡。增益提升时自动预留音量余量，减少削波。"; }
+
+    SettingsCard {
+        heading: "播放选项";
+
+        SettingsRow {
+            label: "交叉淡入";
+            hint-lines: 0;
+            controls-left: true;
+            HorizontalLayout {
+                spacing: 12px;
+                cross-axis-alignment: center;
+                BarSlider { width: 160px; value: root.crossfade-value; moved(v) => { root.set-crossfade(v); } }
+                Text { text: root.crossfade; color: Theme.text; font-size: 12px; vertical-alignment: center; width: 64px; }
+            }
+        }
+        SettingsRow {
+            label: "无缝播放";
+            controls-left: true;
+            HorizontalLayout {
+                spacing: 10px;
+                cross-axis-alignment: center;
+                Switch { on: root.gapless; toggled => { root.set-gapless(!root.gapless); } }
+                Text { text: "曲目间无静音间隙"; color: Theme.text-secondary; font-size: 11.5px; vertical-alignment: center; }
+            }
+        }
+        SettingsRow {
+            label: "播放速度";
+            controls-left: true;
+            HorizontalLayout {
+                spacing: 12px;
+                cross-axis-alignment: center;
+                BarSlider { width: 160px; value: root.speed-value; moved(v) => { root.set-speed(v); } }
+                Text { text: root.speed; color: Theme.text; font-size: 12px; vertical-alignment: center; width: 64px; }
+            }
+        }
+        SettingsRow {
+            label: "AB 区间循环";
+            controls-left: true;
+            ChipButton { label: "标记 A"; small-h: 34px; clicked => { root.ab-mark("a"); } }
+            ChipButton { label: "标记 B"; small-h: 34px; clicked => { root.ab-mark("b"); } }
+            ChipButton { label: "清除"; small-h: 34px; clicked => { root.ab-mark("clear"); } }
+            Text { text: root.ab-text; color: Theme.text-muted; font-size: 11.5px; vertical-alignment: center; }
+        }
+        SettingsRow {
+            label: "睡眠定时";
+            controls-left: true;
+            last: true;
+            SelectPill { label: root.sleep-text; current-label: root.sleep-text; options: ["关闭", "15 分钟", "30 分钟", "60 分钟", "90 分钟", "120 分钟"]; width: 78px; choice-key: "sleep"; }
+        }
+    }
+}
+
+export struct RendererItem {
+    id: string,
+    name: string,
+}
+
+export component PageCast inherits VerticalLayout {
+    // 页面根布局要显式给子行撑满宽度（继承布局的组件默认按内容宽排布）
+    cross-axis-alignment: stretch;
+    spacing: 18px;
+
+    in property <[RendererItem]> renderers;
+    in property <string> cast-status: "点击「发现设备」搜索同一局域网的电视或音箱";
+    in property <string> mount-status: "还没有挂载共享。填入上面的路径并点「挂载」，把它加入音乐文件夹后就能扫描入库。";
+    in property <string> mount-path: "";
+    // 输入框双向绑定需要可写的本地状态；对外用 in 属性做初值。
+    in-out property <string> mount-input: "";
+    // 当前投送的渲染器（空 = 未投送）
+    in property <string> cast-current: "";
+    in property <string> cast-state: "未投送";
+    in property <float> cast-volume: 0.6;
+    // 已挂载的 SMB 共享（盘符 → UNC）
+    in property <[string]> mounts;
+    callback discover();
+    callback cast-to(string);
+    callback mount(string);
+    callback cast-toggle();
+    callback cast-stop();
+    callback set-cast-volume(float);
+    callback unmount(string);
+
+    PageHeader {
+        title: "投送与共享";
+        subtitle: "";
+        ChipButton { label: "发现设备"; icon: @image-url("icons/cast.svg"); show-icon: true; primary: true; clicked => { root.discover(); } }
+    }
+    Rectangle { height: 20px; }
+
+    HorizontalLayout {
+        width: root.width;
+        spacing: 20px;
+        cross-axis-alignment: start;
+
+        SettingsCard {
+            horizontal-stretch: 1;
+            heading: "DLNA 渲染器";
+            icon: @image-url("icons/cast.svg");
+            heading-icon: true;
+
+            NoteBox { text: "把当前播放的歌曲投送到同一局域网的电视或音箱；发现设备后点卡片即可投送。"; }
+            Rectangle { height: 12px; }
+
+            if root.renderers.length == 0 : Rectangle {
+                height: 54px;
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    alignment: center;
+                    padding-left: 13px;
+                    padding-right: 13px;
+                    Text {
+                        text: root.cast-status;
+                        color: Theme.text;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            // 投送中的控制条：暂停/继续 · 音量 · 停止
+            if root.cast-current != "" : Rectangle {
+                height: 64px;
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.bg-elevated;
+                VerticalLayout {
+                    padding-left: 13px;
+                    padding-right: 13px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        height: 24px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "投送中 · " + root.cast-current;
+                            color: Theme.text;
+                            font-size: 11.5px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Text { text: root.cast-state; color: Theme.text-secondary; font-size: 10.5px; vertical-alignment: center; }
+                        ChipButton { label: "暂停 / 继续"; small-h: 26px; clicked => { root.cast-toggle(); } }
+                        ChipButton { label: "停止投送"; small-h: 26px; danger: true; clicked => { root.cast-stop(); } }
+                    }
+                    HorizontalLayout {
+                        height: 18px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Text { text: "音量"; color: Theme.text-secondary; font-size: 10.5px; vertical-alignment: center; }
+                        BarSlider { horizontal-stretch: 1; value: root.cast-volume; moved(v) => { root.set-cast-volume(v); } }
+                    }
+                }
+            }
+            for r in root.renderers : Rectangle {
+                height: 48px;
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: Theme.hairline;
+                background: rta.has-hover ? Theme.bg-hover : Theme.panel;
+                rta := TouchArea { clicked => { root.cast-to(r.id); } }
+                HorizontalLayout {
+                    padding-left: 13px;
+                    padding-right: 13px;
+                    spacing: 9px;
+                    cross-axis-alignment: center;
+                    LucideIcon { size: 16px; src: @image-url("icons/cast.svg"); tone: Theme.text-secondary; }
+                    Text { text: r.name; color: Theme.text; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    Text { text: "投送"; color: Theme.text-secondary; font-size: 11px; vertical-alignment: center; }
+                }
+            }
+        }
+
+        SettingsCard {
+            horizontal-stretch: 1;
+            heading: "网络共享挂载（SMB）";
+            icon: @image-url("icons/download.svg");
+            heading-icon: true;
+
+            NoteBox { text: "挂载局域网共享目录，就能像本地文件一样把它加入入库。"; }
+            Rectangle { height: 12px; }
+            // 已挂载列表
+            for m in root.mounts : HorizontalLayout {
+                height: 26px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                LucideIcon { size: 13px; src: @image-url("icons/folder-open.svg"); tone: Theme.text-secondary; }
+                Text { text: m; color: Theme.text; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                ChipButton { label: "卸载"; small-h: 22px; danger: true; clicked => { root.unmount(m); } }
+            }
+
+            HorizontalLayout {
+                height: 36px;
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    background: Theme.select-bg;
+                    TextInput {
+                        text <=> root.mount-input;
+                        color: Theme.text;
+                        font-size: 12px;
+                        x: 11px;
+                        width: parent.width - 22px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                    }
+                    // TextInput 无 placeholder：空值时叠灰字（不拦点击）
+                    Text {
+                        text: "\\\\server\\share 或 //server/share";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        visible: root.mount-input == "";
+                    }
+                }
+                ChipButton { label: "挂载"; primary: true; clicked => { root.mount(root.mount-input); } }
+            }
+            Rectangle { height: 12px; }
+            NoteBox { text: "凭据走环境变量（SONORA_SMB_USER / SONORA_SMB_PASS），不写进配置文件。"; }
+            Rectangle { height: 10px; }
+            Rectangle {
+                height: 44px;
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: Theme.border;
+                VerticalLayout {
+                    alignment: center;
+                    padding-left: 13px;
+                    padding-right: 13px;
+                    Text {
+                        text: root.mount-status;
+                        color: Theme.text;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

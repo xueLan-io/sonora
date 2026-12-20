@@ -1,0 +1,93 @@
+// 自绘单行搜索框：内建 TextInput + 占位灰字 + 清除按钮（原版 input[type=search]）。
+// 不用 std-widgets 的 LineEdit：它拿不到程序化焦点（Ctrl+L 要聚焦搜索），
+// 浅色主题下描边也和产品其它控件不一致。
+import { Theme, LucideIcon } from "theme.slint";
+
+export component SearchBox inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder: "搜索";
+    in property <length> box-height: 28px;
+    // 外部把「展开搜索」信号绑进来：false→true 时自动把键盘焦点交给输入框
+    in property <bool> focus-request: false;
+    callback edited(string);
+    // 页面在需要时调用（Ctrl+L）：把键盘焦点交给输入框
+    callback grab-focus();
+
+    height: root.box-height;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    // 聚焦时描边换成主色（原版 input:focus-visible）
+    border-color: input.has-focus ? Theme.text : Theme.hairline;
+    background: Theme.select-bg;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 4px;
+        padding-top: 0px;
+        padding-bottom: 0px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+
+        LucideIcon {
+            size: 14px;
+            src: @image-url("icons/search.svg");
+            tone: Theme.text-muted;
+        }
+        // 文字区右端留出清除按钮的位置，长词不会压到 × 上
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+            input := TextInput {
+                width: parent.width - (root.text == "" ? 0px : 18px);
+                height: root.box-height;
+                text <=> root.text;
+                color: Theme.text;
+                font-size: 12px;
+                single-line: true;
+                vertical-alignment: center;
+                edited => { root.edited(self.text); }
+            }
+        }
+        // 清除：type=search 的原生 ×（有内容才出现）
+        Rectangle {
+            width: root.text == "" ? 0px : 18px;
+            height: 18px;
+            border-radius: Theme.radius-xs;
+            background: clear-ta.has-hover ? Theme.bg-hover : transparent;
+            visible: root.text != "";
+            clear-ta := TouchArea {
+                clicked => {
+                    root.text = "";
+                    root.edited("");
+                    // 点按钮会让输入框失焦（Slint 里点到不可聚焦的元素就清焦点），
+                    // 清除后接着打字是常态，把焦点还回去
+                    input.focus();
+                }
+            }
+            LucideIcon {
+                size: 13px;
+                src: @image-url("icons/x.svg");
+                tone: Theme.text-muted;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+    }
+
+    // TextInput 没有 placeholder：空值时叠一行灰字（不拦点击，点到它照样落进输入框）
+    Text {
+        x: 28px;
+        width: root.width - 48px;
+        height: root.height;
+        text: root.placeholder;
+        color: Theme.text-muted;
+        font-size: 12px;
+        vertical-alignment: center;
+        visible: root.text == "" && root.placeholder != "";
+    }
+
+    changed focus-request => {
+        if (root.focus-request) { input.focus(); }
+    }
+    grab-focus() => { input.focus(); }
+}

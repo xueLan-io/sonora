@@ -1,0 +1,848 @@
+// 设置页共用控件：卡片、设置行、开关、下拉胶囊、按钮、说明条、子面板、格式标签。
+// 尺寸与配色对齐 app/compact-ui.css + card-design.css + themed-controls.css：
+// 卡片 padding 22 / radius 14；行高 60（带说明再长）；开关 36×21；按钮 36 高 radius 10。
+import { Theme, LucideIcon } from "theme.slint";
+
+// #22：真下拉选中动作走全局通道。设置行被 SettingsCard/SubPanel 的 @children
+// 展开时，回调里的 root 会指向那些内部布局而不是页面根，直接调页面回调会编译失败；
+// 全局桥接既避开这个作用域坑，也不用把同一个 callback 逐层转发四遍。
+export global ChoiceActions {
+    callback select(string, int);
+}
+
+// 卡片底板。metal = WASAPI 独占那张暗钢卡（金色描边 + 标题左侧金线）。
+export component SettingsCard inherits Rectangle {
+    in property <string> heading: "";
+    in property <image> icon;
+    in property <bool> heading-icon: false;
+    in property <bool> metal: false;
+    in property <length> pad: 22px;
+
+    background: root.metal
+        ? @linear-gradient(158deg, Theme.metal-top 0%, Theme.metal-mid 30%, Theme.metal-low 58%, Theme.metal-bottom 100%)
+        : Theme.bg-elevated;
+    border-radius: Theme.radius-l;
+    border-width: 1px;
+    border-color: root.metal ? #c9ab6d5c : Theme.hairline;
+
+    // 高度跟内容走：卡片是 Rectangle，默认会吃掉布局里的剩余空间（关于页会被拉成一大块）
+    height: card-body.preferred-height;
+
+    // ── 金属卡拉丝纹理（原版 card-design.css #view-settings .metal-card）──
+    // 原版三层底：细拉丝(1px/5px、2.4% 白，肉眼几乎不可见) + 斜光带 + 底色渐变。
+    // 细拉丝在 Slint 无法旋转平铺（Transform 是内部元素），它对观感贡献极小，
+    // 这里保留斜光带 + 内阴影，底色渐变仍在 background；声明在 card-body 之前。
+    if root.metal : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.radius-l;
+        clip: true;
+        // 斜向光带（原版 linear-gradient(112deg, …) 中间层）
+        background: @linear-gradient(112deg, #00000000 12%, #ffffff0a 32%, #00000000 48%, #0000000a 78%);
+    }
+    // 内阴影：顶部 1px 高光 + 底部 1px 暗线（原版 inset box-shadow）
+    if root.metal : Rectangle {
+        x: 1px;
+        y: 0px;
+        width: parent.width - 2px;
+        height: 1px;
+        background: #ffffff1c;
+    }
+    if root.metal : Rectangle {
+        x: 1px;
+        y: parent.height - 1px;
+        width: parent.width - 2px;
+        height: 1px;
+        background: #0000005c;
+    }
+
+    card-body := VerticalLayout {
+        padding-top: root.pad;
+        padding-bottom: root.pad;
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 0px;
+
+        if root.heading != "" : HorizontalLayout {
+            // 原版 #view-settings .settings-card h2：font 14 / line-height 1.6 ≈ 22px
+            height: 22px;
+            cross-axis-alignment: center;
+            spacing: 9px;
+
+            if root.metal : Rectangle {
+                width: 3px;
+                height: 15px;
+                border-radius: 2px;
+                background: @linear-gradient(180deg, Theme.gold-lit 0%, Theme.gold 100%);
+            }
+            if root.heading-icon : LucideIcon {
+                size: 15px;
+                src: root.icon;
+                tone: Theme.text-secondary;
+            }
+            Text {
+                text: root.heading;
+                color: root.metal ? Theme.metal-text : Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        if root.heading != "" : Rectangle { height: 14px; }
+
+        @children
+    }
+}
+
+// 设置行：标签在左、控件贴右、说明整宽折行在下面（对应 .setting-row）。
+// CSS min-height 60、padding 12 0、行间隔 1px 分割线。
+export component SettingsRow inherits Rectangle {
+    in property <string> label: "";
+    in property <string> hint: "";
+    in property <int> hint-lines: 1;
+    in property <bool> last: false;
+    // 原版部分行（均衡器播放选项）控件列紧贴标签、不占满整行，右侧留白。
+    in property <bool> controls-left: false;
+
+    height: root.hint == "" ? 60px : (64px + root.hint-lines * 19px);
+    background: transparent;
+
+    VerticalLayout {
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 4px;
+
+        HorizontalLayout {
+            height: 36px;
+            cross-axis-alignment: center;
+            spacing: 20px;
+            // 控件靠左的行：label 固定 114（原版固定标签列），整行从左侧排布
+            alignment: root.controls-left ? LayoutAlignment.start : LayoutAlignment.stretch;
+
+            // 原版 .setting-row 是 justify-content:space-between + .setting-label{flex:1}：
+            // 标签弹占左侧剩余宽度、把控件顶到最右。此前 width:0 把标签锁死成 0
+            // （#13 播放偏好 / #16 侧栏分栏文字全被吃），故非 controls-left 行不设固定
+            // width、只靠 horizontal-stretch 弹占；不能与显式 width 同时给。
+            if root.controls-left : Text {
+                text: root.label;
+                color: Theme.text;
+                font-size: 12px;
+                vertical-alignment: center;
+                width: 114px;
+                horizontal-stretch: 0;
+                overflow: elide;
+            }
+            if !root.controls-left : Text {
+                text: root.label;
+                color: Theme.text;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            @children
+        }
+
+        if root.hint != "" : Text {
+            text: root.hint;
+            color: Theme.text-secondary;
+            font-size: 11px;
+            wrap: word-wrap;
+            height: root.hint-lines * 19px;
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        width: parent.width;
+        background: Theme.border;
+        visible: !root.last;
+    }
+}
+
+// 控件列可拉伸的行（原版 .option-row：标签固定 114、控件 flex:1），用于下拉占满整行。
+export component FillRow inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> last: false;
+    // S185：外观卡片按原版 .option-row 排列，行间不画分隔线（rule: false）
+    in property <bool> rule: true;
+
+    height: 60px;
+    background: transparent;
+
+    HorizontalLayout {
+        height: 36px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        cross-axis-alignment: center;
+        spacing: 14px;
+
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 12px;
+            width: 114px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        @children
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        width: parent.width;
+        background: Theme.border;
+        visible: !root.last && root.rule;
+    }
+}
+
+// 开关：36×21 胶囊，选中时轨道用文字色、滑块用底色（themed-controls.css）。
+export component Switch inherits Rectangle {
+    in property <bool> on: false;
+    in property <bool> enabled: true;
+    callback toggled();
+
+    width: 36px;
+    height: 21px;
+    border-radius: 10.5px;
+    background: root.on ? Theme.text : Theme.bg-hover;
+    border-width: 1px;
+    border-color: root.on ? Theme.text : Theme.border;
+
+    Rectangle {
+        width: 13px;
+        height: 13px;
+        border-radius: 6.5px;
+        y: 3px;
+        x: root.on ? 18px : 3px;
+        background: root.on ? Theme.bg : Theme.text-secondary;
+        animate x { duration: Theme.reduce-motion ? 0ms : 160ms; easing: ease-out; }
+    }
+
+    ta := TouchArea {
+        clicked => {
+            if (root.enabled) {
+                root.toggled();
+            }
+        }
+    }
+}
+
+// 下拉胶囊（#22）：外观沿用原版 themed-controls 的 select 皮；行为改成真正的
+// 选项浮层——点开一次能看到全部候选并直接选中，不再「点一下切到下一个值」。
+// 没有传 options 的老调用点仍走 clicked() 兼容旧行为。
+export component SelectPill inherits Rectangle {
+    in property <string> label: "";
+    in property <string> current-label: root.label;
+    in property <[string]> options: [];
+    in property <string> choice-key: "";
+    in property <bool> enabled: true;
+    in property <length> min-w: 118px;
+    out property <bool> open: false;
+    callback clicked();
+    callback selected(int);
+
+    height: 36px;
+    min-width: root.min-w;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: ta.has-hover && root.enabled ? Theme.border : Theme.hairline;
+    background: ta.has-hover && root.enabled ? Theme.bg-hover : Theme.select-bg;
+
+    ta := TouchArea {
+        clicked => {
+            if (root.enabled) {
+                if (root.options.length > 0) {
+                    if (root.open) {
+                        popup.close();
+                        root.open = false;
+                    } else {
+                        popup.show();
+                        root.open = true;
+                    }
+                } else {
+                    root.clicked();
+                }
+            }
+        }
+    }
+
+    // #22：真下拉浮层用 PopupWindow（独立层，点外部自动关闭）。之前用普通 Rectangle
+    // + 超界幕布时，Slint 不对溢出父元素边界的子项做命中测试，选项看着可见却点不到。
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: min(max(root.width, 150px), 260px);
+        height: min(root.options.length, 8) * 34px + 8px;
+
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            background: Theme.panel;
+            drop-shadow-blur: 14px;
+            drop-shadow-color: #00000055;
+            drop-shadow-offset-y: 5px;
+            clip: true;
+
+            VerticalLayout {
+                padding: 4px;
+                spacing: 0px;
+                for option[index] in root.options : Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-s;
+                    background: option == root.current-label ? Theme.bg-active : (opt-ta.has-hover ? Theme.bg-hover : transparent);
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: option == root.current-label ? "✓" : "";
+                            color: Theme.gold;
+                            font-size: 12px;
+                            width: 14px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: option;
+                            color: Theme.text;
+                            font-size: 12px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    opt-ta := TouchArea {
+                        clicked => {
+                            // 先分发动作再 close：Slint 的 PopupWindow.close() 会立刻拆掉弹层，
+                            // 放在最前面会让同一回调里后续语句不再执行。
+                            if (root.choice-key != "") {
+                                ChoiceActions.select(root.choice-key, index);
+                            }
+                            root.selected(index);
+                            root.open = false;
+                            popup.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        height: parent.height;
+        padding-left: 11px;
+        padding-right: 9px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.label;
+            color: root.enabled ? Theme.text : Theme.text-secondary;
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        LucideIcon {
+            size: 15px;
+            src: @image-url("icons/chevron-down.svg");
+            tone: Theme.text-secondary;
+        }
+    }
+}
+
+// 按钮：原版 .btn（36 高、radius 10、字 12.5），设置卡里非主按钮是透明底 + 发丝描边。
+export component ChipButton inherits Rectangle {
+    in property <string> label: "";
+    in property <image> icon;
+    in property <bool> show-icon: false;
+    in property <bool> primary: false;
+    // 危险动作（原版 .btn.danger）：红字红描边
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <length> small-h: 36px;
+    callback clicked();
+
+    height: root.small-h;
+    border-radius: Theme.radius-m;
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.danger ? Theme.danger : Theme.hairline;
+    // S113：primary 禁用不再用 opacity 压暗金色（在深色底上依旧显眼），
+    // 直接灰底灰字，对齐原版 .btn[disabled] 的禁用态。
+    background: root.primary
+        ? (root.enabled
+            ? (ta.pressed ? (Theme.dark ? #c4c4c4 : #2b3340) : Theme.primary)
+            : (Theme.dark ? #ffffff14 : #00000012))
+        : (ta.has-hover && root.enabled ? Theme.bg-hover : transparent);
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    btn-content := HorizontalLayout {
+        height: parent.height;
+        padding-left: 11px;
+        padding-right: 12px;
+        spacing: 7px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        if root.show-icon : LucideIcon {
+            size: 15px;
+            src: root.icon;
+            tone: root.primary ? (root.enabled ? Theme.on-primary : Theme.text-muted) : Theme.text;
+        }
+        Text {
+            text: root.label;
+            color: root.primary
+                ? (root.enabled ? Theme.on-primary : Theme.text-muted)
+                : root.danger ? Theme.danger : Theme.text;
+            font-size: 12.5px;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+    width: btn-content.preferred-width;
+}
+
+// 说明条：带描边的小底板 + 行首图标（原版 .card-note）。
+export component NoteBox inherits Rectangle {
+    in property <string> text: "";
+    in property <image> icon: @image-url("icons/circle-help.svg");
+    in property <bool> accent: false;
+
+    background: Theme.panel;
+    border-radius: Theme.radius-s;
+    border-width: 1px;
+    border-color: Theme.hairline;
+
+    HorizontalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 9px;
+        cross-axis-alignment: start;
+
+        LucideIcon {
+            size: 14px;
+            src: root.icon;
+            tone: root.accent ? Theme.gold : Theme.text;
+        }
+        Text {
+            text: root.text;
+            color: Theme.text-secondary;
+            font-size: 11px;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+// 卡片里的普通说明段落（不带底板，原版 .settings-card > p.muted.small）。
+// 用 Rectangle 包一层只为拿到上下留白（Text 自身在布局里 padding 不生效）。
+export component CardNote inherits Rectangle {
+    in property <string> body: "";
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-top: 4px;
+        padding-bottom: 10px;
+        spacing: 0px;
+        Text {
+            text: root.body;
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+// 带描边的小面板：把一组相关控件框在一起（.control-cluster / .scan-policy / .cap-item / .format-row）。
+export component SubPanel inherits Rectangle {
+    in property <string> heading: "";
+    in property <image> icon;
+    in property <bool> show-head: false;
+    in property <bool> flat: false;
+
+    background: root.flat ? transparent : Theme.panel;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: Theme.hairline;
+
+    VerticalLayout {
+        padding-top: root.flat ? 0px : 12px;
+        padding-bottom: root.flat ? 0px : 12px;
+        padding-left: root.flat ? 0px : 12px;
+        padding-right: root.flat ? 0px : 12px;
+        spacing: 0px;
+
+        if root.show-head : HorizontalLayout {
+            height: 24px;
+            spacing: 7px;
+            cross-axis-alignment: center;
+            LucideIcon { size: 13px; src: root.icon; tone: Theme.text-secondary; }
+            Text {
+                text: root.heading;
+                color: Theme.text-secondary;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+        if root.show-head : Rectangle { height: 4px; }
+        @children
+    }
+}
+
+// 行内小节标题（如「默认听歌背景」「点击按键，直接按下组合键」）。
+export component SectionLabel inherits Text {
+    in property <string> body: "";
+
+    text: root.body;
+    color: Theme.text;
+    font-size: 12px;
+    font-weight: 600;
+    wrap: no-wrap;
+    overflow: elide;
+    vertical-alignment: center;
+}
+
+// 格式/能力标签：圆角小药丸，等宽字体（原版 .format-tags > span / .plugin-cap）。
+export component TagChip inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> mono: true;
+
+    height: 21px;
+    border-radius: Theme.radius-s;
+    background: Theme.chip;
+    border-width: 1px;
+    border-color: Theme.hairline;
+
+    tag-content := HorizontalLayout {
+        height: parent.height;
+        padding-left: 7px;
+        padding-right: 7px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            color: Theme.text-secondary;
+            font-size: 10px;
+            font-family: root.mono ? Theme.mono-face : Theme.font-face;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+    // 标签按文字宽度收缩（去掉 alignment: start 后 Rectangle 在布局里会撑满）
+    width: tag-content.preferred-width;
+}
+
+// 卡片里的按钮组（.card-actions / .metal-actions）。
+export component ButtonRow inherits HorizontalLayout {
+    in property <bool> top-rule: false;
+
+    spacing: 8px;
+    padding-top: root.top-rule ? 14px : 0px;
+}
+
+// 页头：标题 26/650 + 右上角一句副标题（或右侧动作按钮，用 @children 传入）。
+// 原版 #view-settings .view-header（margin-bottom 22 + shell margin 20 ≈ 42 的间距）。
+export component PageHeader inherits Rectangle {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+
+    height: 36px;
+
+    HorizontalLayout {
+        height: 36px;
+        cross-axis-alignment: center;
+        spacing: 16px;
+
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 26px;
+            font-weight: 650;
+            letter-spacing: -0.5px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            wrap: no-wrap;
+        }
+        if root.subtitle != "" : Text {
+            text: root.subtitle;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+        @children
+    }
+}
+
+// 方形勾选：16×16，选中时实心白底 + 深色对勾（原版 checkbox 换皮后的观感）。
+export component CheckBox inherits Rectangle {
+    in property <bool> on: false;
+    in property <bool> enabled: true;
+    callback toggled();
+
+    width: 16px;
+    height: 16px;
+    border-radius: Theme.radius-xs;
+    border-width: 1px;
+    border-color: root.on ? Theme.text : Theme.border;
+    background: root.on ? Theme.text : transparent;
+
+    LucideIcon {
+        size: 11px;
+        src: @image-url("icons/check.svg");
+        tone: Theme.bg;
+        visible: root.on;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.toggled(); } }
+}
+
+// 快捷键按键胶囊：等宽字体 + 描边（原版 .shortcut-recorder / .keycap）。
+export component KeyCap inherits Rectangle {
+    in property <string> label: "";
+
+    height: 34px;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    background: Theme.panel;
+
+    cap-content := HorizontalLayout {
+        height: parent.height;
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 12px;
+            font-family: Theme.mono-face;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+    // 最短 118（原版 .shortcut-recorder 的固定宽），内容更长时按内容撑开
+    width: cap-content.preferred-width < 118px ? 118px : cap-content.preferred-width;
+}
+
+// 数值框：100 宽、数值右对齐（原版 .setting-row input[type=number]）。
+export component NumberBox inherits Rectangle {
+    in property <string> value: "";
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 100px;
+    height: 36px;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: ta.has-hover && root.enabled ? Theme.border : Theme.hairline;
+    background: Theme.select-bg;
+
+    ta := TouchArea { clicked => { if (root.enabled) { root.clicked(); } } }
+
+    Text {
+        text: root.value;
+        color: Theme.text;
+        font-size: 12px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        x: 0px;
+        width: parent.width - 11px;
+        overflow: elide;
+    }
+}
+
+// 数值输入框 + 上下微调箭头（对齐原版 input[type=number] 的步进器）：S209 交叉淡入。
+export component SpinBox inherits Rectangle {
+    in property <string> value: "";
+    in property <int> step: 500;
+    in property <bool> enabled: true;
+    in-out property <string> text: root.value;
+    callback stepped(int);
+    callback committed(string);
+
+    // 外部把真值写回（夹取后的 500 等）时同步输入框
+    changed value => { root.text = root.value; }
+
+    width: 132px;
+    height: 36px;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.gold : (ta.has-hover && root.enabled ? Theme.border : Theme.hairline);
+    background: Theme.select-bg;
+
+    ta := TouchArea { }
+    input := TextInput {
+        x: 10px;
+        y: 0px;
+        width: parent.width - 36px;
+        height: parent.height;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 12px;
+        // S209 返修：数字贴输入框左边、光标起点在首个数字之前。
+        // 此前是 right——数字被推到框最右，点进去光标却落在最前面数字的左侧，
+        // 看起来像「光标在数字外面」。左对齐后两者一致。
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        single-line: true;
+        enabled: root.enabled;
+        accepted => { root.committed(root.text); }
+        changed has-focus => { if (!self.has-focus) { root.committed(root.text); } }
+    }
+    VerticalLayout {
+        x: parent.width - 26px;
+        y: 4px;
+        width: 22px;
+        height: parent.height - 8px;
+        spacing: 0px;
+        Rectangle {
+            height: parent.height / 2;
+            border-radius: 4px;
+            background: up-ta.has-hover && root.enabled ? Theme.bg-hover : transparent;
+            up-ta := TouchArea { clicked => { if (root.enabled) { root.stepped(1); } } }
+            LucideIcon {
+                size: 11px;
+                src: @image-url("icons/chevron-up.svg");
+                tone: Theme.text-secondary;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        Rectangle {
+            height: parent.height / 2;
+            border-radius: 4px;
+            background: down-ta.has-hover && root.enabled ? Theme.bg-hover : transparent;
+            down-ta := TouchArea { clicked => { if (root.enabled) { root.stepped(-1); } } }
+            LucideIcon {
+                size: 11px;
+                src: @image-url("icons/chevron-down.svg");
+                tone: Theme.text-secondary;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+    }
+}
+
+// 自绘滑杆：4px 轨道 + 12px 圆钮，拖拽与点击都跟手（对应 input[type=range]）。
+export component BarSlider inherits Rectangle {
+    in property <float> value: 0;      // 0..1
+    in property <bool> enabled: true;
+    callback moved(float);
+
+    height: 14px;
+
+    Rectangle {
+        y: (parent.height - 4px) / 2;
+        height: 4px;
+        width: parent.width;
+        border-radius: 2px;
+        background: Theme.bg-active;
+    }
+    Rectangle {
+        x: 0px;
+        y: (parent.height - 4px) / 2;
+        height: 4px;
+        width: parent.width * (root.value < 0 ? 0 : (root.value > 1 ? 1 : root.value));
+        border-radius: 2px;
+        background: Theme.text;
+    }
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        y: (parent.height - 12px) / 2;
+        x: (parent.width - 12px) * (root.value < 0 ? 0 : (root.value > 1 ? 1 : root.value));
+        background: Theme.text;
+    }
+
+    ta := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        moved => {
+            if (root.enabled) {
+                root.moved(max(0, min(1, self.mouse-x / (self.width <= 0px ? 1px : self.width))));
+            }
+        }
+        clicked => {
+            if (root.enabled) {
+                root.moved(max(0, min(1, self.mouse-x / (self.width <= 0px ? 1px : self.width))));
+            }
+        }
+    }
+}
+
+// 自绘纵向滚动条（6px 宽、轨道透明、拇指按主题走）。
+// 原生 std-widgets ScrollView 的滚动条走 FluentPalette，应用从未设置过该调色板，
+// 深色模式下就是一条白底原生条（S189「原始滑条组件底部是白底」+ 设置/音乐库
+// 滚动条「样式很原生」）。做法：原生条用 ScrollBarPolicy.always-off 关掉，
+// 本组件叠在 ScrollView 上方自绘，点击轨道跳位、按住拖动连续滚动。
+export component SelfScrollBar inherits Rectangle {
+    // 传 ScrollView 的 content-height / height / -content-y（向下滚为正）
+    in property <length> content-size: 0px;
+    in property <length> view-size: 0px;
+    in property <length> offset: 0px;
+    // 0..1：期望滚动到的比例（调用方换算成 content-y）
+    callback seek(float);
+
+    // 高度由调用方给（组件根拿不到 parent），默认给个兜底
+    width: 6px;
+    height: 120px;
+    background: transparent;
+
+    property <length> thumb-h: root.content-size > 0px
+        ? max(28px, root.height * (root.view-size / root.content-size))
+        : root.height;
+    property <length> max-off: max(0px, root.content-size - root.view-size);
+    property <length> travel: max(0px, root.height - root.thumb-h);
+    property <float> ratio: root.max-off <= 0px ? 0 : clamp(root.offset / root.max-off, 0, 1);
+
+    Rectangle {
+        y: root.travel * root.ratio;
+        width: 6px;
+        height: root.thumb-h;
+        border-radius: 3px;
+        background: ta.pressed
+            ? (Theme.dark ? #ffffff55 : #1d243057)
+            : (Theme.dark ? #ffffff2e : #1d243033);
+    }
+
+    ta := TouchArea {
+        width: parent.width + 6px;
+        x: -6px;
+        height: parent.height;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.seek(clamp((self.mouse-y - root.thumb-h / 2) / max(root.travel, 1px), 0, 1));
+                EventResult.accept
+            } else {
+                EventResult.reject
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.seek(clamp((self.mouse-y - root.thumb-h / 2) / max(root.travel, 1px), 0, 1));
+            }
+        }
+    }
+}

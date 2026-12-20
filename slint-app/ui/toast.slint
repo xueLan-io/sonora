@@ -1,0 +1,175 @@
+// SONORA 声屿 — 提示条队列（对应 app/js/toast-model.js + #toast-dock）。
+// 口径同原版：同时最多 4 条可见、同 kind + 同前缀合并为一条带 ×N、
+// 超出折叠成「还有 N 条」（点击展开 backlog：活动 + 历史最多 20 条）、
+// 信息 3.2s / 错误 8s 自动过期。队列策略在 Rust（main.rs 的 ToastQueueState），
+// 这里只排版：右下角浮在播放条上方，每行卡片 + 复制按钮。
+import { Theme, LucideIcon } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct ToastRow {
+    seq: int,
+    text: string,
+    count: int,
+    kind: string,
+}
+
+component ToastCard inherits Rectangle {
+    // 注意：不能叫 `row`——重复元素在布局里会拿到内置的 `row` 属性，改名 info
+    in property <ToastRow> info;
+    in property <bool> reduce-motion: false;
+    callback dismiss(int);
+    callback copy-row(int);
+
+    // 宽度固定 440px 与 dock 一致，不再按文本自适应；dock 靠 self.width
+    // 锚定右下角，卡片再自适应会让 dock 宽度不确定、重演被顶到左侧的问题（#01）。
+    // 注：组件顶层拿不到 parent，故直接用常量而非 parent.width。
+    width: 440px;
+    height: body.preferred-height;
+    background: Theme.bg-elevated;
+    border-width: 1px;
+    // 错误行红描边（原版 .toast.error）
+    border-color: info.kind == "error" ? Theme.danger : Theme.border;
+    border-radius: Theme.radius-m;
+    opacity: shown ? 1 : 0;
+    property <bool> shown: false;
+    animate opacity { duration: reduce-motion ? 0ms : 180ms; }
+    // 挂载即淡入
+    init => { shown = true; }
+
+    body := HorizontalLayout {
+        padding: 12px;
+        padding-left: 16px;
+        padding-right: 8px;
+        spacing: 8px;
+        // 错误行左侧红条
+        Rectangle {
+            width: 3px;
+            border-radius: 2px;
+            background: root.info.kind == "error" ? Theme.danger : transparent;
+        }
+        Text {
+            text: root.info.text;
+            color: Theme.text;
+            font-size: 13px;
+            font-family: Theme.font-face;
+            wrap: word-wrap;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        // 同类合并计数 ×N（count ≥ 2 才显示）
+        if root.info.count >= 2 : Text {
+            text: "×" + root.info.count;
+            color: Theme.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        // 复制按钮（原版 .toast-copy）
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: Theme.radius-xs;
+            background: cpt.has-hover ? Theme.bg-hover : transparent;
+            cpt := TouchArea { clicked => { root.copy-row(root.info.seq); } }
+            LucideIcon {
+                size: 13px;
+                src: @image-url("icons/copy.svg");
+                tone: Theme.text-muted;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        // 关闭 ×：活动区允许手动提前清掉一条
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: Theme.radius-xs;
+            background: cls.has-hover ? Theme.bg-hover : transparent;
+            cls := TouchArea { clicked => { root.dismiss(root.info.seq); } }
+            LucideIcon {
+                size: 13px;
+                src: @image-url("icons/x.svg");
+                tone: Theme.text-muted;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+    }
+}
+
+export component ToastDock inherits Rectangle {
+    in property <[ToastRow]> rows;
+    in property <int> folded: 0;
+    in property <bool> panel-open: false;
+    in property <[ToastRow]> backlog;
+    in property <bool> reduce-motion: false;
+    callback toggle-panel();
+    callback dismiss(int);
+    callback copy-row(int);
+
+    background: transparent;
+    // 必须给显式宽度：Rectangle 直属窗口时默认拉伸到父宽，导致 AppWindow 里
+    // x = root.width - self.width - 20 ≈ -20，提示条被顶到左侧中部（#01）。
+    // 440px 与 ToastCard 上限一致，卡片填满 dock 宽度即可稳定锚定右下。
+    width: 440px;
+
+    VerticalLayout {
+        alignment: end;
+        spacing: 8px;
+
+        // 面板展开：backlog 列表（活动 + 历史，新的在前，最多 20 条）
+        if root.panel-open : Rectangle {
+            height: Math.min(420px, backlog-scroll.preferred-height + 2px);
+            border-radius: Theme.radius-m;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.border;
+            clip: true;
+            backlog-scroll := ScrollView {
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 4px;
+                    for it in root.backlog : ToastCard {
+                        info: it;
+                        reduce-motion: root.reduce-motion;
+                        dismiss(seq) => { root.dismiss(seq); }
+                        copy-row(seq) => { root.copy-row(seq); }
+                    }
+                    if root.backlog.length == 0 : Text {
+                        text: "暂无记录";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // 活动条目：后 4 条可见（新的在最下）
+        for it in root.rows : ToastCard {
+            info: it;
+            reduce-motion: root.reduce-motion;
+            dismiss(seq) => { root.dismiss(seq); }
+            copy-row(seq) => { root.copy-row(seq); }
+        }
+
+        // 折叠条（原版 #toast-backlog）：「还有 N 条」/ 展开时「收起历史」
+        if root.folded > 0 || root.panel-open : Rectangle {
+            width: pill.preferred-width + 20px;
+            height: 26px;
+            border-radius: 13px;
+            background: Theme.bg-elevated;
+            border-width: 1px;
+            border-color: Theme.border;
+            pill-ta := TouchArea { clicked => { root.toggle-panel(); } }
+            pill := Text {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                text: root.panel-open ? "收起历史"
+                    : "还有 " + root.folded + " 条";
+                color: Theme.text-secondary;
+                font-size: 12px;
+            }
+        }
+    }
+}

@@ -1,0 +1,107 @@
+// 队列「更多」菜单：四项，对应原版 #queue-more（player-queue.js 的 openQueueMenu）。
+// S105：使用窗口内非模态浮层，菜单外的滚轮继续交给底层队列。
+// 全局 QueueMenuCtl 负责定位、显隐与状态写回。
+import { Theme, LucideIcon } from "theme.slint";
+
+export global QueueMenuCtl {
+    in-out property <bool> menu-open: false;
+    // 菜单定位（Rust 写回，GetCursorPos → 窗口坐标）
+    in-out property <length> menu-x: 0px;
+    in-out property <length> menu-y: 0px;
+    // 菜单项禁用/文案状态（Rust 每次 tick 写回）
+    in-out property <int> undo-seconds: 0;
+    in-out property <bool> can-clear: false;
+    in-out property <bool> editing: false;
+
+    // 触发（更多按钮 → Rust 记住定位并弹层）
+    callback open();
+
+    // 四项动作（Rust 实现）
+    callback locate();
+    callback toggle-edit();
+    callback undo();
+    callback clear();
+}
+
+component MenuRow inherits Rectangle {
+    in property <image> image;
+    in property <string> label;
+    in property <bool> disabled: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Theme.radius-s;
+    background: !root.disabled && ta.has-hover ? Theme.bg-hover : transparent;
+
+    ta := TouchArea {
+        enabled: !root.disabled;
+        clicked => { QueueMenuCtl.menu-open = false; root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 9px;
+        cross-axis-alignment: center;
+
+        LucideIcon {
+            src: root.image;
+            size: 16px;
+            tone: root.danger ? Theme.danger
+                : root.disabled ? Theme.text-muted : Theme.text-secondary;
+        }
+        Text {
+            text: root.label;
+            font-size: 13px;
+            color: root.danger ? Theme.danger
+                : root.disabled ? Theme.text-muted : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component QueueMenu inherits Rectangle {
+    width: 214px;
+    height: 154px;
+    // 阻止点菜单内部空白时穿透到队列，菜单外不捕获滚轮。
+    TouchArea { scroll-event(event) => { EventResult.accept } }
+
+    Rectangle {
+        // 高度：padding 10 + 四行 144 = 154
+        width: 214px;
+        height: 154px;
+        border-radius: Theme.radius-m;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.hairline;
+
+        VerticalLayout {
+            padding: 5px;
+
+            MenuRow {
+                image: @image-url("icons/locate-fixed.svg");
+                label: "回到当前歌曲";
+                clicked => { QueueMenuCtl.locate(); }
+            }
+            MenuRow {
+                image: @image-url("icons/list-checks.svg");
+                label: QueueMenuCtl.editing ? "结束批量编排" : "批量选择与编排";
+                clicked => { QueueMenuCtl.toggle-edit(); }
+            }
+            MenuRow {
+                image: @image-url("icons/rotate-cw.svg");
+                label: QueueMenuCtl.undo-seconds > 0
+                    ? "撤销移除 · " + QueueMenuCtl.undo-seconds + "s" : "撤销移除";
+                disabled: QueueMenuCtl.undo-seconds == 0;
+                clicked => { QueueMenuCtl.undo(); }
+            }
+            MenuRow {
+                image: @image-url("icons/trash-2.svg");
+                label: "清空队列（保留当前）";
+                disabled: !QueueMenuCtl.can-clear;
+                danger: true;
+                clicked => { QueueMenuCtl.clear(); }
+            }
+        }
+    }
+}

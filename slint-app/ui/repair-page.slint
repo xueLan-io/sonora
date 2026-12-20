@@ -1,0 +1,510 @@
+// 失效检查与修复页（原版 index.html:192-209 + repair.js）。
+// S115：恢复原版「上下两区」——失效歌曲检查 / 库整理与清理两张设置卡上下排布，
+// 首屏可见失效复查、选目录、整理扫描与清理入口；空库显示说明、有结果再展开列表；
+// 统计收成一行指标注（不再用四张大统计卡挤占空间）。
+// 数据全部由 Rust 侧算好下发（与 src-tauri commands 的 repair 同口径）。
+import { Theme, LucideIcon, GhostButton } from "theme.slint";
+
+export struct RepairRowItem {
+    id: string,
+    title: string,
+    original-path: string,
+    new-path: string,
+    // 0 = missing（待修复）/ 1 = repaired（已修复）/ 2 = failed（未匹配）
+    status: int,
+    reason: string,
+    selected: bool,
+}
+
+// 库整理报告的一行（原版 tidyLibrary 的「保留 / 清理 / 原因」）
+export struct TidyRowItem {
+    kind: string,
+    title: string,
+    keep-path: string,
+    drop-path: string,
+    quality: string,
+    // pending / merged / recycled / failed / skipped / reported
+    status: string,
+    reason: string,
+}
+
+// 设置卡（原版 .settings-card）：标题行 + @children 内容
+component RepairCard inherits Rectangle {
+    in property <string> title;
+    in property <image> icon;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    background: Theme.bg-elevated;
+    clip: true;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            height: 24px;
+            spacing: 9px;
+            LucideIcon {
+                size: 16px;
+                src: root.icon;
+                tone: Theme.text-secondary;
+                y: (parent.height - self.height) / 2;
+            }
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        @children
+    }
+}
+
+// card-note：圆问号 + 一句说明（原版 .card-note）
+component CardNote inherits Rectangle {
+    in property <string> text;
+    height: note-txt.preferred-height + 4px;
+    HorizontalLayout {
+        spacing: 8px;
+        LucideIcon {
+            size: 13px;
+            src: @image-url("icons/circle-help.svg");
+            tone: Theme.text-muted;
+            y: 3px;
+        }
+        note-txt := Text {
+            text: root.text;
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+            vertical-alignment: top;
+        }
+    }
+}
+
+component StatusBadge inherits Rectangle {    in property <int> status: 0;
+    width: badge-txt.preferred-width + 16px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.status == 1
+        ? (Theme.dark ? #1d3a2a : #d8f0e0)
+        : root.status == 2
+            ? (Theme.dark ? #3a1d1d : #f7dcdc)
+            : (Theme.dark ? #2d2d2d : #e5eaf2);
+    badge-txt := Text {
+        text: root.status == 1 ? "已修复" : root.status == 2 ? "未匹配" : "待修复";
+        color: root.status == 1 ? Theme.signal-green : root.status == 2 ? Theme.danger : Theme.text-secondary;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+export component RepairPage inherits Rectangle {
+    in property <[RepairRowItem]> rows;
+    // 概览指标（有扫描结果时才显示一行指标注）
+    in property <int> scanned: 0;
+    in property <int> missing: 0;
+    in property <int> matched: 0;
+    in property <int> failed: 0;
+    in property <int> selected: 0;
+    in property <string> progress-text: "";
+    // 是否有整理报告可展示
+    in property <string> tidy-status: "";
+    // 整理（tidy）报告
+    in property <[TidyRowItem]> tidy-rows;
+    in property <string> tidy-summary: "";
+    // 0 = 无报告 / 1 = 已出报告（待执行）/ 2 = 已执行完毕
+    in property <int> tidy-stage: 0;
+    in property <bool> tidy-running: false;
+
+    callback back();
+    callback recheck();
+    callback pick-folder();     // 选择文件夹并批量修复
+    callback toggle-row(string);
+    callback select-all-missing();
+    callback relocate-one(string);
+    callback tidy-scan();
+    callback tidy-execute();
+    callback tidy-cancel();
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 28px;
+        padding-right: 28px;
+        padding-top: 6px;
+        spacing: 14px;
+
+        // 返回行
+        HorizontalLayout {
+            height: 40px;
+            alignment: start;
+            cross-axis-alignment: center;
+            spacing: 12px;
+            back-btn := Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: Theme.radius-s;
+                background: back-ta.has-hover ? Theme.bg-hover : transparent;
+                back-ta := TouchArea { clicked => { root.back(); } }
+                LucideIcon {
+                    size: 19px;
+                    src: @image-url("icons/arrow-left.svg");
+                    tone: Theme.text-secondary;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            Text { text: "音乐库"; color: Theme.text-muted; font-size: 11px; vertical-alignment: center; }
+        }
+
+        // 页头：标题 + 动作（原版 view-header）
+        HorizontalLayout {
+            height: 44px;
+            alignment: space-between;
+            cross-axis-alignment: center;
+            Text { text: "失效检查与修复"; color: Theme.text; font-size: 22px; font-weight: 600; }
+            HorizontalLayout {
+                spacing: 9px;
+                cross-axis-alignment: center;
+                GhostButton { label: "重新检查"; width: 92px; clicked => { root.recheck(); } }
+                GhostButton { label: "选择文件夹并批量修复"; width: 158px; primary: true; clicked => { root.pick-folder(); } }
+            }
+        }
+
+        // ── 卡一：失效歌曲检查 ──────────────────────────────
+        RepairCard {
+            title: "失效歌曲检查";
+            icon: @image-url("icons/folder-search.svg");
+            vertical-stretch: root.rows.length > 0 || root.tidy-rows.length == 0 ? 1 : 0;
+
+            CardNote { text: "文件移动或改名后，在这里重新匹配；没有备份时也可以单曲重新定位。"; }
+
+            // 状态 / 进度说明（原版 #repair-summary 的 card-note 文案）
+            if root.progress-text != "" : HorizontalLayout {
+                spacing: 8px;
+                LucideIcon {
+                    size: 13px;
+                    src: @image-url("icons/circle-help.svg");
+                    tone: Theme.text-muted;
+                    y: 2px;
+                }
+                Text {
+                    text: root.progress-text;
+                    color: Theme.text-secondary;
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+
+            // 保留必要统计：扫描过才有（原版 repair-metrics 收成一行注）
+            if root.scanned > 0 : Text {
+                text: "扫描文件 " + root.scanned + " · 原失效 " + root.missing
+                    + " · 已修复 " + root.matched + " · 未匹配 " + root.failed;
+                color: Theme.text-muted;
+                font-size: 11px;
+                font-family: Theme.mono-face;
+            }
+
+            // 报告区：空库显示说明；有结果展开列表（含全选待修复工具条）
+            if root.rows.length == 0 : Rectangle {
+                height: 108px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Text {
+                        text: "没有失效歌曲";
+                        color: Theme.text;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "文件移动、重命名或删除后，可在此重新检查并批量修复。";
+                        color: Theme.text-muted;
+                        font-size: 11.5px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+            if root.rows.length > 0 : Rectangle {
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    height: 34px;
+                    alignment: start;
+                    cross-axis-alignment: center;
+                    spacing: 10px;
+                    GhostButton { label: "全选待修复"; width: 108px; clicked => { root.select-all-missing(); } }
+                    Text {
+                        text: "已选 " + root.selected + " 项";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if root.rows.length > 0 : Rectangle {
+                vertical-stretch: 4;
+                border-radius: Theme.radius-s;
+                border-width: 1px;
+                border-color: Theme.hairline;
+                background: Theme.dark ? #ffffff06 : #00000005;
+                clip: true;
+
+                VerticalLayout {
+                    // 表头
+                    Rectangle {
+                        height: 32px;
+                        background: Theme.panel;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 12px;
+                            cross-axis-alignment: center;
+                            Text { text: "状态"; width: 70px; color: Theme.text-muted; font-size: 11px; }
+                            Text { text: "标题"; width: 220px; color: Theme.text-muted; font-size: 11px; }
+                            Text { text: "原路径 / 新路径"; horizontal-stretch: 1; color: Theme.text-muted; font-size: 11px; }
+                            Text { text: "操作"; width: 60px; color: Theme.text-muted; font-size: 11px; horizontal-alignment: center; }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.hairline; }
+
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-width: parent.width;
+                        content-height: rows-inner.preferred-height;
+
+                        rows-inner := VerticalLayout {
+                            for r in root.rows : Rectangle {
+                                height: 52px;
+                                background: row-ta.has-hover ? Theme.bg-hover : transparent;
+                                row-ta := TouchArea { clicked => { root.toggle-row(r.id); } }
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 12px;
+                                    cross-axis-alignment: center;
+                                    StatusBadge { status: r.status; width: 70px; }
+                                    Text {
+                                        text: r.title;
+                                        width: 220px;
+                                        color: Theme.text;
+                                        font-size: 12.5px;
+                                        overflow: elide;
+                                        wrap: no-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        alignment: center;
+                                        Text {
+                                            text: r.original-path;
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                            wrap: no-wrap;
+                                        }
+                                        Text {
+                                            text: r.status == 1 ? r.new-path : (r.reason == "" ? r.new-path : r.reason);
+                                            color: r.status == 1 ? Theme.signal-green : Theme.text-secondary;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                            wrap: no-wrap;
+                                        }
+                                    }
+                                    // 单行定位按钮（仅待修复行）
+                                    if r.status == 0 : Rectangle {
+                                        width: 56px;
+                                        height: 28px;
+                                        border-radius: Theme.radius-s;
+                                        border-width: 1px;
+                                        border-color: relocate-ta.has-hover ? Theme.border : Theme.hairline;
+                                        relocate-ta := TouchArea { clicked => { root.relocate-one(r.id); } }
+                                        Text {
+                                            text: "定位";
+                                            color: Theme.text;
+                                            font-size: 11.5px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            x: 0px;
+                                            width: parent.width;
+                                            height: parent.height;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 卡二：库整理与清理 ──────────────────────────────
+        RepairCard {
+            title: "库整理与清理";
+            icon: @image-url("icons/sparkles.svg");
+
+            CardNote {
+                text: "按标题、歌手、专辑和时长识别同一首歌。只保留音质最高的一版，重复文件与已验证的加密源移入回收站，可恢复。先看报告，再执行。";
+            }
+
+            // 整理步骤：入口按钮组（原版 control-cluster）
+            HorizontalLayout {
+                height: 34px;
+                spacing: 9px;
+                cross-axis-alignment: center;
+                HorizontalLayout {
+                    spacing: 7px;
+                    cross-axis-alignment: center;
+                    LucideIcon {
+                        size: 14px;
+                        src: @image-url("icons/list-checks.svg");
+                        tone: Theme.text-secondary;
+                    }
+                    Text {
+                        text: "整理步骤";
+                        color: Theme.text-secondary;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                    }
+                }
+                GhostButton {
+                    label: "生成报告";
+                    width: 96px;
+                    enabled: !root.tidy-running;
+                    clicked => { root.tidy-scan(); }
+                }
+                GhostButton {
+                    label: "执行合并与清理";
+                    width: 130px;
+                    primary: true;
+                    enabled: root.tidy-stage == 1 && !root.tidy-running;
+                    clicked => { root.tidy-execute(); }
+                }
+                if root.tidy-running : GhostButton {
+                    label: "取消";
+                    width: 72px;
+                    danger: true;
+                    clicked => { root.tidy-cancel(); }
+                }
+            }
+
+            // 整理状态说明（原版 #tidy-summary）
+            if root.tidy-summary != "" : Text {
+                text: root.tidy-summary;
+                color: Theme.text-secondary;
+                font-size: 11.5px;
+                wrap: word-wrap;
+            }
+            if root.tidy-status != "" : Text {
+                text: root.tidy-status;
+                color: Theme.text-muted;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+
+            // 整理报告行表：有报告才展开
+            if root.tidy-rows.length > 0 : Rectangle {
+                height: 200px;
+                border-radius: Theme.radius-s;
+                border-width: 1px;
+                border-color: Theme.hairline;
+                background: Theme.dark ? #ffffff06 : #00000005;
+                clip: true;
+
+                VerticalLayout {
+                    Rectangle {
+                        height: 30px;
+                        background: Theme.panel;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 10px;
+                            cross-axis-alignment: center;
+                            Text { text: "类型"; width: 62px; color: Theme.text-muted; font-size: 11px; }
+                            Text { text: "标题"; width: 180px; color: Theme.text-muted; font-size: 11px; }
+                            Text { text: "保留 / 清理"; horizontal-stretch: 1; color: Theme.text-muted; font-size: 11px; }
+                            Text { text: "状态"; width: 66px; color: Theme.text-muted; font-size: 11px; }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Theme.hairline; }
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-width: parent.width;
+                        content-height: tidy-body.preferred-height;
+                        tidy-body := VerticalLayout {
+                            for row in root.tidy-rows : Rectangle {
+                                height: 44px;
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 10px;
+                                    cross-axis-alignment: center;
+                                    Text {
+                                        text: row.kind;
+                                        width: 62px;
+                                        color: Theme.text-secondary;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: row.title;
+                                        width: 180px;
+                                        color: Theme.text;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        wrap: no-wrap;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 1px;
+                                        alignment: center;
+                                        Text {
+                                            text: row.keep-path;
+                                            color: Theme.signal-green;
+                                            font-size: 10.5px;
+                                            overflow: elide;
+                                            wrap: no-wrap;
+                                        }
+                                        Text {
+                                            text: row.drop-path == "" ? row.quality : row.drop-path;
+                                            color: Theme.text-muted;
+                                            font-size: 10.5px;
+                                            overflow: elide;
+                                            wrap: no-wrap;
+                                        }
+                                        if row.reason != "" : Text {
+                                            text: row.reason;
+                                            color: Theme.text-muted;
+                                            font-size: 10px;
+                                            overflow: elide;
+                                            wrap: no-wrap;
+                                        }
+                                    }
+                                    Text {
+                                        text: row.status;
+                                        width: 66px;
+                                        color: row.status == "recycled" || row.status == "merged"
+                                            ? Theme.signal-green
+                                            : row.status == "failed" ? Theme.danger : Theme.text-secondary;
+                                        font-size: 10.5px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,244 @@
+// SONORA 声屿 — Slint 设计令牌
+// 直接对应 app/styles.css 的 :root / html[data-theme="light"] 变量，
+// 迁移期间任何颜色都必须从这里取，禁止在页面内硬编码。
+
+export global Theme {
+    in-out property <bool> dark: true;
+    in-out property <bool> playing: false;
+    // 与设置项 reduce_motion 同源：给没有自身 reduce-motion 属性的子页/控件统一判定，
+    // 由 AppWindow 的 changed handler 同步（shell.009）。
+    in-out property <bool> reduce-motion: false;
+
+    // 面板与文字
+    out property <color> bg: dark ? #141414 : #eef1f6;
+    out property <color> bg-elevated: dark ? #1e1e1e : #ffffff;
+    out property <color> bg-hover: dark ? #2d2d2d : #e5eaf2;
+    out property <color> bg-active: dark ? #333333 : #dbe2ee;
+    out property <color> border: dark ? #3a3a3a : #d9e0ec;
+    out property <color> line: dark ? #2a2a2a : #e3e8f1;
+    out property <color> text: dark ? #e0e0e0 : #1d2430;
+    out property <color> text-secondary: dark ? #a1a1a1 : #5b6575;
+    out property <color> text-muted: dark ? #909090 : #78818f;
+    out property <color> control: dark ? #707070 : #737d8c;
+    out property <color> primary: dark ? #d5d5d5 : #343d4d;
+    out property <color> on-primary: dark ? #252525 : #f4f6fa;
+    out property <color> danger: dark ? #d8a2a2 : #9a4141;
+    // 收藏、进度与播放标识共用中性色；收藏状态用实心/空心区分。
+    out property <color> playback: dark ? #f5f5f5 : #212121;
+    out property <color> favorite: playback;
+
+    // 形状
+    out property <length> radius-xs: 4px;
+    out property <length> radius-s: 6px;
+    out property <length> radius-m: 10px;
+    out property <length> radius-l: 14px;
+
+    // 布局档位（styles.css）
+    out property <length> player-h: 92px;
+    out property <length> titlebar-h: 36px;
+    // 原版 --sidebar-w：默认 200px，@media(max-width:1100px) 降为 176px。
+    // 由 AppWindow 按窗口宽度同步（见 app-window.slint 的 changed width）。
+    in-out property <length> sidebar-w: 200px;
+
+    // 字体
+    // 原版 --font: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif：
+    // 英文/数字走 Segoe UI，中文落到微软雅黑。Slint 的 font-family 支持同款 fallback 链。
+    out property <string> font-face: "Segoe UI, Microsoft YaHei, Microsoft YaHei UI, sans-serif";
+    out property <string> mono-face: "Consolas";
+    out property <string> icon-face: "Segoe Fluent Icons";
+
+    // 动效（design-system.css 2026-12-08 令牌）
+    out property <duration> dur-flick: 110ms;
+    out property <duration> dur-micro: 140ms;
+    out property <duration> dur-std: 220ms;
+    out property <duration> dur-enter: 260ms;
+    out property <duration> dur-page: 280ms;
+
+    // 常用组合
+    out property <color> hairline: dark ? #ffffff14 : #1d24301c;
+
+    // 设置页二级表面：对应 CSS 里那些 color-mix(in srgb, var(--bg) N%, transparent)
+    // 叠在 --ui-surface 上的结果，这里直接落成定值，避免页面里再算混色。
+    out property <color> panel: dark ? #1a1a1a : #f5f7fb;      // .signal-strip / .card-note / .control-cluster / .scan-policy
+    out property <color> chip: dark ? #282828 : #eceff5;       // 格式标签、能力药丸
+    out property <color> select-bg: dark ? #1e1e1e : #ffffff;  // 下拉/输入框底色（与卡片同色，只靠描边区分）
+    // WASAPI 金属卡：暗钢拉丝 + 细金点缀（card-design.css #view-settings .metal-card）
+    out property <color> metal-top: dark ? #3d444b : #f5f7fa;
+    out property <color> metal-mid: dark ? #2a3036 : #dce1e9;
+    out property <color> metal-low: dark ? #363d44 : #e9eef4;
+    out property <color> metal-bottom: dark ? #252a2f : #d5dae3;
+    out property <color> metal-text: dark ? #edeef0 : #2c333d;
+    out property <color> gold: dark ? #c9ab6d : #8a7138;
+    out property <color> gold-lit: dark ? #e6c98f : #b18f4d;
+    out property <color> signal-green: dark ? #6fb58a : #3f7d5c;
+}
+
+// 行内图标：统一走图标字体，避免为每个图标重画 Path
+export component Glyph inherits Text {
+    in property <string> glyph: "";
+    in property <length> size: 14px;
+    in property <color> tone: Theme.text;
+    text: root.glyph;
+    font-size: root.size;
+    color: root.tone;
+    font-family: Theme.icon-face;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+    width: root.size * 1.35;
+    height: root.size * 1.35;
+}
+
+// Lucide 线性图标：与原版同源（app/icons/lucide.svg 里的 symbol 导成独立 svg，
+// 24 视框、stroke 2、圆头圆角）。走 Image + colorize 着色，避免 Path 在不同容器里
+// 尺寸/基线算错（Path 的 viewbox 缩放对布局不透明，实测会缩到角上）。
+// 用法：LucideIcon { size: 16px; src: @image-url("icons/play.svg"); tone: Theme.text; }
+export component LucideIcon inherits Image {
+    in property <length> size: 16px;
+    in property <color> tone: Theme.text-secondary;
+    in property <image> src;
+
+    width: root.size;
+    height: root.size;
+    source: root.src;
+    colorize: root.tone;
+    image-fit: ImageFit.contain;
+}
+
+// 音质徽章：直接用原版 app/icons/quality/audio/*.svg（24 视框，框体 19×13、
+// A2.5 圆角、内嵌 <text>）。原版渲染时传 size=20，列表与播放条共用。
+export component QualityMark inherits Image {
+    in property <string> tier: "";
+
+    width: 20px;
+    height: 20px;
+    visible: tier != "";
+    image-fit: ImageFit.contain;
+    // 原版音质徽标是自带配色的彩色 SVG（Hi-Res 金、FLAC 蓝等），
+    // 之前 colorize: Theme.playback 把整张图刷成单色，token 用错了。
+    colorize: transparent;
+    source:
+        tier == "hires-gold" ? @image-url("icons/quality/quality-hires-gold.svg") :
+        tier == "hires" ? @image-url("icons/quality/quality-hires.svg") :
+        tier == "mqa" ? @image-url("icons/quality/quality-mqa.svg") :
+        tier == "dsd" ? @image-url("icons/quality/quality-dsd.svg") :
+        tier == "sq" ? @image-url("icons/quality/quality-sq.svg") :
+        tier == "lossless" ? @image-url("icons/quality/quality-lossless.svg") :
+        tier == "flac" ? @image-url("icons/quality/quality-flac.svg") :
+        tier == "hq" ? @image-url("icons/quality/quality-hq.svg") :
+        @image-url("icons/quality/quality-normal.svg");
+}
+
+// 次级文字按钮（对应 .btn:not(.primary)）
+export component GhostButton inherits Rectangle {
+    in property <string> label: "";
+    in property <string> glyph: "";
+    // 行内线性图标（可选）：与 glyph 二选一，给需要 lucide 图标的弹层按钮用
+    in property <image> icon;
+    in property <bool> primary: false;
+    // 危险动作（原版 .btn.danger）：红字红描边
+    in property <bool> danger: false;
+    // 禁用态：半透明且不响应点击（原版 .btn[disabled]）
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Theme.radius-m;
+    opacity: root.enabled ? 1 : 0.45;
+    background: primary
+        ? (ta.pressed ? (Theme.dark ? #c4c4c4 : #2b3340) : Theme.primary)
+        : (ta.has-hover ? Theme.bg-hover : (Theme.dark ? #202020 : #ffffff));
+    border-width: primary ? 0px : 1px;
+    border-color: primary ? transparent : (root.danger ? Theme.danger : Theme.hairline);
+
+    ta := TouchArea {
+        clicked => { if (root.enabled) { root.clicked(); } }
+    }
+    HorizontalLayout {
+                cross-axis-alignment: center;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 7px;
+        alignment: center;
+        if root.glyph != "" : Glyph {
+            glyph: root.glyph;
+            size: 13px;
+            tone: root.primary ? Theme.on-primary : root.text-tone();
+        }
+        if root.icon.width > 0 : LucideIcon {
+            size: 15px;
+            src: root.icon;
+            tone: root.text-tone();
+        }
+        Text {
+            text: root.label;
+            color: root.text-tone();
+            font-size: 13px;
+            vertical-alignment: center;
+            visible: root.label != "";
+            // 固定宽度按钮里长标签不撑破容器（#06 歌手页 编辑简介/在线获取）。
+            overflow: elide;
+            wrap: no-wrap;
+        }
+    }
+
+    function text-tone() -> color {
+        root.primary ? Theme.on-primary : root.danger ? Theme.danger : Theme.text;
+    }
+}
+
+export component EqBars inherits Rectangle {
+    in property <bool> playing: Theme.playing;
+    in property <color> tone: Theme.playback;
+
+    width: 15px;
+    height: 13px;
+
+    // 平滑版均衡器：对齐原版 .eq-badge —— 三根条各有独立周期（860/700/1020ms），
+    // 高度在档位间用 animate ease-in-out 插值，不再一格一格硬跳（“播放动效钝钝的”根因）。
+    property <int> p1: 0;
+    property <int> p2: 1;
+    property <int> p3: 2;
+    function seq(i: int) -> float {
+        if (i == 0) { return 1.0; }
+        if (i == 1) { return 0.55; }
+        return 0.3;
+    }
+
+    Timer {
+        interval: 287ms;   // 860ms / 3
+        running: root.playing;
+        triggered => { root.p1 = Math.mod(root.p1 + 1, 3); }
+    }
+    Timer {
+        interval: 233ms;   // 700ms / 3
+        running: root.playing;
+        triggered => { root.p2 = Math.mod(root.p2 + 1, 3); }
+    }
+    Timer {
+        interval: 340ms;   // 1020ms / 3
+        running: root.playing;
+        triggered => { root.p3 = Math.mod(root.p3 + 1, 3); }
+    }
+
+    Rectangle {
+        x: 0px; width: 3px; border-radius: 1.5px; background: root.tone;
+        property <float> f: root.playing ? root.seq(parent.p1) : 0.35;
+        height: max(3px, parent.height * self.f);
+        animate height { duration: Theme.reduce-motion ? 0ms : (root.playing ? 287ms : Theme.dur-std); easing: ease-in-out; }
+        y: (parent.height - self.height) / 2;
+    }
+    Rectangle {
+        x: 6px; width: 3px; border-radius: 1.5px; background: root.tone;
+        property <float> f: root.playing ? root.seq(parent.p2) : 1.0;
+        height: max(3px, parent.height * self.f);
+        animate height { duration: Theme.reduce-motion ? 0ms : (root.playing ? 233ms : Theme.dur-std); easing: ease-in-out; }
+        y: (parent.height - self.height) / 2;
+    }
+    Rectangle {
+        x: 12px; width: 3px; border-radius: 1.5px; background: root.tone;
+        property <float> f: root.playing ? root.seq(parent.p3) : 0.6;
+        height: max(3px, parent.height * self.f);
+        animate height { duration: Theme.reduce-motion ? 0ms : (root.playing ? 340ms : Theme.dur-std); easing: ease-in-out; }
+        y: (parent.height - self.height) / 2;
+    }
+}

@@ -1,0 +1,36 @@
+// 曲目行模型：曲库 / 队列 / 列表页共用（序号与队列位置由 Rust 带下来，
+// 因为 Slint 的 for 循环拿不到下标）。
+export struct TrackRow {
+    id: string,
+    pos: int,
+    no: string,
+    title: string,
+    artist: string,
+    album: string,
+    /// 原生格式名（可选列「格式」直接显示它；原版 td.col-format）
+    format: string,
+    duration: string,
+    aux: string,
+    playing: bool,
+    cover: image,
+    badge: string,
+    /// 勾选态：曲库批量模式按曲目 id，队列批量编排按下标（两处都由 Rust 写）
+    selected: bool,
+    /// 可选列（原版 td.col-genre / col-year / col-rating）
+    genre: string,
+    year: string,
+    /// 0–5；原版 fmtRating 显示成「N / 5」
+    rating: int,
+    /// 原版 .col-title.supported：没有解码器的曲目标题变灰、不进播放队列
+    supported: bool,
+    liked: bool,
+}
+
+// 侧栏歌单行（真实歌单，从 redb 读）
+export struct PlaylistRow {
+    id: string,
+    name: string,
+    active: bool,
+    count: string,
+    cover: image,
+}

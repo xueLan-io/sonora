@@ -1,0 +1,368 @@
+// 通用控件：封面缩略图 / 下拉选择 / 快捷键编辑 / 自适应对话框外壳。
+// 封面选择器、后台控制、设置页共用；颜色和圆角一律走 Theme。
+import { Theme, LucideIcon, GhostButton } from "theme.slint";
+
+// ── CoverThumbnail：图片 / 占位 / 加载 / 失败共用一套容器 ─────────────────
+// 图标显式按容器几何居中，不依赖文字高度；图片等比裁切（ImageFit.cover），不拉伸。
+export component CoverThumbnail inherits Rectangle {
+    in property <image> source;
+    in property <bool> failed: false;
+    in property <bool> loading: false;
+    in property <length> icon-size: 26px;
+    in property <length> radius: 8px;
+    in property <color> fill: Theme.dark ? #1c1c1c : #eef1f6;
+    in property <bool> show-border: false;
+
+    background: root.fill;
+    border-radius: root.radius;
+    border-width: root.show-border ? 1px : 0px;
+    border-color: Theme.hairline;
+    clip: true;
+
+    if root.source.width > 0 : Image {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        source: root.source;
+        image-fit: ImageFit.cover;
+    }
+    if root.source.width <= 0 : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        LucideIcon {
+            width: root.icon-size;
+            height: root.icon-size;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            src: @image-url("icons/image.svg");
+            tone: root.failed ? Theme.danger : Theme.text-muted;
+            opacity: root.loading ? 0.4 : 1.0;
+        }
+    }
+}
+
+// ── SelectDropdown：真下拉的触发按钮（菜单由宿主弹层用 DropdownMenu 叠画）──
+// 触发时把绝对坐标回传给宿主，宿主在根层画菜单（不被滚动容器裁切）。
+export component SelectDropdown inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected: 0;
+    in property <bool> expanded: false;
+    in property <bool> enabled: true;
+    in property <length> box-h: 36px;
+    in property <length> radius: 8px;
+    in property <string> kind: "";
+    // kind 用于宿主分辨是哪一个下拉；x/y/w 为控件在窗口里的绝对坐标
+    callback open(string, length, length, length);
+
+    height: root.box-h;
+    border-radius: root.radius;
+    border-width: 1px;
+    border-color: root.expanded || ta.has-hover ? Theme.primary : Theme.border;
+    background: Theme.select-bg;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.enabled) {
+                root.open(root.kind, self.absolute-position.x,
+                    self.absolute-position.y + root.height, root.width);
+            }
+        }
+    }
+    Text {
+        x: 11px;
+        y: 0px;
+        width: parent.width - 34px;
+        height: parent.height;
+        text: root.selected >= 0 && root.selected < root.options.length
+            ? root.options[root.selected] : "";
+        color: Theme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    LucideIcon {
+        x: parent.width - 25px;
+        y: (parent.height - self.height) / 2;
+        size: 14px;
+        src: root.expanded ? @image-url("icons/chevron-up.svg") : @image-url("icons/chevron-down.svg");
+        tone: Theme.text-secondary;
+    }
+}
+
+// ── DropdownMenu：宿主根层叠画的下拉列表（勾选当前项 / 悬停高亮 / 键盘高亮）──
+export component DropdownMenu inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected: 0;
+    in property <int> highlighted: 0;
+    in property <length> item-h: 32px;
+    callback pick(int);
+
+    height: root.options.length * root.item-h + 12px;
+    border-radius: 10px;
+    background: Theme.bg-elevated;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: #00000080;
+    clip: true;
+
+    for opt[idx] in root.options : Rectangle {
+        x: 6px;
+        y: 6px + idx * root.item-h;
+        width: parent.width - 12px;
+        height: root.item-h;
+        border-radius: 7px;
+        background: idx == root.highlighted || row-ta.has-hover ? Theme.bg-hover : transparent;
+
+        row-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.pick(idx); }
+        }
+        if idx == root.selected : LucideIcon {
+            x: 8px;
+            y: (parent.height - self.height) / 2;
+            size: 14px;
+            src: @image-url("icons/check.svg");
+            tone: Theme.text;
+        }
+        Text {
+            x: idx == root.selected ? 30px : 12px;
+            y: 0px;
+            width: parent.width - (idx == root.selected ? 40px : 22px);
+            height: parent.height;
+            text: opt;
+            color: Theme.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// ── ShortcutEditor：快捷键一行（名称 + 键帽 + 可选的第二行提示/错误）──────
+// 默认态：右侧显示组合键；录入态：显示「请按下组合键…」+「Esc 取消」；
+// 冲突/占用：第二行显示错误；全局快捷键关闭：整行变暗并禁用编辑。
+export component ShortcutEditor inherits Rectangle {
+    in property <string> name: "";
+    in property <string> keys: "";
+    in property <bool> recording: false;
+    in property <bool> disabled: false;
+    in property <string> subtext: "";
+    in property <bool> danger: false;
+    callback pick();
+
+    height: 42px + (root.subtext == "" ? 0px : 18px);
+
+    HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 42px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.name;
+            color: root.disabled ? Theme.text-muted : Theme.text;
+            font-size: 12.5px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        Rectangle {
+            width: min(max(128px, key-text.preferred-width + 24px), root.width * 0.58);
+            height: 32px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: root.recording
+                ? Theme.primary
+                : (root.disabled ? Theme.hairline : (ta.has-hover ? Theme.primary : Theme.border));
+            background: root.recording
+                ? Theme.bg-hover
+                : (ta.has-hover && !root.disabled ? Theme.bg-hover : Theme.select-bg);
+            opacity: root.disabled && !root.recording ? 0.5 : 1.0;
+
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { if (!root.disabled) { root.pick(); } }
+            }
+            key-text := Text {
+                x: 10px;
+                y: 0px;
+                width: parent.width - 20px;
+                height: parent.height;
+                text: root.recording ? "请按下组合键…" : root.keys;
+                color: root.recording ? Theme.text : Theme.text-secondary;
+                font-size: 11px;
+                font-family: Theme.mono-face;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+    if root.subtext != "" : Text {
+        x: 0px;
+        y: 42px;
+        width: parent.width;
+        height: 18px;
+        text: root.subtext;
+        color: root.danger ? Theme.danger : Theme.text-muted;
+        font-size: 10.5px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// ── AdaptiveDialog：固定标题栏 + 固定操作栏 + 可滚动正文 ─────────────────
+// 正文自然高度由调用方显式传入 content-h（Slint 条件子树的 preferred-height 不可靠）；
+// 实测高度不够时正文滚动，标题栏和底部按钮始终可见。卡片自身尺寸由调用方给出。
+export component AdaptiveDialog inherits Rectangle {
+    in property <string> heading: "";
+    in property <length> header-h: 52px;
+    in property <length> footer-h: 64px;
+    in property <length> pad-x: 24px;
+    in property <string> cancel-label: "取消";
+    in property <string> primary-label: "确定";
+    in property <bool> primary-enabled: true;
+    in property <bool> show-reset: false;
+    in property <string> reset-label: "恢复默认";
+    in property <string> foot-left: "";
+    in property <bool> foot-info: false;
+    in property <bool> scrollable: true;
+    in property <length> content-h: 0px;
+    in property <bool> show-close: true;
+    in property <bool> show-cancel: true;
+    out property <length> body-h: root.height - root.header-h - root.footer-h;
+    callback close();
+    callback reset();
+    callback cancel();
+    callback primary();
+
+    border-radius: 14px;
+    background: Theme.bg-elevated;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 30px;
+    drop-shadow-offset-y: 12px;
+    drop-shadow-color: #00000099;
+    clip: true;
+
+    TouchArea { }
+
+    // 标题栏（固定）
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.header-h;
+        background: Theme.primary.mix(Theme.bg-elevated, 0.04);
+
+        Text {
+            x: root.pad-x;
+            y: 0px;
+            width: parent.width - root.pad-x - 56px;
+            height: parent.height;
+            text: root.heading;
+            color: Theme.text;
+            font-size: 15px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            x: parent.width - 16px - 30px;
+            y: (parent.height - 30px) / 2;
+            width: 30px;
+            height: 30px;
+            border-radius: 8px;
+            background: dlg-close.has-hover ? Theme.bg-hover : transparent;
+            visible: root.show-close;
+            dlg-close := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+            LucideIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                size: 16px;
+                src: @image-url("icons/x.svg");
+                tone: Theme.text-secondary;
+            }
+        }
+    }
+
+    // 正文（滚动视口）
+    Flickable {
+        x: 0px;
+        y: root.header-h;
+        width: parent.width;
+        height: root.body-h;
+        content-width: self.width;
+        content-height: root.scrollable ? max(self.height, root.content-h) : self.height;
+        interactive: root.scrollable && root.content-h > self.height;
+        @children
+    }
+
+    // 底部操作栏（固定）
+    Rectangle {
+        x: 0px;
+        y: parent.height - root.footer-h;
+        width: parent.width;
+        height: root.footer-h;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 1px;
+            background: Theme.hairline;
+        }
+        HorizontalLayout {
+            padding-left: root.pad-x;
+            padding-right: root.pad-x;
+            spacing: 10px;
+            cross-axis-alignment: center;
+
+            GhostButton {
+                visible: root.show-reset;
+                label: root.reset-label;
+                width: 88px;
+                height: 34px;
+                clicked => { root.reset(); }
+            }
+            if root.foot-info : LucideIcon {
+                size: 13px;
+                src: @image-url("icons/info.svg");
+                tone: Theme.text-muted;
+            }
+            Text {
+                text: root.foot-left;
+                color: Theme.text-muted;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            GhostButton {
+                visible: root.show-cancel;
+                label: root.cancel-label;
+                width: 80px;
+                height: 34px;
+                clicked => { root.cancel(); }
+            }
+            GhostButton {
+                label: root.primary-label;
+                width: 104px;
+                height: 34px;
+                primary: true;
+                enabled: root.primary-enabled;
+                clicked => { root.primary(); }
+            }
+        }
+    }
+}

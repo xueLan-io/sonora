@@ -1,0 +1,463 @@
+// 歌曲右键菜单：逐项翻译原版 app/js/ui.js showContextMenu + compactSongMenu。
+// 样式口径（app/review-fixes.css:75-90、compact-ui.css:92-93、features.css:25）：
+//   主菜单 min-width 198 / max 300 / padding 6 / radius-m；
+//   图标条 4 列 × 50px，图标 17 / 标签 10px；
+//   分隔线 1px、上下 margin 6/4、左右 4；
+//   菜单行 min-height 33px / padding 5px 9px / 图标 15px / 12px 文字 / 分段间距 7px；
+//   子菜单 min-width 190 / max 300 / padding 5，纯文字行（无图标）。
+// 弹层形态与 app-window 的 VolumePopover 统一：普通 Rectangle（不是 PopupWindow），
+// 由 if SongMenuCtl.menu-open 控制显隐，坐标在 app-window 里实时绑定 menu-x/menu-y。
+// PopupWindow 只在 show() 那一刻快照坐标、且把 hover 收进独立 ItemTree——这正是
+// 「弹层跳右下角 / hover 只刷一次 / 子菜单无响应」的根因，故整体改为普通组件。
+import { Theme, LucideIcon } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { PlaylistRow } from "track-row.slint";
+
+export global SongMenuCtl {
+    in-out property <int> page: 0;
+    // 子菜单是否真的展开：page 关闭后不清零，靠 sub-open 区分「曾展开」与「正展开」。
+    in-out property <bool> sub-open: false;
+    in-out property <bool> menu-open: false;
+    in-out property <bool> liked: false;
+    in-out property <bool> supported: true;
+    in-out property <int> rating: 0;
+    in-out property <string> rating-title: "";
+    in-out property <bool> rating-open: false;
+    // 窗口逻辑尺寸（给贴边翻转用）
+    in-out property <length> available-width: 1200px;
+    in-out property <length> available-height: 800px;
+
+    callback open(string);
+    callback inspect(string);
+    callback open-artist(string);
+    callback open-album(string);
+    in-out property <length> menu-x: 0px;
+    in-out property <length> menu-y: 0px;
+    // Slint 侧在右键事件里写入光标相对窗口的逻辑坐标（负数表示未提供，
+    // Rust 侧退回 GetCursorPos）。用事件里的坐标而不是事后再读系统光标，
+    // 避免菜单先弹出、光标位置又变化导致落点漂移。
+    in-out property <length> pointer-x: -1px;
+    in-out property <length> pointer-y: -1px;
+
+    callback play();
+    callback play-next();
+    callback enqueue();
+    callback add-to-playlist();
+    callback choose-playlist(string);
+    in-out property <[PlaylistRow]> playlists;
+    callback toggle-like();
+    callback open-rating();
+    callback set-rating(int);
+    callback copy-path();
+    callback reveal();
+    callback details();
+    callback edit-tags();
+    callback complete-cover();
+    callback download-lyrics();
+    callback import-lyrics();
+    callback export-lyrics();
+    callback relocate();
+    // 当前曲目的 MV 绑定状态：未绑定只显示「绑定 MV…」；已绑定显示 播放 / 更换 / 解除。
+    in-out property <bool> mv-bound: false;
+    in-out property <bool> mv-available: false;
+    in-out property <string> mv-title: "";
+    callback bind-mv();
+    callback play-mv();
+    callback change-mv();
+    callback unbind-mv();
+    callback remove-library();
+    callback move-up();
+    callback move-down();
+    callback remove-from-playlist();
+    callback use-as-cover();
+    callback export-diagnostics();
+    callback clip-segment();
+    callback detect-spectrum();
+    callback share-image();
+    in-out property <bool> in-playlist: false;
+    // 上移/下移可用：普通歌单 + 无搜索 + 歌单顺序（智能歌单由规则生成，不提供）
+    in-out property <bool> can-reorder: false;
+}
+
+// 图标条按钮：50px 高，17px 图标 + 10px 短标签，hover 起底。
+component MenuTile inherits Rectangle {
+    in property <image> image;
+    in property <string> label;
+    in property <bool> disabled: false;
+    in property <bool> liked: false;
+    callback clicked();
+
+    // 原版 #context-menu min-width 198：菜单总宽 198（padding 6×2 + 内宽 186）。
+    // 四格等分内宽：4×45 + 3×2 gap = 186，正好铺满（S116 收窄：之前总宽 210 偏胖）。
+    // 不能只写 horizontal-stretch：那样 Slint 按图标/文字的首选宽度收缩，
+    // 四个图标会挤在左边，hover 命中区也跟着缩水（用户反馈的「整体向左偏移」）。
+    width: 45px;
+    height: 50px;
+    border-radius: Theme.radius-s;
+    background: !root.disabled && ta.has-hover ? Theme.bg-hover : transparent;
+    animate background { duration: Theme.reduce-motion ? 0ms : 140ms; }
+
+    ta := TouchArea {
+        enabled: !root.disabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 5px;
+        // 图标必须落在「文字列」的正中：VerticalLayout 的交叉轴拉伸对定宽图标无效，
+        // 之前图标贴着 48px 格子的左边，文字却居中，看起来总是向左偏半格。
+        // 这里给图标套一层满宽容器，容器内显式居中。
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 17px;
+            LucideIcon {
+                src: root.image;
+                size: 17px;
+                x: (parent.width - self.width) / 2;
+                tone: root.liked ? Theme.favorite
+                    : root.disabled ? Theme.text-muted
+                    : ta.has-hover ? Theme.text : Theme.text-secondary;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 10px;
+            horizontal-stretch: 1;
+            color: root.disabled ? Theme.text-muted
+                : ta.has-hover ? Theme.text : Theme.text-secondary;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// 主菜单竖排行：33px 高，15px 图标 / 12px 文字，右侧箭头。
+component MenuRow inherits Rectangle {
+    in property <image> image;
+    in property <string> label;
+    in property <bool> submenu: false;
+    in property <bool> expanded: false;
+    in property <bool> danger: false;
+    in property <bool> disabled: false;
+    callback hovered();
+    callback clicked();
+
+    height: 33px;
+    border-radius: Theme.radius-s;
+    opacity: root.disabled ? 0.4 : 1;
+    // 子菜单弹出时 Slint 会把 hover 从父行收走；用 expanded 保住父行高亮
+    // （原版 .menu-item[aria-expanded="true"] 也是同样的视觉）。
+    background: (ta.has-hover || root.expanded) && !root.disabled ? Theme.bg-hover : transparent;
+    animate background { duration: Theme.reduce-motion ? 0ms : 140ms; }
+
+    ta := TouchArea {
+        enabled: !root.disabled;
+        mouse-cursor: pointer;
+        changed has-hover => { if (self.has-hover) { root.hovered(); } }
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 9px;
+        cross-axis-alignment: center;
+        LucideIcon {
+            src: root.image;
+            size: 15px;
+            tone: ta.has-hover ? Theme.text : Theme.text-muted;
+        }
+        Text {
+            text: root.label;
+            font-size: 12px;
+            color: root.danger ? Theme.danger : Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.submenu : Text {
+            text: "›";
+            font-size: 20px;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// 子菜单行：原版 context-submenu 里是无图标的 .menu-item。
+component SubRow inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+
+    height: 33px;
+    border-radius: Theme.radius-s;
+    background: ta.has-hover ? Theme.bg-hover : transparent;
+    animate background { duration: Theme.reduce-motion ? 0ms : 140ms; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Text {
+        x: 9px;
+        width: parent.width - 18px;
+        text: root.label;
+        font-size: 12px;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// 主菜单本体：普通 Rectangle，坐标由 app-window 里的 if 分支实时绑定。
+export component SongMenu inherits Rectangle {
+    // 原版每段之间 7px 留白，不画横线（图标条下那条线由 CSS 单独给）。
+    property <length> row-gap: 7px;
+    property <length> normal-h: 6px + 50px + 11px + 5 * 33px + 4 * root.row-gap + 6px;
+    property <length> playlist-h: 6px + 50px + 11px + 8 * 33px + 7 * root.row-gap + 6px;
+    property <length> sub-w: SongMenuCtl.page == 1 ? 220px : SongMenuCtl.page == 3 ? 244px : 190px;
+    property <length> sub-h: SongMenuCtl.page == 1
+        ? min(SongMenuCtl.available-height * 0.7, max(46px, min(370px, SongMenuCtl.playlists.length * 33px + 10px)))
+        : SongMenuCtl.page == 2 ? 142px
+        : SongMenuCtl.page == 3 ? min(SongMenuCtl.available-height - 16px, SongMenuCtl.mv-bound ? 406px : 340px)
+        : 120px;
+    // 贴右边界时翻到左侧展开（原版 openSubmenu 的 spine.right + width + 8 判定）。
+    property <bool> flip: SongMenuCtl.menu-x + 201px + root.sub-w > SongMenuCtl.available-width - 8px;
+    // 子菜单坐标相对主菜单根部（主菜单已在 menu-x/menu-y，这里只算增量）；
+    // 左右/上下都按窗口边界收进来，绑定实时求值，不像 PopupWindow 那样快照。
+    property <length> sub-rel-x: root.flip
+        ? max(8px - SongMenuCtl.menu-x, -root.sub-w - 3px)
+        : min(SongMenuCtl.available-width - root.sub-w - 8px - SongMenuCtl.menu-x, 201px);
+    property <length> sub-rel-y: min(
+        SongMenuCtl.page == 1 ? 107px : SongMenuCtl.page == 2 ? 147px : 187px,
+        max(0px, SongMenuCtl.available-height - SongMenuCtl.menu-y - root.sub-h - 8px));
+
+    function dismiss() {
+        SongMenuCtl.sub-open = false;
+        SongMenuCtl.menu-open = false;
+    }
+    function close-sub() { SongMenuCtl.sub-open = false; }
+    function expand(page: int) {
+        // 同一父项重复 hover 不重开子菜单（原版 openSubmenu 的 submenuParent 判定）
+        if (SongMenuCtl.sub-open && SongMenuCtl.page == page) { return; }
+        SongMenuCtl.page = page;
+        SongMenuCtl.sub-open = true;
+    }
+
+    // S116：原版 #context-menu min-width 198 / max 300，实际渲染 198 收窄定宽
+    width: 198px;
+    height: SongMenuCtl.in-playlist ? root.playlist-h : root.normal-h;
+    border-radius: Theme.radius-m;
+    background: Theme.bg-elevated;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: #00000066;
+    drop-shadow-offset-y: 8px;
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 0px;
+        HorizontalLayout {
+            height: 50px;
+            spacing: 2px;
+            MenuTile { image: @image-url("icons/play.svg"); label: "播放"; disabled: !SongMenuCtl.supported; clicked => { root.dismiss(); SongMenuCtl.play(); } }
+            MenuTile { image: @image-url("icons/skip-forward.svg"); label: "下一首"; disabled: !SongMenuCtl.supported; clicked => { root.dismiss(); SongMenuCtl.play-next(); } }
+            MenuTile { image: @image-url("icons/heart.svg"); label: "收藏"; liked: SongMenuCtl.liked; clicked => { root.dismiss(); SongMenuCtl.toggle-like(); } }
+            MenuTile { image: @image-url("icons/star.svg"); label: "评分"; clicked => { root.dismiss(); SongMenuCtl.open-rating(); } }
+        }
+        // menu-separator：margin 6px 4px 4px，中间 1px 发丝线
+        Rectangle {
+            height: 11px;
+            Rectangle { x: 4px; y: 6px; width: parent.width - 8px; height: 1px; background: Theme.hairline; }
+        }
+        VerticalLayout {
+            spacing: root.row-gap;
+            alignment: start;
+            MenuRow { image: @image-url("icons/list-music.svg"); label: "加入队列末尾"; hovered => { root.close-sub(); } clicked => { root.dismiss(); SongMenuCtl.enqueue(); } }
+            MenuRow { image: @image-url("icons/list-plus.svg"); label: "添加到歌单"; submenu: true; expanded: SongMenuCtl.sub-open && SongMenuCtl.page == 1; hovered => { root.expand(1); } clicked => { root.expand(1); } }
+            if SongMenuCtl.in-playlist : MenuRow {
+                image: @image-url("icons/image.svg"); label: "用作歌单封面";
+                hovered => { root.close-sub(); } clicked => { root.dismiss(); SongMenuCtl.use-as-cover(); }
+            }
+            if SongMenuCtl.can-reorder : MenuRow {
+                image: @image-url("icons/arrow-up.svg"); label: "上移";
+                hovered => { root.close-sub(); } clicked => { root.dismiss(); SongMenuCtl.move-up(); }
+            }
+            if SongMenuCtl.can-reorder : MenuRow {
+                image: @image-url("icons/arrow-down.svg"); label: "下移";
+                hovered => { root.close-sub(); } clicked => { root.dismiss(); SongMenuCtl.move-down(); }
+            }
+            MenuRow { image: @image-url("icons/file-text.svg"); label: "歌曲信息"; submenu: true; expanded: SongMenuCtl.sub-open && SongMenuCtl.page == 2; hovered => { root.expand(2); } clicked => { root.expand(2); } }
+            MenuRow { image: @image-url("icons/folder-open.svg"); label: "文件与歌词"; submenu: true; expanded: SongMenuCtl.sub-open && SongMenuCtl.page == 3; hovered => { root.expand(3); } clicked => { root.expand(3); } }
+            MenuRow {
+                image: @image-url("icons/trash-2.svg");
+                label: SongMenuCtl.in-playlist ? "从歌单移除" : "从音乐库移除…";
+                danger: true;
+                hovered => { root.close-sub(); }
+                clicked => {
+                    root.dismiss();
+                    if (SongMenuCtl.in-playlist) { SongMenuCtl.remove-from-playlist(); } else { SongMenuCtl.remove-library(); }
+                }
+            }
+        }
+    }
+
+    // 子菜单：普通 Rectangle + if 控制显隐，坐标相对主菜单实时绑定。
+    if SongMenuCtl.sub-open && SongMenuCtl.page > 0 : Rectangle {
+        x: root.sub-rel-x;
+        y: root.sub-rel-y;
+        width: root.sub-w;
+        height: root.sub-h;
+        border-radius: Theme.radius-m;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.hairline;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000066;
+        drop-shadow-offset-y: 8px;
+        ScrollView {
+            x: 5px; y: 5px;
+            width: parent.width - 10px;
+            height: parent.height - 10px;
+            content-width: self.width;
+            VerticalLayout {
+                spacing: 0px;
+                alignment: start;
+                if SongMenuCtl.page == 1 && SongMenuCtl.playlists.length == 0 : SubRow {
+                    label: "暂无可添加的普通歌单";
+                    clicked => { root.dismiss(); }
+                }
+                if SongMenuCtl.page == 1 : VerticalLayout {
+                    spacing: 0px;
+                    for playlist in SongMenuCtl.playlists : SubRow {
+                        label: playlist.name;
+                        clicked => { root.dismiss(); SongMenuCtl.choose-playlist(playlist.id); }
+                    }
+                }
+                if SongMenuCtl.page == 2 : SubRow { label: "编辑标签…"; clicked => { root.dismiss(); SongMenuCtl.edit-tags(); } }
+                if SongMenuCtl.page == 2 : SubRow { label: "补全 / 更换封面…"; clicked => { root.dismiss(); SongMenuCtl.complete-cover(); } }
+                if SongMenuCtl.page == 2 : SubRow { label: "歌曲详情与文件路径"; clicked => { root.dismiss(); SongMenuCtl.details(); } }
+                if SongMenuCtl.page == 2 : SubRow { label: "分享收听次数…"; clicked => { root.dismiss(); SongMenuCtl.share-image(); } }
+                if SongMenuCtl.page == 3 : SubRow { label: "快速下载歌词…"; clicked => { root.dismiss(); SongMenuCtl.download-lyrics(); } }
+                if SongMenuCtl.page == 3 : SubRow { label: "导出歌词…"; clicked => { root.dismiss(); SongMenuCtl.export-lyrics(); } }
+                if SongMenuCtl.page == 3 : SubRow { label: "复制完整路径"; clicked => { root.dismiss(); SongMenuCtl.copy-path(); } }
+                if SongMenuCtl.page == 3 : SubRow { label: "打开所在目录"; clicked => { root.dismiss(); SongMenuCtl.reveal(); } }
+                if SongMenuCtl.page == 3 : SubRow { label: "重新定位文件…"; clicked => { root.dismiss(); SongMenuCtl.relocate(); } }
+                if SongMenuCtl.page == 3 && !SongMenuCtl.mv-bound : SubRow { label: "绑定 MV…"; clicked => { root.dismiss(); SongMenuCtl.bind-mv(); } }
+                if SongMenuCtl.page == 3 && SongMenuCtl.mv-bound : SubRow {
+                    label: SongMenuCtl.mv-available ? "播放 MV（" + SongMenuCtl.mv-title + "）" : "播放 MV（文件已失效）";
+                    clicked => { root.dismiss(); SongMenuCtl.play-mv(); }
+                }
+                if SongMenuCtl.page == 3 && SongMenuCtl.mv-bound : SubRow { label: "更换 MV…"; clicked => { root.dismiss(); SongMenuCtl.change-mv(); } }
+                if SongMenuCtl.page == 3 && SongMenuCtl.mv-bound : SubRow { label: "解除 MV 绑定"; clicked => { root.dismiss(); SongMenuCtl.unbind-mv(); } }
+                if SongMenuCtl.page == 3 : SubRow { label: "导入歌词（QRC / TTML / YRC / LRC）…"; clicked => { root.dismiss(); SongMenuCtl.import-lyrics(); } }
+                if SongMenuCtl.page == 3 : SubRow { label: "剪取片段…"; clicked => { root.dismiss(); SongMenuCtl.clip-segment(); } }
+                if SongMenuCtl.page == 3 : SubRow { label: "导出音频诊断…"; clicked => { root.dismiss(); SongMenuCtl.export-diagnostics(); } }
+                if SongMenuCtl.page == 3 : SubRow { label: "频谱 / 假无损检测…"; clicked => { root.dismiss(); SongMenuCtl.detect-spectrum(); } }
+            }
+        }
+    }
+}
+
+// 原版 openRatingDialog（song-actions.js:50-85）：独立弹窗，标题 + 曲目名 + 五星逐颗点选 + 清除评分。
+// 样式对齐原版模态：深色遮罩 + 居中圆角卡片 + 五颗等距星（可直接点任意一颗）。
+export component RatingDialog inherits Rectangle {
+    width: 380px;
+    height: 236px;
+    border-radius: 16px;
+    background: Theme.bg-elevated;
+    border-width: 1px;
+    border-color: Theme.hairline;
+    drop-shadow-blur: 34px;
+    drop-shadow-offset-y: 12px;
+    drop-shadow-color: #00000099;
+
+    property <int> hover-star: 0;
+
+    VerticalLayout {
+        padding: 22px;
+        spacing: 14px;
+        alignment: center;
+        Text {
+            text: "歌曲评分";
+            font-size: 16px;
+            font-weight: 650;
+            color: Theme.text;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: SongMenuCtl.rating-title;
+            font-size: 12px;
+            color: Theme.text-muted;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            for star in [1, 2, 3, 4, 5] : Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: 10px;
+                background: ta.has-hover ? Theme.bg-hover : transparent;
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => { if (self.has-hover) { root.hover-star = star; } }
+                    clicked => {
+                        SongMenuCtl.set-rating(SongMenuCtl.rating == star ? 0 : star);
+                        SongMenuCtl.rating-open = false;
+                    }
+                }
+                LucideIcon {
+                    src: @image-url("icons/star.svg");
+                    size: 32px;
+                    tone: star <= SongMenuCtl.rating
+                        ? Theme.gold
+                        : (star <= root.hover-star ? Theme.text-muted.mix(Theme.gold, 0.55) : Theme.text-muted);
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 14px;
+            Text {
+                text: root.hover-star > 0
+                    ? root.hover-star + " / 5"
+                    : (SongMenuCtl.rating > 0 ? "当前 " + SongMenuCtl.rating + " / 5" : "还没有评分");
+                font-size: 12px;
+                color: root.hover-star > 0 ? Theme.text : Theme.text-muted;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                width: 92px;
+                height: 34px;
+                border-radius: Theme.radius-s;
+                border-width: 1px;
+                border-color: Theme.hairline;
+                background: clear-ta.has-hover ? Theme.bg-hover : transparent;
+                clear-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { SongMenuCtl.set-rating(0); SongMenuCtl.rating-open = false; }
+                }
+                Text {
+                    text: "清除评分";
+                    font-size: 12px;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                width: 62px;
+                height: 34px;
+                border-radius: Theme.radius-s;
+                background: close-ta.has-hover ? Theme.bg-hover : transparent;
+                close-ta := TouchArea { mouse-cursor: pointer; clicked => { SongMenuCtl.rating-open = false; } }
+                Text {
+                    text: "关闭";
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

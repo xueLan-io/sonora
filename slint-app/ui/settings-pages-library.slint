@@ -1,0 +1,884 @@
+// 设置页 · 音乐库 / 插件管理 / 后台与快捷键
+import { Theme, LucideIcon } from "theme.slint";
+import { ShortcutEditor } from "common-controls.slint";
+import { ScrollView } from "std-widgets.slint";
+import { TrackRow } from "track-row.slint";
+import {
+    SettingsCard, SettingsRow, FillRow, Switch, SelectPill, ChipButton, NoteBox, CardNote,
+    SubPanel, SectionLabel, TagChip, ButtonRow, PageHeader, KeyCap, CheckBox, SelfScrollBar,
+} from "settings-controls.slint";
+
+// 监控目录行（原版 .folder-item）
+export struct FolderItem {
+    name: string,
+    path: string,
+    count: string,
+}
+
+// S220：虚线描边框（Slint 无 dashed border，按 5px 段 + 4px 缝手工铺）
+component DashedBox inherits Rectangle {
+    in property <color> dash-color: Theme.dark ? #c9ab6d88 : #8a713888;
+
+    property <int> nx: max(1, Math.ceil(self.width / 9px));
+    property <int> ny: max(1, Math.ceil(self.height / 9px));
+
+    // 上下边
+    for i in root.nx : Rectangle {
+        y: 0px;
+        x: i * 9px;
+        width: 5px;
+        height: 1px;
+        background: root.dash-color;
+    }
+    for i in root.nx : Rectangle {
+        y: parent.height - 1px;
+        x: i * 9px;
+        width: 5px;
+        height: 1px;
+        background: root.dash-color;
+    }
+    // 左右边
+    for i in root.ny : Rectangle {
+        x: 0px;
+        y: i * 9px;
+        width: 1px;
+        height: 5px;
+        background: root.dash-color;
+    }
+    for i in root.ny : Rectangle {
+        x: parent.width - 1px;
+        y: i * 9px;
+        width: 1px;
+        height: 5px;
+        background: root.dash-color;
+    }
+}
+
+export component PageLibrary inherits VerticalLayout {
+    in property <[FolderItem]> folders;
+    in property <[TrackRow]> tracks;
+    in property <string> total: "";
+    in property <string> primary-name: "音乐";
+    in property <string> primary-path: "";
+    in property <bool> auto-scan: true;
+    in property <bool> quality-merge: true;
+
+    // 被外层监控目录完全包含的目录（原版 folder-scope.js containedFolders）
+    in property <string> nested-hint: "";
+    in property <bool> nested-show: false;
+    // S217：整窗高度（由上层传入），资源管理器高度按视口 clamp，不依赖自身布局
+    in property <length> window-height: 800px;
+
+    callback set-auto-scan(bool);
+    callback set-quality-merge(bool);
+    callback add-folder();
+    callback remove-folder(string);
+    callback dismiss-nested();
+
+    spacing: 18px;
+
+    PageHeader { title: "音乐库"; subtitle: "监控文件夹、扫描与合并策略。"; }
+    Rectangle { height: 6px; }
+
+    SettingsCard {
+        heading: "音乐文件夹";
+        icon: @image-url("icons/music.svg");
+        heading-icon: true;
+
+        NoteBox { text: "左侧每张卡就是一个监控目录：路径过长时省略显示，鼠标悬停可看完整路径。"; }
+        Rectangle { height: 12px; }
+
+        // S219：扫描策略收成原版 .scan-policy 一样的紧凑底板（10px 内边距、48px 行高），
+        // 不再套 SubPanel 标题板留大片空白。
+        Rectangle {
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            background: Theme.panel;
+
+            VerticalLayout {
+                padding-left: 13px;
+                padding-right: 13px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 0px;
+
+                HorizontalLayout {
+                    height: 24px;
+                    spacing: 7px;
+                    alignment: start;
+                    LucideIcon { size: 13px; src: @image-url("icons/refresh-cw.svg"); tone: Theme.text-secondary; vertical-alignment: center; }
+                    Text { text: "扫描策略"; color: Theme.text-secondary; font-size: 11px; vertical-alignment: center; }
+                }
+                HorizontalLayout {
+                    height: 48px;
+                    spacing: 10px;
+                    cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        alignment: center;
+                        Text { text: "启动时扫描监控文件夹"; color: Theme.text; font-size: 12px; }
+                        Text { text: "下次启动生效，保留现有歌曲和歌单"; color: Theme.text-muted; font-size: 11px; }
+                    }
+                    Switch { on: root.auto-scan; toggled => { root.set-auto-scan(!root.auto-scan); } }
+                }
+                HorizontalLayout {
+                    height: 48px;
+                    spacing: 10px;
+                    cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        alignment: center;
+                        Text { text: "同曲自动按音质合并"; color: Theme.text; font-size: 12px; }
+                        Text { text: "发现同一首歌的不同版本时，库里只保留音质最高的一条；歌单、收藏与播放统计自动并入"; color: Theme.text-muted; font-size: 11px; }
+                    }
+                    Switch { on: root.quality-merge; toggled => { root.set-quality-merge(!root.quality-merge); } }
+                }
+            }
+        }
+
+        // 嵌套完全包含提示：内层目录继续监控只是重复扫描
+        if root.nested-show : Rectangle {
+            height: outer-note.preferred-height + 20px;
+            border-radius: Theme.radius-s;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            background: Theme.panel;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 10px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 9px;
+                cross-axis-alignment: start;
+                LucideIcon { size: 14px; src: @image-url("icons/info.svg"); tone: Theme.text; }
+                outer-note := Text {
+                    text: root.nested-hint;
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: Theme.radius-xs;
+                    background: nd-ta.has-hover ? Theme.bg-hover : transparent;
+                    nd-ta := TouchArea { clicked => { root.dismiss-nested(); } }
+                    LucideIcon {
+                        size: 13px;
+                        src: @image-url("icons/x.svg");
+                        tone: Theme.text-muted;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 12px; }
+
+        // S217：对齐原版 .folder-explorer——左栏 250px、列距 12px、高度 clamp(320, 56vh, 620)
+        HorizontalLayout {
+            // S226 批次构建：显式 x 断开 Slint 对卡片高度的内容↔视口双向绑定环
+            x: 0px;
+            height: min(620px, max(320px, root.window-height * 0.56));
+            spacing: 12px;
+            cross-axis-alignment: stretch;
+
+            // 左：目录卡竖排（原版 .folder-rail，190–250px）
+            VerticalLayout {
+                width: 250px;
+                spacing: 6px;
+
+                for folder in root.folders : Rectangle {
+                    height: 56px;
+                    border-radius: Theme.radius-s;
+                    border-width: 1px;
+                    border-color: fc-ta.has-hover ? Theme.gold-lit : Theme.hairline;
+                    background: fc-ta.has-hover ? Theme.bg-hover : Theme.panel;
+
+                    fc-ta := TouchArea { }
+                    HorizontalLayout {
+                        height: parent.height;
+                        padding-left: 10px;
+                        padding-right: 12px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 9px;
+                        cross-axis-alignment: center;
+
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: Theme.radius-s;
+                            background: Theme.dark ? #c9ab6d1f : #8a71381f;
+                            LucideIcon {
+                                size: 15px;
+                                src: @image-url("icons/folder-open.svg");
+                                tone: Theme.gold;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+                        VerticalLayout {
+                            vertical-stretch: 1;
+                            spacing: 2px;
+                            alignment: center;
+                            Text {
+                                text: folder.name;
+                                color: Theme.text;
+                                font-size: 12px;
+                                font-weight: 600;
+                                wrap: no-wrap;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: folder.path;
+                                color: Theme.text-muted;
+                                font-size: 10px;
+                                wrap: no-wrap;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        Rectangle {
+                            // 计数徽标（原版 .folder-count 药丸）
+                            width: count-text.preferred-width + 14px;
+                            height: 20px;
+                            border-radius: 10px;
+                            background: Theme.bg-hover;
+                            count-text := Text {
+                                text: folder.count;
+                                color: Theme.text-secondary;
+                                font-size: 10px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                width: parent.width;
+                                height: parent.height;
+                            }
+                        }
+                        // 移除
+                        rm := TouchArea {
+                            width: 22px;
+                            height: 22px;
+                            clicked => { root.remove-folder(folder.path); }
+                        }
+                        LucideIcon {
+                            size: 15px;
+                            src: @image-url("icons/x.svg");
+                            tone: rm.has-hover ? Theme.danger : Theme.text-muted;
+                        }
+                    }
+                }
+
+                // S220：添加文件夹——原版 .folder-add 是虚线描边 + 主色微底
+                Rectangle {
+                    height: 40px;
+                    border-radius: Theme.radius-s;
+                    background: Theme.dark ? #c9ab6d0a : #8a71380a;
+                    DashedBox { }
+                    HorizontalLayout {
+                        height: parent.height;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        spacing: 7px;
+                        LucideIcon { size: 15px; src: @image-url("icons/folder-plus.svg"); tone: Theme.gold; }
+                        Text { text: "添加文件夹"; color: Theme.text-secondary; font-size: 11px; vertical-alignment: center; }
+                    }
+                    add-ta := TouchArea {
+                        clicked => { root.add-folder(); }
+                    }
+                    Rectangle {
+                        // hover 反馈：整块微亮
+                        background: add-ta.has-hover ? (Theme.dark ? #c9ab6d14 : #8a713814) : transparent;
+                    }
+                }
+            }
+
+            // 右：目录概要 + 曲目预览（原版 .folder-detail，高度跟左栏同高）
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: Theme.hairline;
+                background: Theme.panel;
+
+                VerticalLayout {
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 0px;
+
+                    HorizontalLayout {
+                        height: 52px;
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+
+                        VerticalLayout {
+                            vertical-stretch: 1;
+                            spacing: 3px;
+                            alignment: center;
+                            Text {
+                                text: root.primary-name;
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 600;
+                                wrap: no-wrap;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: root.primary-path;
+                                color: Theme.text-secondary;
+                                font-size: 10.5px;
+                                wrap: no-wrap;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        Text {
+                            text: root.total;
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        ChipButton { label: "重新扫描"; icon: @image-url("icons/rotate-cw.svg"); show-icon: true; }
+                        ChipButton { label: "移除"; icon: @image-url("icons/trash-2.svg"); show-icon: true; }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.hairline; }
+
+                    // S217 / S218：曲目预览行去掉行间分割线，改悬停高亮（原版 .folder-track）
+                    // 滚动条自绘：原生条走 FluentPalette（深色模式下是白底原生条），关掉后自绘。
+                    Rectangle {
+                        vertical-stretch: 1;
+                        lib-sv := ScrollView {
+                            width: parent.width;
+                            height: parent.height;
+                            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                            VerticalLayout {
+                            spacing: 2px;
+                            for row in root.tracks : Rectangle {
+                                height: 44px;
+                                border-radius: Theme.radius-s;
+                                background: tr-ta.has-hover ? Theme.bg-hover : transparent;
+                                tr-ta := TouchArea { }
+                                HorizontalLayout {
+                                    height: parent.height;
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 10px;
+                                    cross-axis-alignment: center;
+
+                                    Rectangle {
+                                        width: 34px;
+                                        height: 34px;
+                                        border-radius: 4px;
+                                        clip: true;
+                                        background: Theme.chip;
+                                        Image {
+                                            source: row.cover;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            image-fit: ImageFit.cover;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        vertical-stretch: 1;
+                                        spacing: 2px;
+                                        alignment: center;
+                                        Text {
+                                            text: row.title;
+                                            color: Theme.text;
+                                            font-size: 12px;
+                                            wrap: no-wrap;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: row.artist;
+                                            color: Theme.text-muted;
+                                            font-size: 10px;
+                                            wrap: no-wrap;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+                                    }
+                                    Text {
+                                        text: row.duration;
+                                        color: Theme.text-secondary;
+                                        font-size: 11px;
+                                        font-family: Theme.mono-face;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                        }
+                        // 自绘滚动条
+                        SelfScrollBar {
+                            x: parent.width - 7px;
+                            y: 0px;
+                            width: 5px;
+                            height: parent.height;
+                            content-size: lib-sv.content-height;
+                            view-size: lib-sv.height;
+                            offset: -lib-sv.content-y;
+                            seek(r) => { lib-sv.content-y = -r * max(0px, lib-sv.content-height - lib-sv.height); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component PagePlugins inherits VerticalLayout {
+    in property <string> plugin-name: "sonora-plugins";
+    in property <string> plugin-meta: "v0.1.0 · ABI v2";
+    in property <string> plugin-path: "";
+    in property <string> diagnostic-text: "本次扫描没有加载失败的插件。";
+    in property <bool> plugin-present: false;
+    in property <bool> plugin-enabled: true;
+
+    callback set-plugin-enabled(bool);
+    callback import-plugin();
+    callback open-plugin-dir();
+
+    spacing: 18px;
+
+    PageHeader { title: "插件管理"; subtitle: "扩展插件的加载、开关与导入。"; }
+    Rectangle { height: 6px; }
+
+    SettingsCard {
+        heading: "扩展插件";
+        icon: @image-url("icons/puzzle.svg");
+        heading-icon: true;
+
+        NoteBox { text: "dll 放进程序目录的 plugins 文件夹即可加载；开关即时生效。"; }
+        Rectangle { height: 12px; }
+
+        // 插件实体卡（原版 .plugin-card）：只在确实检测到已加载插件时显示，
+        // 文件缺失时不再摆一个可勾选的「已启用」开关（S100）。
+        if root.plugin-present : Rectangle {
+            height: 125px;
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            background: Theme.panel;
+
+            VerticalLayout {
+                padding-top: 14px;
+                padding-bottom: 14px;
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 11px;
+
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 11px;
+                    cross-axis-alignment: center;
+
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: Theme.radius-s;
+                        background: Theme.chip;
+                        LucideIcon {
+                            size: 18px;
+                            src: @image-url("icons/puzzle.svg");
+                            tone: Theme.text;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                    VerticalLayout {
+                        vertical-stretch: 1;
+                        spacing: 3px;
+                        alignment: center;
+                        Text {
+                            text: root.plugin-name;
+                            color: Theme.text;
+                            font-size: 13px;
+                            font-weight: 600;
+                            wrap: no-wrap;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: root.plugin-meta;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            wrap: no-wrap;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    if root.plugin-present : HorizontalLayout {
+                        // 勾选 + “已启用 / 已停用”（仅在插件已加载时出现）
+                        spacing: 6px;
+                        alignment: end;
+                        width: 74px;
+                        height: 22px;
+                        CheckBox {
+                            on: root.plugin-enabled;
+                            width: 16px;
+                            height: 16px;
+                            toggled => { root.set-plugin-enabled(!root.plugin-enabled); }
+                        }
+                        Text {
+                            text: root.plugin-enabled ? "已启用" : "已停用";
+                            color: Theme.text;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 21px;
+                    spacing: 6px;
+                    TagChip { label: "歌词搜索"; mono: false; }
+                    TagChip { label: "歌词下载"; mono: false; }
+                    TagChip { label: "封面检索"; mono: false; }
+                    TagChip { label: "封面下载"; mono: false; }
+                }
+
+                HorizontalLayout {
+                    height: 18px;
+                    spacing: 7px;
+                    cross-axis-alignment: center;
+                    LucideIcon { size: 13px; src: @image-url("icons/folder-open.svg"); tone: Theme.text-muted; }
+                    Text {
+                        text: root.plugin-path;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-family: Theme.mono-face;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+
+        // 未检测到已加载插件：原版空态（.cast-empty），不显示启用勾选框。
+        if !root.plugin-present : Rectangle {
+            height: 84px;
+            border-radius: Theme.radius-m;
+            border-width: 1px;
+            border-color: Theme.hairline;
+            background: Theme.panel;
+            VerticalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 14px;
+                padding-bottom: 14px;
+                spacing: 6px;
+                alignment: center;
+                Text {
+                    text: "尚未安装扩展插件";
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                    wrap: no-wrap;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: "点「导入插件」选择 dll，或把插件放进程序目录的 plugins 文件夹后重启；缺席时在线歌词、封面与歌手信息自动降级为离线提示。";
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+
+        Rectangle { height: 12px; }
+        ButtonRow {
+            ChipButton { label: "导入插件"; icon: @image-url("icons/image-plus.svg"); show-icon: true; primary: true; clicked => { root.import-plugin(); } }
+            ChipButton { label: "打开插件目录"; icon: @image-url("icons/folder-open.svg"); show-icon: true; clicked => { root.open-plugin-dir(); } }
+        }
+    }
+
+    SettingsCard {
+        heading: "加载诊断";
+        icon: @image-url("icons/triangle-alert.svg");
+        heading-icon: true;
+
+        VerticalLayout {
+    padding-top: 4px;
+    padding-bottom: 14px;
+    Text {
+            text: root.diagnostic-text;
+            color: Theme.text;
+            font-size: 12px;
+            wrap: no-wrap;
+            overflow: elide;
+        
+    }
+}
+        NoteBox { text: "只列出被跳过的 dll 与原因；ABI 高于本程序的插件不会加载。本地播放不联网，在线查询只发生在使用歌词下载或封面修复时。"; }
+    }
+
+    SettingsCard {
+        heading: "能力与兼容";
+        icon: @image-url("icons/sparkles.svg");
+        heading-icon: true;
+
+        VerticalLayout {
+    padding-top: 4px;
+    padding-bottom: 14px;
+    Text {
+            text: root.plugin-present && root.plugin-enabled
+                ? "在线能力当前可用：歌词下载、在线封面与歌手信息入口均可使用。"
+                : "当前没有启用的插件：歌词下载、封面在线搜索与歌手信息入口已置灰；本地功能不受影响。";
+            color: Theme.text;
+            font-size: 12px;
+            wrap: no-wrap;
+            overflow: elide;
+        
+    }
+}
+
+        HorizontalLayout {
+            width: root.width - 44px;
+            spacing: 9px;
+            height: 92px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                Rectangle {
+                    border-radius: Theme.radius-s;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    height: 92px;
+                    HorizontalLayout {
+                        height: parent.height;
+                        padding-top: 11px;
+                        padding-bottom: 11px;
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 9px;
+                        cross-axis-alignment: start;
+                        LucideIcon { size: 15px; src: @image-url("icons/search.svg"); tone: Theme.text; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "在线歌词"; color: Theme.text; font-size: 12px; font-weight: 600; }
+                            Text {
+                                text: "LRCLIB / 网易云 / 酷狗 / QQ，经典包与 ABI v2 歌词插件";
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                Rectangle {
+                    border-radius: Theme.radius-s;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    height: 92px;
+                    HorizontalLayout {
+                        height: parent.height;
+                        padding-top: 11px;
+                        padding-bottom: 11px;
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 9px;
+                        cross-axis-alignment: start;
+                        LucideIcon { size: 15px; src: @image-url("icons/image.svg"); tone: Theme.text; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "在线封面"; color: Theme.text; font-size: 12px; font-weight: 600; }
+                            Text {
+                                text: "Apple Music / 网易云，经典包与 v2 封面插件";
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                Rectangle {
+                    border-radius: Theme.radius-s;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    height: 92px;
+                    HorizontalLayout {
+                        height: parent.height;
+                        padding-top: 11px;
+                        padding-bottom: 11px;
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 9px;
+                        cross-axis-alignment: start;
+                        LucideIcon { size: 15px; src: @image-url("icons/user-round.svg"); tone: Theme.text; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            Text { text: "歌手信息"; color: Theme.text; font-size: 12px; font-weight: 600; }
+                            Text {
+                                text: "ABI v2 插件可提供歌手简介的在线获取";
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 10px; }
+        NoteBox { text: "相同能力按列表顺序取第一个成功的响应；停用全部插件后，歌词下载、在线封面与歌手信息入口会置灰并注明原因。"; }
+    }
+}
+
+export component PageBackground inherits VerticalLayout {
+    in property <bool> close-to-tray: true;
+    in property <bool> shortcuts: false;
+    in property <string> sc-toggle: "Ctrl+Alt+Space";
+    in property <string> sc-next: "Ctrl+Alt+Right";
+    in property <string> sc-previous: "Ctrl+Alt+Left";
+    in property <string> sc-show: "Ctrl+Alt+Home";
+    in property <string> sc-lyrics: "Ctrl+Alt+L";
+    in property <string> sc-recording: "";
+    in property <string> sc-status: "";
+    in property <string> sc-error-action: "";
+    in property <string> sc-error-text: "";
+
+    callback set-close-to-tray(bool);
+    callback set-shortcuts(bool);
+    callback record-shortcut(string);
+    callback cancel-record();
+    callback save-background();
+    callback reset-shortcuts();
+
+    spacing: 18px;
+
+    PageHeader { title: "后台与快捷键"; subtitle: "托盘行为与全局快捷键。"; }
+    Rectangle { height: 6px; }
+
+    SettingsCard {
+        heading: "后台控制";
+        icon: @image-url("icons/keyboard.svg");
+        heading-icon: true;
+
+        CardNote { body: "关闭窗口的行为与全局快捷键都在这一页，改完点保存即可。"; }
+
+        SettingsRow {
+            label: "关闭窗口时最小化到托盘";
+            hint: "点关闭按钮后程序留在托盘，可从托盘菜单打开主窗口或真正退出";
+            Switch { on: root.close-to-tray; toggled => { root.set-close-to-tray(!root.close-to-tray); } }
+        }
+        SettingsRow {
+            label: "全局快捷键";
+            hint: "系统级按键，应用不在前台也能响应；媒体键独立可用";
+            Switch { on: root.shortcuts; toggled => { root.set-shortcuts(!root.shortcuts); } }
+        }
+
+        Rectangle { height: 8px; }
+        SectionLabel { body: "点击快捷键进行修改"; }
+        Rectangle { height: 8px; }
+
+        VerticalLayout {
+            spacing: 2px;
+            ShortcutEditor {
+                name: "播放 / 暂停";
+                keys: root.sc-toggle;
+                recording: root.sc-recording == "toggle";
+                disabled: !root.shortcuts;
+                subtext: root.sc-recording == "toggle" ? "Esc 取消"
+                    : (root.sc-error-action == "toggle" && root.sc-error-text != "" ? root.sc-error-text : "");
+                danger: root.sc-recording != "toggle" && root.sc-error-action == "toggle";
+                pick() => { root.record-shortcut("toggle"); }
+            }
+            ShortcutEditor {
+                name: "上一首";
+                keys: root.sc-previous;
+                recording: root.sc-recording == "previous";
+                disabled: !root.shortcuts;
+                subtext: root.sc-recording == "previous" ? "Esc 取消"
+                    : (root.sc-error-action == "previous" && root.sc-error-text != "" ? root.sc-error-text : "");
+                danger: root.sc-recording != "previous" && root.sc-error-action == "previous";
+                pick() => { root.record-shortcut("previous"); }
+            }
+            ShortcutEditor {
+                name: "下一首";
+                keys: root.sc-next;
+                recording: root.sc-recording == "next";
+                disabled: !root.shortcuts;
+                subtext: root.sc-recording == "next" ? "Esc 取消"
+                    : (root.sc-error-action == "next" && root.sc-error-text != "" ? root.sc-error-text : "");
+                danger: root.sc-recording != "next" && root.sc-error-action == "next";
+                pick() => { root.record-shortcut("next"); }
+            }
+            ShortcutEditor {
+                name: "显示主窗口";
+                keys: root.sc-show;
+                recording: root.sc-recording == "show";
+                disabled: !root.shortcuts;
+                subtext: root.sc-recording == "show" ? "Esc 取消"
+                    : (root.sc-error-action == "show" && root.sc-error-text != "" ? root.sc-error-text : "");
+                danger: root.sc-recording != "show" && root.sc-error-action == "show";
+                pick() => { root.record-shortcut("show"); }
+            }
+        }
+        Rectangle { height: 12px; }
+
+        ShortcutEditor {
+            name: "解锁桌面歌词";
+            keys: root.sc-lyrics;
+            recording: root.sc-recording == "lyrics";
+            disabled: false;
+            subtext: root.sc-recording == "lyrics" ? "Esc 取消"
+                : (root.sc-error-action == "lyrics" && root.sc-error-text != "" ? root.sc-error-text
+                    : "关闭全局快捷键后仍可使用");
+            danger: root.sc-recording != "lyrics" && root.sc-error-action == "lyrics" && root.sc-error-text != "";
+            pick() => { root.record-shortcut("lyrics"); }
+        }
+
+        Rectangle { height: 10px; }
+        Text {
+            text: root.sc-status == ""
+                ? "关闭全局快捷键后仍可使用桌面歌词解锁键；保存失败会保留先前有效的快捷键。"
+                : root.sc-status;
+            color: Theme.text-secondary;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+
+        Rectangle { height: 12px; }
+        ButtonRow {
+            ChipButton {
+                label: "保存";
+                icon: @image-url("icons/check.svg");
+                show-icon: true;
+                primary: true;
+                clicked => { root.save-background(); }
+            }
+            ChipButton { label: "恢复默认"; clicked => { root.reset-shortcuts(); } }
+            if root.sc-recording != "" : ChipButton { label: "取消录入"; clicked => { root.cancel-record(); } }
+        }
+    }
+}

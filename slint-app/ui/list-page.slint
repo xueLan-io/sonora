@@ -1,0 +1,235 @@
+// 排行 / 我喜欢 / 最近播放：同一张曲目表，标题与计数不同。
+import { Theme, Glyph, LucideIcon, GhostButton } from "theme.slint";
+import { TrackTable } from "track-table.slint";
+import { TrackRow } from "track-row.slint";
+
+export component ListPage inherits Rectangle {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    in property <[TrackRow]> rows;
+    in property <bool> show-plays: false;
+    // 收听排行的筛选条（原版 ranking.js：周期 累计/本周 + 指标 次数/总时长）
+    in property <bool> show-filters: false;
+    in property <int> period: 0;   // 0=累计 1=本周
+    in property <int> metric: 0;   // 0=播放次数 1=总时长
+    // 列表键盘导航状态在 AppWindow 根上（页面是条件实例化的，根函数拿不到表里的 id），经页面透传
+    in property <int> list-cursor: -1;
+    in property <int> list-reveal-row: -1;
+    in property <int> list-reveal-seq: 0;
+    in property <bool> list-reveal-center: false;
+    in property <bool> playing-all: Theme.playing;
+
+    callback activate(string);
+    callback toggle-playing();
+    callback cursor-moved(int);
+    callback focus-release();
+    // 行尾收藏心
+    callback toggle-favorite(string);
+    callback play-all();
+    callback set-period(int);
+    callback set-metric(int);
+    callback refresh();
+    // #9：排行榜的分享图入口（与歌单分享同一套出图逻辑）
+    callback share-ranking();
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 28px;
+        padding-right: 28px;
+
+        HorizontalLayout {
+                cross-axis-alignment: center;
+            height: 74px;
+            alignment: space-between;
+            VerticalLayout {
+                spacing: 3px;
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 24px;
+                    font-weight: 600;
+                    letter-spacing: -0.3px;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.subtitle;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    overflow: elide;
+                    visible: root.subtitle != "";
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                cross-axis-alignment: center;
+                if root.show-filters : Rectangle {
+                    // 周期切换（原版 .chip-group）：累计 / 本周
+                    height: 36px;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    background: Theme.dark ? #1d222b : #ffffff;
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        for chip in [{ t: "累计", v: 0 }, { t: "本周", v: 1 }] : Rectangle {
+                            width: 52px;
+                            border-radius: Theme.radius-s;
+                            background: root.period == chip.v ? (Theme.dark ? #333c4a : Theme.primary) : transparent;
+                            ta := TouchArea {
+                                clicked => { root.set-period(chip.v); }
+                            }
+                            Text {
+                                text: chip.t;
+                                color: root.period == chip.v ? (Theme.dark ? Theme.text : Theme.on-primary) : Theme.text-secondary;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                if root.show-filters : Rectangle {
+                    // 指标切换：播放次数 / 总时长
+                    height: 36px;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    background: Theme.dark ? #1d222b : #ffffff;
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        for chip in [{ t: "次数", v: 0 }, { t: "时长", v: 1 }] : Rectangle {
+                            width: 52px;
+                            border-radius: Theme.radius-s;
+                            background: root.metric == chip.v ? (Theme.dark ? #333c4a : Theme.primary) : transparent;
+                            ta2 := TouchArea {
+                                clicked => { root.set-metric(chip.v); }
+                            }
+                            Text {
+                                text: chip.t;
+                                color: root.metric == chip.v ? (Theme.dark ? Theme.text : Theme.on-primary) : Theme.text-secondary;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                // 原版 #ranking-refresh：重算榜单（排行榜才有）
+                if root.show-filters : Rectangle {
+                    width: 62px;
+                    height: 36px;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    background: refresh-ta.has-hover ? Theme.bg-hover : (Theme.dark ? #1d222b : #ffffff);
+                    refresh-ta := TouchArea { clicked => { root.refresh(); } }
+                    Text {
+                        text: "刷新";
+                        color: Theme.text;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                // #9：把当前榜单导出成分享图（排行榜也支持分享）
+                if root.show-filters : Rectangle {
+                    width: 62px;
+                    height: 36px;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: Theme.hairline;
+                    background: share-ta.has-hover ? Theme.bg-hover : (Theme.dark ? #1d222b : #ffffff);
+                    share-ta := TouchArea { clicked => { root.share-ranking(); } }
+                    Text {
+                        text: "分享";
+                        color: Theme.text;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                VerticalLayout {
+                    width: 118px;
+                    alignment: center;
+                Rectangle {
+                    width: 118px;
+                    height: 36px;
+                    border-radius: Theme.radius-m;
+                    background: pa.pressed ? (Theme.dark ? #c4c4c4 : #2b3340) : Theme.primary;
+                    pa := TouchArea { clicked => { root.play-all(); } }
+                    HorizontalLayout {
+                    cross-axis-alignment: center;
+                        alignment: center;
+                        spacing: 7px;
+                        Glyph { glyph: "\u{E768}"; size: 13px; tone: Theme.on-primary; }
+                        Text { text: "播放全部"; color: Theme.on-primary; font-size: 13px; vertical-alignment: center; }
+                    }
+                }
+                }
+            }
+        }
+
+        // 空态（ranking.009）：有引导而不是只剩一行字
+        if root.rows.length == 0 : Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+            VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                LucideIcon {
+                    size: 34px;
+                    src: @image-url("icons/chart-no-axes-column-increasing.svg");
+                    tone: Theme.text-muted;
+                }
+                Text {
+                    text: root.show-filters ? "还没有收听记录" : "这个列表还是空的";
+                    color: Theme.text;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: root.show-filters
+                        ? "播放几首歌，这里会按次数和总时长自动排名；也可以直接「播放全部」从曲库开始。"
+                        : "先去音乐库挑一首，或用搜索找到要听的歌。";
+                    color: Theme.text-muted;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    width: 420px;
+                }
+                GhostButton {
+                    label: "播放全部";
+                    width: 108px;
+                    primary: true;
+                    clicked => { root.play-all(); }
+                }
+            }
+        }
+
+        Rectangle { height: 8px; }
+
+        // ↑↓ / Enter 的全局按键在 AppWindow 根上处理（按当前视图的行模型算），
+        // 焦点行下标与滚动请求经上面的属性下发，行点击经 cursor-moved 上报
+        TrackTable {
+            vertical-stretch: 1;
+            rows: root.rows;
+            show-plays: root.show-plays;
+            visible: root.rows.length > 0;
+            cursor: root.list-cursor;
+            reveal-row: root.list-reveal-row;
+            reveal-seq: root.list-reveal-seq;
+            reveal-center: root.list-reveal-center;
+            playing-all: root.playing-all;
+            focus-release() => { root.focus-release(); }
+            cursor-moved(index) => { root.cursor-moved(index); }
+            activate(id) => { root.activate(id); }
+            toggle-playing() => { root.toggle-playing(); }
+            toggle-favorite(id) => { root.toggle-favorite(id); }
+        }
+    }
+}

@@ -1,0 +1,595 @@
+// 歌单详情页（view 9，kind=0）：按原版 #view-playlist 布局重做。
+// - 固定顶行：左上返回音乐库按钮（悬停提示「返回音乐库」）；
+// - 滚动区：Hero（封面 + 标签/标题/元信息/简介/标签徽标/动作）→ 吸顶歌曲工具条
+//   （歌曲数 + 搜索框 + 排序下拉 + 定位当前歌曲）→ 曲目行；
+// - 排序下拉与返回提示是页面根层独立浮层，不撑高工具条、不被滚区裁剪。
+import { Theme, LucideIcon, GhostButton } from "theme.slint";
+import { TrackTable } from "track-table.slint";
+import { TrackRow } from "track-row.slint";
+import { SearchBox } from "search-box.slint";
+
+component SortRow inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> selected: false;
+    callback pick();
+
+    height: 32px;
+    border-radius: Theme.radius-s;
+    background: ta.has-hover ? Theme.bg-hover : transparent;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pick(); }
+    }
+    Text {
+        x: 10px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.label;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: root.selected ? 600 : 400;
+    }
+}
+
+export component PlaylistPage inherits Rectangle {
+    in property <string> playlist-id: "";
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    in property <image> cover;
+    in property <string> description: "";
+    in property <[string]> tags;
+    in property <bool> smart: false;
+    // 逻辑行（已按搜索词 + 排序规则处理）与带 4 条 pos=-1 占位的显示模型
+    in property <[TrackRow]> rows;
+    in property <[TrackRow]> display-rows;
+    in property <int> total-count: 0;
+    in-out property <string> query: "";
+    in property <int> sort-index: 0;
+    // 切换歌单时关闭排序浮层
+    in property <string> page-key: "";
+    in property <int> list-cursor: -1;
+    in property <int> list-reveal-row: -1;
+    in property <int> list-reveal-seq: 0;
+    in property <bool> list-reveal-center: false;
+    in property <int> flash-row: -1;
+    in property <bool> flash-on: false;
+    in property <bool> playing-all: Theme.playing;
+    // 壁纸透明模式（随心换 / 动态壁纸）：主窗透出壁纸时，吸顶工具条不能再用实色底，
+    // 否则内容区中间会多出一整条黑带，与其它页面的透明效果不一致（原版
+    // html.has-video-background .playlist-song-toolbar { background: transparent }）。
+    in property <bool> wallpaper-on: false;
+    // S048：切歌单封面飞行期间隐藏真实 Hero 封面，避免与飞行层重叠
+    in property <bool> cover-hidden: false;
+
+    callback activate(string);
+    callback toggle-playing();
+    callback cursor-moved(int);
+    callback focus-release();
+    callback toggle-favorite(string);
+    callback play-all();
+    callback back();
+    callback export-playlist();
+    callback share-playlist();
+    callback change-cover();
+    callback add-songs();
+    callback search(string);
+    callback locate();
+    callback edit-playlist();
+    // 歌单右键菜单（原版歌单详情页封面上 oncontextmenu → playlistMenu）
+    callback menu(string);
+    callback remove-from-playlist(string);
+    callback change-sort(int);
+    // S045：拖动排序落点（仅普通歌单在歌单顺序 + 无搜索下可用）
+    callback reorder(int, int);
+
+    // 当前排序名（原版 select：歌单顺序 / 歌名 / 歌手 / 专辑 / 时长）
+    pure function sort-label(i: int) -> string {
+        i == 1 ? "歌名" : i == 2 ? "歌手" : i == 3 ? "专辑" : i == 4 ? "时长" : "歌单顺序"
+    }
+
+    in-out property <length> scroll-y: 0px;
+    property <int> scroll-reset-seq: 0;
+    property <bool> sort-open: false;
+    // S127：只在「换歌单（page-key 变化）」和「歌单内搜索词变化」时复位滚动；
+    // 行模型刷新（删除/上移/下移/换封面/播放状态）不再把列表拽回顶部。
+    // 之前挂在 changed display-rows 上，任何一次模型替换都会跳回顶部。
+    changed page-key => { root.sort-open = false; root.scroll-reset-seq += 1; }
+    changed query => { root.scroll-reset-seq += 1; }
+    // Hero 高度跟内容走：简介折行 / 标签换行都会把工具条和曲目往下推。
+    // S174：显式按 上内边距 + max(封面168, 文案列) + 下内边距 计算，不能直接拿
+    // hero-body.preferred-height（Slint 布局的 preferred-height 不含 padding，
+    // 曾比实际渲染矮 32px：吸顶工具条按它定位会压住 Hero 底部按钮，导出被搜索栏挡住，
+    // 13 首歌单滚到底时头图也只折叠一半）。
+    property <length> hero-pad-top: 6px;
+    property <length> hero-pad-bottom: 26px;
+    property <length> hero-h: root.hero-pad-top
+        + max(168px, pl-summary.preferred-height) + root.hero-pad-bottom;
+    // 吸顶工具条：46px 内容 + 8px 下间距
+    property <length> bar-content-h: 46px;
+    property <length> bar-h: 54px;
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: 28px;
+        padding-right: 28px;
+        spacing: 0px;
+
+        // ---- 固定顶行：返回音乐库 ----
+        Rectangle {
+            height: 46px;
+            back-hit := Rectangle {
+                x: 0px;
+                y: 6px;
+                width: 34px;
+                height: 34px;
+                border-radius: Theme.radius-s;
+                background: back-ta.has-hover ? Theme.bg-hover : transparent;
+
+                back-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.back(); }
+                }
+                LucideIcon {
+                    size: 19px;
+                    src: @image-url("icons/arrow-left.svg");
+                    tone: back-ta.has-hover ? Theme.text : Theme.text-secondary;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+        }
+
+        table-stage := Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+
+            TrackTable {
+                width: parent.width;
+                height: parent.height;
+                leading-rows: 4;
+                leading-space: root.hero-h + root.bar-h;
+                // 歌单行封面 44px（原版 .pt-cover），图片已由 Rust 侧给 320 档
+                cover-size: 44px;
+                // 原版 reorderable：普通歌单 + 无搜索 + 歌单顺序才可拖（智能歌单禁用）
+                reorderable: !root.smart && root.query == "" && root.sort-index == 0;
+                reorder(from, to) => { root.reorder(from, to); }
+                external-header: true;
+                sticky-header-height: root.bar-h;
+                rows: root.display-rows;
+                content-y <=> root.scroll-y;
+                reset-seq: root.scroll-reset-seq;
+                scrollbar-offset: 19px;
+                cursor: root.list-cursor;
+                reveal-row: root.list-reveal-row;
+                reveal-seq: root.list-reveal-seq;
+                reveal-center: root.list-reveal-center;
+                playing-all: root.playing-all;
+                flash-row: root.flash-row;
+                flash-on: root.flash-on;
+                empty-title: root.query != "" ? "没有匹配的歌曲" : "歌单还是空的";
+                empty-hint: root.query != "" ? ""
+                    : "在音乐库歌曲的更多菜单中选择「添加到歌单」。";
+                focus-release() => { root.focus-release(); }
+                cursor-moved(index) => { root.cursor-moved(index); }
+                activate(id) => { root.activate(id); }
+                toggle-playing() => { root.toggle-playing(); }
+                toggle-favorite(id) => { root.toggle-favorite(id); }
+            }
+
+            // ---- Hero 覆盖层：随 content-y 连续上滚 ----
+            hero-layer := Rectangle {
+                x: 0px;
+                y: root.scroll-y;
+                width: parent.width - 8px;
+                height: root.hero-h;
+
+                hero-body := HorizontalLayout {
+                    y: 0px;
+                    width: parent.width;
+                    height: root.hero-h;
+                    padding-top: root.hero-pad-top;
+                    padding-bottom: root.hero-pad-bottom;
+                    padding-right: 8px;
+                    spacing: 26px;
+                    cross-axis-alignment: center;
+
+                    // 168px 封面：整张可点进入「更换歌单封面」二级弹层（原版 .playlist-cover-button），
+                    // 右下角悬停出现换封面角标提示
+                    Rectangle {
+                        width: 168px;
+                        height: 168px;
+                        border-radius: Theme.radius-m;
+                        background: @linear-gradient(140deg, Theme.bg-active, Theme.bg-elevated);
+                        clip: true;
+                        drop-shadow-blur: 10px;
+                        drop-shadow-color: Theme.dark ? #00000040 : #1d24301f;
+
+                        Image {
+                            source: root.cover;
+                            width: parent.width;
+                            height: parent.height;
+                            image-fit: ImageFit.cover;
+                            visible: root.cover.width > 0 && !root.cover-hidden;
+                        }
+                        LucideIcon {
+                            size: 54px;
+                            src: @image-url("icons/list-music.svg");
+                            tone: Theme.text-muted;
+                            visible: root.cover.width <= 0;
+                            opacity: 0.6;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        cover-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.change-cover(); }
+                            // 右键歌单菜单（原版封面按钮 oncontextmenu）
+                            pointer-event(event) => {
+                                if (event.button == PointerEventButton.right
+                                    && event.kind == PointerEventKind.down) {
+                                    root.menu(root.playlist-id);
+                                }
+                            }
+                        }
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            x: parent.width - self.width - 6px;
+                            y: parent.height - self.height - 6px;
+                            border-radius: Theme.radius-s;
+                            background: Theme.dark ? #141414d9 : #ffffffd9;
+                            border-width: 1px;
+                            border-color: Theme.hairline;
+                            opacity: cover-ta.has-hover ? 1 : 0;
+                            animate opacity {
+                                duration: Theme.reduce-motion ? 0ms : Theme.dur-micro;
+                                easing: ease-out;
+                            }
+                            LucideIcon {
+                                size: 16px;
+                                src: @image-url("icons/image.svg");
+                                tone: Theme.text;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+                    }
+
+                    // .playlist-summary（id 供 hero-h 读取文案列固有高度）
+                    pl-summary := VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 0px;
+
+                        Text {
+                            text: root.smart ? "智能歌单" : "我的歌单";
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            letter-spacing: 1px;
+                        }
+                        Rectangle { height: 7px; }
+                        Text {
+                            text: root.title;
+                            color: Theme.text;
+                            font-size: 27px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                        Rectangle { height: 11px; }
+                        Text {
+                            text: root.subtitle;
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                        }
+                        // 简介 / 标签区块常驻实例（不放进 if：Slint 新出现的条件子树
+                        // 不会立刻布局，preferred-height 会先得到 0，撑不开 Hero）
+                        // 简介最多占 3 行（54px），超出在框内滚动：保证简介再长也
+                        // 不会把下面的标签与「播放全部」按钮组顶出首屏。
+                        Rectangle { height: root.description != "" ? 8px : 0px; }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: min(desc-text.preferred-height, 54px);
+                            clip: true;
+                            desc-view := Flickable {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: parent.height;
+                                content-width: self.width;
+                                content-height: desc-text.preferred-height;
+                                // 文本靠左贴边：Flickable 内不写 x 会按居中摆，
+                                // 宽窗口下 650px 的简介就跑到列中间去了
+                                desc-text := Text {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: min(desc-view.width, 650px);
+                                    height: self.preferred-height;
+                                    text: root.description;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        Rectangle { height: root.tags.length > 0 ? 6px : 0px; }
+                        // 标签只占一行：Rust 侧已截到最多 6 个 + 「+N」，这里用不换行的
+                        // HorizontalLayout 包在 21px 高、clip 的容器里；标签再多也不会
+                        // 换行撑高 Hero 把操作按钮挤下去（极窄窗口宁可裁切也不推按钮）。
+                        Rectangle {
+                            height: root.tags.length > 0 ? 21px : 0px;
+                            horizontal-stretch: 1;
+                            clip: true;
+                            HorizontalLayout {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: 21px;
+                                spacing: 6px;
+                                alignment: start;
+                                for tag in root.tags : Rectangle {
+                                    height: 21px;
+                                    width: tag-text.preferred-width + 12px;
+                                    border-radius: Theme.radius-xs;
+                                    border-width: 1px;
+                                    border-color: Theme.hairline;
+                                    background: transparent;
+                                    tag-text := Text {
+                                        x: 6px;
+                                        height: parent.height;
+                                        vertical-alignment: center;
+                                        text: tag;
+                                        color: Theme.text-secondary;
+                                        font-size: 11px;
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { height: 22px; }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 9px;
+                            GhostButton {
+                                label: "播放全部";
+                                glyph: "\u{E768}";
+                                primary: true;
+                                // 显式宽度：带 glyph 的 GhostButton 在按钮行里按 preferred 算不出文字宽，
+                                // 未设宽会被压成只有图标的「▶ …」（老问题）
+                                width: 106px;
+                                clicked => { root.play-all(); }
+                            }
+                            GhostButton {
+                                label: "添加歌曲";
+                                width: 96px;
+                                clicked => { root.add-songs(); }
+                            }
+                            GhostButton {
+                                label: "导出";
+                                width: 84px;
+                                clicked => { root.export-playlist(); }
+                            }
+                            // 编辑歌单：原版 .playlist-edit-square（只有 square-pen 图标）
+                            Rectangle {
+                                width: 36px;
+                                height: 36px;
+                                border-radius: Theme.radius-m;
+                                background: edit-ta.has-hover ? Theme.bg-hover
+                                    : (Theme.dark ? #202020 : #ffffff);
+                                border-width: 1px;
+                                border-color: Theme.hairline;
+                                edit-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.edit-playlist(); }
+                                }
+                                LucideIcon {
+                                    size: 15px;
+                                    src: @image-url("icons/square-pen.svg");
+                                    tone: Theme.text;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- 吸顶歌曲工具条：展开时贴在 Hero 下方，滚过 Hero 后吸在顶部 ----
+            Rectangle {
+                x: 0px;
+                y: max(0px, root.hero-h + root.scroll-y);
+                width: parent.width;
+                height: root.bar-h;
+                background: root.wallpaper-on ? transparent : Theme.bg;
+
+                // 吞掉工具条空白区的点击，避免落到滚到下面的曲目行
+                TouchArea { }
+
+                HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width - 8px;
+                    height: root.bar-content-h;
+                    padding-right: 8px;
+                    alignment: space-between;
+                    cross-axis-alignment: center;
+
+                    // 歌曲 + 歌曲数（搜索时显示「匹配 / 总数」）
+                    HorizontalLayout {
+                        spacing: 6px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "歌曲";
+                            color: Theme.text;
+                            font-size: 16px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.query != ""
+                                ? "\{root.rows.length} / \{root.total-count}"
+                                : "\{root.rows.length}";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // 搜索框 / 排序下拉 / 定位当前歌曲
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+
+                        Rectangle {
+                            height: 32px;
+                            width: max(150px, min(root.width * 25 / 100, 280px));
+                            SearchBox {
+                                width: parent.width;
+                                box-height: 32px;
+                                text <=> root.query;
+                                placeholder: "搜索歌单内的歌曲、歌手、专辑…";
+                                edited(t) => { root.search(t); }
+                            }
+                        }
+
+                        // 排序下拉触发钮（原版 playlist-song-tools select）
+                        sort-btn := Rectangle {
+                            height: 32px;
+                            width: sort-content.preferred-width;
+                            border-radius: Theme.radius-m;
+                            border-width: 1px;
+                            border-color: root.sort-open ? Theme.text : Theme.hairline;
+                            background: Theme.select-bg;
+
+                            sort-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.sort-open = !root.sort-open; }
+                            }
+                            sort-content := HorizontalLayout {
+                                height: parent.height;
+                                padding-left: 10px;
+                                padding-right: 8px;
+                                spacing: 6px;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: root.sort-label(root.sort-index);
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                LucideIcon {
+                                    size: 14px;
+                                    src: @image-url("icons/chevron-down.svg");
+                                    tone: Theme.text-secondary;
+                                }
+                            }
+                        }
+
+                        // 定位当前播放曲目（原版 icon-btn locate-fixed）
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: Theme.radius-s;
+                            background: locate-ta.has-hover ? Theme.bg-hover : transparent;
+
+                            locate-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.locate(); }
+                            }
+                            LucideIcon {
+                                size: 16px;
+                                src: @image-url("icons/locate-fixed.svg");
+                                tone: locate-ta.has-hover ? Theme.text : Theme.text-secondary;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 排序下拉浮层：页面级覆盖，点在页面任意处收起 ----
+    Rectangle {
+        visible: root.sort-open;
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: transparent;
+        TouchArea { clicked => { root.sort-open = false; } }
+    }
+    Rectangle {
+        visible: root.sort-open;
+        x: sort-btn.absolute-position.x - root.absolute-position.x;
+        y: sort-btn.absolute-position.y - root.absolute-position.y + sort-btn.height + 4px;
+        width: max(sort-btn.width, 118px);
+        height: 5 * 32px + 8px;
+        border-radius: Theme.radius-m;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.hairline;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.dark ? #00000066 : #1d243026;
+
+        TouchArea { }
+        VerticalLayout {
+            padding: 4px;
+            spacing: 0px;
+            SortRow {
+                label: "歌单顺序";
+                selected: root.sort-index == 0;
+                pick() => { root.sort-open = false; root.change-sort(0); }
+            }
+            SortRow {
+                label: "歌名";
+                selected: root.sort-index == 1;
+                pick() => { root.sort-open = false; root.change-sort(1); }
+            }
+            SortRow {
+                label: "歌手";
+                selected: root.sort-index == 2;
+                pick() => { root.sort-open = false; root.change-sort(2); }
+            }
+            SortRow {
+                label: "专辑";
+                selected: root.sort-index == 3;
+                pick() => { root.sort-open = false; root.change-sort(3); }
+            }
+            SortRow {
+                label: "时长";
+                selected: root.sort-index == 4;
+                pick() => { root.sort-open = false; root.change-sort(4); }
+            }
+        }
+    }
+
+    // 返回按钮悬停提示：原版 title="返回音乐库"（常驻实例，仅显隐切换）
+    Rectangle {
+        visible: back-ta.has-hover;
+        x: back-hit.absolute-position.x - root.absolute-position.x;
+        y: back-hit.absolute-position.y - root.absolute-position.y + 38px;
+        height: 24px;
+        width: tip-text.preferred-width + 16px;
+        border-radius: Theme.radius-s;
+        background: Theme.dark ? #2b2b2bf2 : #fffffff2;
+        border-width: 1px;
+        border-color: Theme.hairline;
+        drop-shadow-blur: 8px;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: #00000040;
+
+        tip-text := Text {
+            x: 8px;
+            height: parent.height;
+            vertical-alignment: center;
+            text: "返回音乐库";
+            color: Theme.text;
+            font-size: 11px;
+        }
+    }
+}

@@ -1,0 +1,1055 @@
+// 曲目表格：按现版截图对齐（内容区 1053px 宽时：
+// # 26 · 歌曲 617 · 专辑 211 · 时长 38 · 操作 148；行高 62，行间无分隔线）。
+// 可选列（流派 / 年份 / 格式 / 评分，各 72px）与批量勾选列（30px）由调用方开关。
+// 行交互口径同原版 trackRow：单击只移动焦点行、双击播放；行首悬停出播放键、
+// 行尾悬停出收藏心与更多；批量模式下单击切换勾选、Shift 单击扩范围。
+import { Theme, Glyph, LucideIcon, QualityMark, GhostButton, EqBars } from "theme.slint";
+import { SongMenuCtl } from "song-menu.slint";
+import { ListView } from "std-widgets.slint";
+import { TrackRow } from "track-row.slint";
+
+component HeaderText inherits Text {
+    color: Theme.text-secondary;
+    font-size: 12px;
+    font-weight: 400;
+    vertical-alignment: center;
+    vertical-stretch: 1;
+}
+
+// 行内次级文字列（专辑与四个可选列共用）
+component CellText inherits Text {
+    color: Theme.text-secondary;
+    font-size: 12px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+// 勾选框：16×16 描边方框，选中实心 + 对勾；state=1 是「部分选中」的横线。
+// 不带 TouchArea，调用方按需要自己铺命中区（曲库工具条的「全选」是整块可点）。
+export component CheckMark inherits Rectangle {
+    in property <int> state: 0; // 0 未选 / 1 部分 / 2 全选
+
+    width: 16px;
+    height: 16px;
+    border-radius: Theme.radius-xs;
+    border-width: 1px;
+    border-color: root.state == 2 ? Theme.text : Theme.border;
+    background: root.state == 2 ? Theme.text : transparent;
+
+    LucideIcon {
+        size: 11px;
+        src: @image-url("icons/check.svg");
+        tone: Theme.bg;
+        visible: root.state == 2;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    // 部分选中：中间一条短横线
+    Rectangle {
+        visible: root.state == 1;
+        x: 4px;
+        y: 7px;
+        width: 8px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.text;
+    }
+}
+
+// 批量模式的行首勾选框（原版 input[data-focus="select"]）：单击翻转；按住上下拖动时
+// 指针经过的行连续勾选 / 取消（原版「批量刷选」）。
+component RowCheck inherits Rectangle {
+    in property <bool> on: false;
+    in property <int> index: 0;
+    // 整表行数，刷选时夹住目标行
+    in property <int> row-count: 0;
+    // 关闭时不响应指针（列宽由调用方收成 0）
+    in property <bool> active: true;
+    // 指针停在本框上（行的悬停高亮要把它算进去）
+    out property <bool> hovering: ta.has-hover;
+    // 按下时是否按着 Shift（复选框上的 Shift 单击是「追加范围」）
+    out property <bool> shift-down: ta.shift-down;
+    callback clicked();
+    // 刷选：起点行 → 目标行按 want 统一设置。
+    // Slint 回调的具名参数写法是「参数名: 类型」（与函数一致），不是「类型 参数名」。
+    callback paint(first: int, last: int, want: bool);
+    // 右键落在勾选格上也要出菜单，坐标由命中它的 TouchArea 自己上报。
+    callback context-menu(length, length);
+
+    width: 30px;
+    height: 62px;
+
+    CheckMark { state: root.on ? 2 : 0; x: 7px; y: (parent.height - self.height) / 2; }
+
+    ta := TouchArea {
+        enabled: root.active;
+        property <bool> dragged: false;
+        property <bool> want: false;
+        property <bool> shift-down: false;
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                self.dragged = false;
+                self.want = !root.on;
+                self.shift-down = event.modifiers.shift;
+            }
+            if (event.button == PointerEventButton.right
+                && event.kind == PointerEventKind.down) {
+                root.context-menu(
+                    self.absolute-position.x + self.mouse-x,
+                    self.absolute-position.y + self.mouse-y);
+            }
+        }
+        // 按下后 TouchArea 抓住指针，移出行外仍会收到 moved（mouse-y 可为负 / 超出高度）
+        moved => {
+            // 位移超过 4px 才算刷选；单纯点一下仍走 clicked
+            if (abs(self.mouse-y - self.pressed-y) < 4px) { return; }
+            self.dragged = true;
+            root.paint(root.index,
+                max(0, min(root.row-count - 1, root.index + Math.floor(self.mouse-y / 62px))),
+                self.want);
+        }
+        clicked => {
+            // 刷选松手那一下不再翻转起点（原版 suppressSelectClick）
+            if (self.dragged) { return; }
+            root.clicked();
+        }
+    }
+}
+
+export component TrackTable inherits Rectangle {
+    in property <[TrackRow]> rows;
+    in property <bool> show-plays: false;
+    in property <bool> show-covers: true;
+    // 滚动条相对列表容器右缘的偏移：原版把 scrollbar 推到窗口边缘，
+    // 调用方按各自内容区 padding 传入（ListPage 28px → 19px，LibraryPage 32px → 23px）。
+    in property <length> scrollbar-offset: 19px;
+    // 列表纵向滚动位置（ListView 的 content-y 是负值，向上滚为负）
+    in-out property <length> content-y: 0px;
+    // A1：统一滚动偏移 = max(0, -content-y)，供外部 Hero / 表头覆盖层实时跟随。
+    // 纯计算属性、没有 animate——覆盖层必须与滚轮 / 滚动条完全同步。
+    out property <length> scroll-offset: max(0px, -root.content-y);
+    callback scroll-moved(length);
+    // A1：前置等高占位行数（歌单页 4 行 × 62px = 248px = Hero 212 + 表头 36）。
+    // 占位行由 Rust 侧 display-rows 提供（pos < 0），这里只声明数量供索引换算/定位。
+    in property <int> leading-rows: 0;
+    // 占位行总高度：歌单页 = 动态 Hero + 吸顶工具条（占位行平分该高度）；
+    // 0 时保持旧的「每行 62px」口径。
+    in property <length> leading-space: 0px;
+    // A1：表头是否移出本组件、由外部覆盖层绘制（歌单页 true），避免重复占用 36px。
+    in property <bool> external-header: false;
+    // 歌手/专辑详情页歌曲页签：原版 shared-song-list 无表头（S168「歌曲」标题多余）
+    in property <bool> plain-list: false;
+    // A1：吸顶表头高度，键盘定位时扣除，避免目标行被表头盖住。
+    in property <length> sticky-header-height: 0px;
+    // 兼容旧调用方的顶部留白（默认 0）；A1 已改用等高占位行。
+    in property <length> top-space: 0px;
+    // A1：集合切换 / 搜索更新时由外部 +1，列表内部重置滚动到顶。
+    // 注意不能从外部直接写 content-y（它与父级双向绑定，外部赋值会解除绑定）。
+    in property <int> reset-seq: 0;
+    changed reset-seq => { list-view.content-y = 0px; }
+    // 滚动流总高（占位行已含在 rows 里、每行等高 62px），供定位/中键/滚动条统一取用
+    property <length> total-h: root.top-space + root.leading-space
+        + (root.rows.length - root.leading-rows) * 62px;
+    // 列表自身视口高度与最大滚动距离：供上层页面判断「列表是否真的能滚动」，
+    // 不能拿整页高度（歌手/专辑页还含返回行、头图、工具条，会误判为不足一屏）。
+    out property <length> viewport-h: list-view.height;
+    // 可选列（原版 #track-table 的 show-genre / show-year / show-format / show-rating）
+    in property <bool> show-genre: false;
+    in property <bool> show-year: false;
+    in property <bool> show-format: false;
+    in property <bool> show-rating: false;
+    // 批量模式：行首出现勾选框，单击行切换勾选而不是只移动焦点
+    in property <bool> bulk: false;
+    // 表头全选框：0 未选 / 1 部分选中 / 2 全选（Rust 按「视图内覆盖数」写入）
+    in property <int> select-all: 0;
+    // 键盘焦点行（-1 无）。导航状态在 AppWindow 根上：页面是条件实例化的，根函数拿不到
+    // 表里的 id（Slint 里条件元素的 id 只有它自己的子树能访问），所以根按「当前视图的行模型」
+    // 自己算 ↑↓ / Enter / 空格，焦点行下标经属性下发；行被点击 / 右键时经 cursor-moved 上报。
+    in property <int> cursor: -1;
+    callback cursor-moved(int);
+    // 实时播放态：与「当前曲目」row.playing 分开。均衡条动画和行首播放/暂停图标都读它，
+    // 默认绑定 Theme.playing，任何调用方不传时也是实时绑定，而不是 one-shot 赋值。
+    in property <bool> playing-all: Theme.playing;
+    // 行内播放键点完就释放列表焦点行：原版按钮点击后行仍 :focus-within，eq 会让位给图标；
+    // 这里主动清掉，鼠标移开立刻露出实时均衡条。
+    callback focus-release();
+    // 自绘滚动条拖动锚点（窗口坐标 + 按下瞬间几何）
+    property <length> sb-grip-wy: 0px;
+    property <length> sb-grip-top: 0px;
+    property <length> sb-track-h: 0px;
+    property <length> sb-thumb-h: 0px;
+    property <length> sb-max-scroll: 0px;
+    // 中键拖拽平移状态（原版 middle-scroll.js 的 pan 对象）
+    property <bool> mid-pan: false;
+    property <length> mid-y0: 0px;
+    property <length> mid-c0: 0px;
+    // 滚动请求：把第 reveal-row 行滚进视口（reveal-center 为真时滚到视口中间，定位当前歌曲用）。
+    // 同一行连请求两次也要响应，所以用序号 reveal-seq 触发（每次 +1）。
+    in property <int> reveal-row: -1;
+    in property <int> reveal-seq: 0;
+    in property <bool> reveal-center: false;
+    // 列表为空时的空态（原版 #library-empty：图标 + 标题 + 提示）
+    in property <string> empty-title: "";
+    in property <string> empty-hint: "";
+    // 空态里的引导按钮（如「新建歌单」）：非空才显示
+    in property <string> empty-action-label: "";
+    callback empty-action();
+    // 「定位当前歌曲」：把 flash-row 闪一下（Rust 置 flash-on 后延时收回）
+    in property <int> flash-row: -1;
+    in property <bool> flash-on: false;
+    // 行封面尺寸：曲库行 40px；歌单页原版 .pt-cover 44px
+    in property <length> cover-size: 40px;
+    // 歌单拖动排序（原版 reorderable：普通歌单 + 无搜索 + 歌单顺序）。
+    // drag-from 为正在拖的行下标；drag-to 为实时落点（预览线画在目标行顶）。
+    in property <bool> reorderable: false;
+    in-out property <int> drag-from: -1;
+    in-out property <int> drag-to: -1;
+    callback reorder(int, int);
+
+    callback activate(string);
+    // 行首播放键在播放中的行上改为暂停（原版 active ? toggle : playFrom）
+    callback toggle-playing();
+    // 批量模式：单击 / 复选框 / 空格翻转该行；Shift 单击从锚点扩到该行
+    // （行本体 keep=false 替换范围，复选框 keep=true 追加范围）
+    callback toggle-select(string);
+    callback select-range(string, bool);
+    callback select-all-toggled();
+    // 刷选：from..to 全部设为 want
+    callback paint-select(int, int, bool);
+    // 行尾收藏心（原版 .favorite-btn）
+    callback toggle-favorite(string);
+
+    // ── S121：窄窗列横滚 ─────────────────────────────────────────────
+    // 勾满可选列且窗口较窄时歌名会被挤没。口径：歌名区（含封面）保底
+    // 160px 文本区，专辑到操作的固定列整体放进可横滚区；空间足够时
+    // 歌名区拉伸占满、横滚条不出现。列勾选保留，不自动隐藏任何列。
+    // 右侧固定列总宽（专辑 211 + 可选列各 80 + 时长 30 + 评分 16+80 + 操作 148）
+    out property <length> h-rest: 211px + (root.show-genre ? 80px : 0px)
+        + (root.show-year ? 80px : 0px) + (root.show-format ? 80px : 0px)
+        + 30px + (root.show-rating ? 96px : 0px) + 148px;
+    // 冻结区保底宽（勾选列 + # 26 + 缩后间隙 6 + 封面 + 间距 12 + 文本 160）
+    property <length> h-pin: (root.bulk ? 30px : 0px) + 26px + 6px
+        + root.cover-size + 12px + 160px;
+    // 冻结区实际宽度：空间足够时吃掉剩余宽度（歌名拉伸），不够时缩到保底值
+    out property <length> pin-w: max(root.h-pin, list-view.width - root.h-rest);
+    // 横向溢出量与当前偏移（0..h-need）
+    out property <length> h-need: max(0px, root.h-pin + root.h-rest - list-view.width);
+    in-out property <length> h-x: 0px;
+    changed h-need => { root.h-x = clamp(root.h-x, 0px, root.h-need); }
+    // 横滚统一入口（滚轮 delta-x / 滚动条拖拽共用）
+    function h-scroll(delta: length) {
+        root.h-x = clamp(root.h-x + delta, 0px, root.h-need);
+    }
+
+    background: transparent;
+
+    changed reveal-seq => {
+        if (root.reveal-row >= 0) { root.bring-row(root.reveal-row, root.reveal-center); }
+    }
+
+    // 把某一行滚进视口；center 为真时滚到视口中间
+    //（定位当前歌曲：原版 locateCurrentSong 的落点算式）
+    function bring-row(index: int, center: bool) {
+        // A1：display-rows 前面有 leading-rows 条等高占位行，index 是逻辑歌曲下标。
+        let top = root.top-space + root.leading-space + index * 62px;
+        let total = root.total-h;
+        let head = root.external-header ? root.sticky-header-height : 0px;
+        if (center) {
+            let max-scroll = max(total - list-view.visible-height, 0px);
+            list-view.content-y = -max(0px, min(max-scroll, top - list-view.visible-height / 2 + 31px));
+        } else if (top < -list-view.content-y + head) {
+            // A1：目标行被吸顶表头盖住时多滚一个表头高度
+            list-view.content-y = -(top - head);
+        } else if (top + 62px > -list-view.content-y + list-view.visible-height) {
+            list-view.content-y = list-view.visible-height - top - 62px;
+        }
+    }
+
+    // 右键统一入口：在原版 oncontextmenu 的按下时刻就把光标坐标写回全局，
+    // 菜单直接落在按下点。行内子 TouchArea 会拦截事件，所以每个子控件都要转发到这里。
+    function open-context(id: string, pos: int, x: length, y: length) {
+        SongMenuCtl.pointer-x = x;
+        SongMenuCtl.pointer-y = y;
+        root.cursor-moved(pos);
+        SongMenuCtl.open(id);
+    }
+
+    // 拖动排序落点：窗口 y → 歌曲逻辑下标（抵消滚动偏移与 hero/工具条占位行）
+    function drop-index(wy: length) -> int {
+        let n = root.rows.length - root.leading-rows;
+        if (n <= 0) { return 0; }
+        let cy = wy - list-view.absolute-position.y - list-view.content-y;
+        let idx = Math.floor((cy - root.top-space - root.leading-space) / 62px);
+        return max(0, min(n - 1, idx));
+    }
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // A1：歌单页把表头移出本布局、改由外部覆盖层绘制并吸顶；
+        // 其它调用方保持原样（表头在列表上方随布局滚动）。
+        // S121：表头与行同构——左冻结区（勾选 + # + 歌名）+ 右横滚区（专辑..操作）。
+        if !root.external-header && !root.plain-list : Rectangle {
+            height: 36px;
+            // 右侧留出 8px 给列表滚动条，否则表头与行内容错位
+            Rectangle {
+                x: 0px;
+                width: parent.width - 8px;
+                height: parent.height;
+
+                Rectangle {
+                    x: 0px;
+                    width: root.pin-w;
+                    height: parent.height;
+
+                    HorizontalLayout {
+                        spacing: 0px;
+                        if root.bulk : Rectangle {
+                            width: 30px;
+                            CheckMark {
+                                state: root.select-all;
+                                x: 7px;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            TouchArea { clicked => { root.select-all-toggled(); } }
+                        }
+                        HeaderText { text: "#"; width: 26px; horizontal-alignment: center; }
+                        Rectangle { width: 6px; }
+                        HeaderText { text: "歌曲"; horizontal-stretch: 1; vertical-alignment: center; }
+                    }
+                }
+
+                Rectangle {
+                    x: root.pin-w;
+                    width: parent.width - root.pin-w;
+                    height: parent.height;
+                    clip: true;
+
+                    Rectangle {
+                        x: -root.h-x;
+                        width: root.h-rest;
+                        height: parent.height;
+
+                        HorizontalLayout {
+                            spacing: 0px;
+                            HeaderText { text: "专辑"; width: 211px; vertical-alignment: center; }
+                            // 可选列：原版列宽 72 + 单元格右内边距 8（.track-table td 的 padding-right），
+                            // 这里把间隙并进列宽，否则相邻列的文字会贴在一起
+                            if root.show-genre : HeaderText { text: "流派"; width: 80px; vertical-alignment: center; }
+                            if root.show-year : HeaderText { text: "年份"; width: 80px; vertical-alignment: center; }
+                            if root.show-format : HeaderText { text: "格式"; width: 80px; vertical-alignment: center; }
+                            // 时长：文字右对齐但列内留 8px 右内边距（原版 td padding-right 8），
+                            // 评分列打开时不会跟「4 / 5」挤在一起（S120）
+                            HeaderText {
+                                text: root.show-plays ? "播放" : "时长";
+                                width: 30px;
+                                horizontal-alignment: right;
+                            }
+                            // 时长右对齐贴着下一列，评分列打开时补上原版那 8px 内边距（行侧同为 16，
+                            // 表头与行必须等宽对齐）
+                            if root.show-rating : Rectangle { width: 16px; }
+                            if root.show-rating : HeaderText { text: "评分"; width: 80px; vertical-alignment: center; }
+                            HeaderText { text: "操作"; width: 148px; horizontal-alignment: right; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 列表本体 + 自绘滚动条：Slint 自带的滚动条样式与原版差别大（且会在行内画出
+        // 一条突兀的 thumb），关掉后用与原版一致的 6px 圆角细条自己画。
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+
+            // 列表本体 + 自绘滚动条
+            list-view := ListView {
+                width: parent.width - 8px;
+                height: parent.height;
+                // 滚动位置外抛（reveal 逻辑会直接改 list-view.content-y，所以用单向观察）
+                property <length> observed-y: self.content-y;
+                changed content-y => { root.content-y = self.content-y; root.scroll-moved(self.content-y); }
+                // 关掉原生滚动条，改由下面这条自绘
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                // 鼠标拖动内容不滚动（桌面端与原版一致；滚轮 / 自绘滚动条仍可滚）
+                mouse-drag-pan-enabled: false;
+                for row in root.rows : Rectangle {
+                    // A1：占位行平分 leading-space（歌单动态 Hero + 工具条），歌曲行恒 62px。
+                    height: row.pos < 0
+                        ? (root.leading-rows > 0 ? root.leading-space / root.leading-rows : 62px)
+                        : 62px;
+                    if row.pos >= 0 : row-item := Rectangle {
+                    height: 100%;
+                    // 拖动中的源行半透明（原版 .dragging opacity .6）
+                    opacity: root.drag-from == row.pos ? 0.5 : 1;
+                    // 焦点行：单击 / 键盘 ↑↓ 落到的行（原版 tr:focus-within）
+                    property <bool> is-focused: row.pos == root.cursor;
+                    // 指针在行内任意交互区上（含行内小按钮）都算悬停，避免移到按钮上时行底色闪烁
+                    property <bool> is-hot: row-ta.has-hover || play-ta.has-hover
+                        || fav-ta.has-hover || more-ta.has-hover || grip-ta.has-hover
+                        || artist-ta.has-hover || album-ta.has-hover
+                        || (root.bulk && check.hovering);
+
+                    Rectangle {
+                        width: parent.width + 64px;
+                        x: -32px;
+                        height: parent.height;
+                        // 原版：勾选行 bg-active；悬停 / 焦点行 hover 底；播放行再淡一档
+                        background: row.selected
+                            ? (Theme.dark ? #ffffff1c : #1d24301c)
+                            : (row-item.is-hot || row-item.is-focused)
+                            ? (Theme.dark ? #ffffff0d : #1d24300d)
+                            : row.playing ? (Theme.dark ? #ffffff07 : #1d243007) : transparent;
+                    }
+
+                    // 「定位当前歌曲」的到位闪烁（原版 locate-flash）：Rust 置 flash-on 两次
+                    // （各 180ms 淡入 + 180ms 淡出，背景 bg-active），共闪两下
+                    Rectangle {
+                        property <bool> mine: row.pos == root.flash-row;
+                        width: parent.width + 64px;
+                        x: -32px;
+                        height: parent.height;
+                        visible: self.mine && self.opacity > 0.001;
+                        background: Theme.bg-active;
+                        opacity: self.mine && root.flash-on ? 1 : 0;
+                        animate opacity { duration: Theme.reduce-motion ? 0ms : 180ms; easing: ease-out; }
+                    }
+
+                    // 拖动落点预览：目标行顶部 2px 强调线（原版 .drop-target inset 0 2px accent）
+                    if root.drag-from >= 0 && root.drag-to == row.pos && root.drag-to != root.drag-from : Rectangle {
+                        x: -32px;
+                        y: 0px;
+                        width: parent.width + 64px;
+                        height: 2px;
+                        background: Theme.primary;
+                    }
+
+                    row-ta := TouchArea {
+                        property <bool> shift-down: false;
+                        // 中键拖拽平移（原版 middle-scroll.js）：按下滚轮抓住指针后，
+                        // moved 里按指针相对按下点的位移改 content-y。行内按钮各自吃左键事件，
+                        // 中键只在行主体上生效，不与单击/双击冲突。
+                        property <length> mid-y0: 0px;
+                        property <length> mid-c0: 0px;
+                        // 单击：移动焦点行；批量模式下切换勾选（Shift 从锚点扩到这一行）
+                        clicked => {
+                            root.cursor-moved(row.pos);
+                            if (root.bulk) {
+                                if (self.shift-down) {
+                                    root.select-range(row.id, false);
+                                } else {
+                                    root.toggle-select(row.id);
+                                }
+                            }
+                        }
+                        // 双击：播放（原版 tr ondblclick）；不支持的格式不响应
+                        double-clicked => {
+                            // 开播时释放行焦点（只保留真实播放标记，不留焦点高亮）
+                            if (row.supported) {
+                                root.focus-release();
+                                root.activate(row.id);
+                            }
+                        }
+                        moved => {
+                            if (root.mid-pan) {
+                                // #6：不能直接用 self.mouse-y 做增量——它是相对行的坐标，
+                                // 列表一滚、行跟着移动，mouse-y 又会变，content-y 再改一次，
+                                // 于是中键拖动整表发抖。改用「窗口坐标」：行绝对 y + 行内 mouse-y
+                                // 在滚动时一增一减互相抵消，指针没动它就恒定。
+                                let wy = self.absolute-position.y + self.mouse-y;
+                                let max-scroll = max(root.total-h - list-view.visible-height, 0px);
+                                list-view.content-y = -max(0px, min(max-scroll,
+                                    self.mid-c0 - (wy - self.mid-y0)));
+                            }
+                        }
+                        // S121：Shift+滚轮横向滚动（delta-x），竖向滚动仍交 ListView
+                        scroll-event(event) => {
+                            if (root.h-need > 0px && event.delta-x != 0) {
+                                root.h-scroll(event.delta-x);
+                                return accept;
+                            }
+                            // Windows 上 Shift+滚轮仍上报竖向 delta（Flickable 的 shift
+                            // 交换只作用于自身），这里手动映射：滚轮向下 → 向右查看
+                            if (root.h-need > 0px && event.modifiers.shift && event.delta-y != 0) {
+                                root.h-scroll(-event.delta-y);
+                                return accept;
+                            }
+                            reject
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down) {
+                                self.shift-down = event.modifiers.shift;
+                            }
+                            if (event.button == PointerEventButton.middle) {
+                                // 中键：开始 / 结束拖拽平移
+                                if (event.kind == PointerEventKind.down) {
+                                    root.mid-pan = true;
+                                    self.mid-y0 = self.absolute-position.y + self.mouse-y;
+                                    self.mid-c0 = -list-view.content-y;
+                                } else if (event.kind == PointerEventKind.up) {
+                                    root.mid-pan = false;
+                                }
+                                EventResult.accept
+                            } else {
+                                // 右键：按下即弹（同原版 oncontextmenu），坐标取事件当下
+                                // 的 TouchArea 局部位置，不再等到 up 或回读系统光标。
+                                if (event.button == PointerEventButton.right
+                                    && event.kind == PointerEventKind.down) {
+                                    root.open-context(row.id, row.pos,
+                                        self.absolute-position.x + self.mouse-x,
+                                        self.absolute-position.y + self.mouse-y);
+                                }
+                                EventResult.accept
+                            }
+                        }
+                    }
+
+                    // S121：左冻结区（勾选 + # + 歌名，文本区保底 160px）
+                    Rectangle {
+                        x: 0px;
+                        width: root.pin-w;
+                        height: 100%;
+
+                    HorizontalLayout {
+                        spacing: 0px;
+                        cross-axis-alignment: center;
+
+                        // 勾选列常驻实例、按 bulk 开关：条件实例化的 id 外面访问不到，
+                        // 而行悬停判定（上面的 is-hot）要读它的 hovering
+                        check := RowCheck {
+                            active: root.bulk;
+                            visible: root.bulk;
+                            width: root.bulk ? 30px : 0px;
+                            on: row.selected;
+                            index: row.pos;
+                            row-count: root.rows.length;
+                            // 复选框上的 Shift 单击是「追加范围」（原版 e.shiftKey → keep）
+                            clicked => {
+                                root.cursor-moved(row.pos);
+                                if (check.shift-down) {
+                                    root.select-range(row.id, true);
+                                } else {
+                                    root.toggle-select(row.id);
+                                }
+                            }
+                            paint(first, last, want) => { root.paint-select(first, last, want); }
+                            context-menu(x, y) => { root.open-context(row.id, row.pos, x, y); }
+                        }
+
+                        // # 列：播放中的行把序号换成均衡器（原版 .row-eq）；
+                        // 悬停 / 焦点行换成播放（播放中为暂停）键（原版 .row-play）
+                        Rectangle {
+                            width: 26px;
+                            height: 100%;
+
+                            Text {
+                                text: row.no;
+                                visible: !row.playing && !(row-item.is-hot || row-item.is-focused);
+                                width: parent.width;
+                                height: parent.height;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                font-family: Theme.mono-face;
+                            }
+
+                            EqBars {
+                                // playing 明确绑定实时播放态：暂停后动画立即停住并保持静态高度，
+                                // 不再残留 pause 图标或继续跳动。
+                                playing: root.playing-all;
+                                visible: row.playing && !(row-item.is-hot || row-item.is-focused);
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+
+                            // 播放键的命中区铺满整格（原版 .row-play 的 inset 区域）。
+                            // 不要按 hover 开关 enabled：enabled 依赖 is-hot、is-hot 又读
+                            // has-hover，移入这一格时会形成反馈环，hover 反馈忽明忽暗。
+                            play-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if (row.playing) {
+                                        root.toggle-playing();
+                                    } else if (row.supported) {
+                                        root.activate(row.id);
+                                    }
+                                    root.focus-release();
+                                }
+                                pointer-event(event) => {
+                                    if (event.button == PointerEventButton.right
+                                        && event.kind == PointerEventKind.down) {
+                                        root.open-context(row.id, row.pos,
+                                            self.absolute-position.x + self.mouse-x,
+                                            self.absolute-position.y + self.mouse-y);
+                                    }
+                                }
+                            }
+                            LucideIcon {
+                                size: 15px;
+                                // 当前曲目 + 实时播放态才显示暂停；暂停后回到播放键，
+                                // 避免 row.playing（只表示当前曲目）让图标一直停在 pause。
+                                src: row.playing && root.playing-all
+                                    ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                                tone: row.supported ? Theme.text : Theme.text-muted;
+                                visible: row-item.is-hot || row-item.is-focused;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+                        Rectangle { width: 6px; }
+
+                        // 歌曲：封面 40 + 标题行（徽章 + 标题）+ 歌手
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 12px;
+                            cross-axis-alignment: center;
+
+                            Rectangle {
+                                width: root.cover-size;
+                                height: root.cover-size;
+                                border-radius: 6px;
+                                background: Theme.dark ? #262626 : #e8ecf4;
+                                clip: true;
+                                Image {
+                                    source: row.cover;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    image-fit: ImageFit.cover;
+                                    visible: root.show-covers;
+                                }
+                                LucideIcon {
+                                    size: 18px;
+                                    src: @image-url("icons/music.svg");
+                                    tone: Theme.text-muted;
+                                    visible: root.show-covers && row.cover.width <= 0;
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                alignment: center;
+
+                                // 标题行：音质徽标贴在标题左侧（原版 .song-title > .quality-badge）
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    cross-axis-alignment: center;
+                                    QualityMark { tier: row.badge; }
+                                    Text {
+                                        text: row.title;
+                                        // 原版 .col-title.supported：整格变灰
+                                        color: row.supported ? Theme.text : Theme.text-muted;
+                                        font-size: 13px;
+                                        font-weight: row.playing ? 650 : 400;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    text: row.artist;
+                                    color: row.supported ? (artist-ta.has-hover ? Theme.text : Theme.text-secondary) : Theme.text-muted;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    artist-ta := TouchArea {
+                                        enabled: !root.bulk;
+                                        mouse-cursor: pointer;
+                                        clicked => { SongMenuCtl.open-artist(row.id); }
+                                        pointer-event(event) => {
+                                            if (event.button == PointerEventButton.right
+                                                && event.kind == PointerEventKind.down) {
+                                                root.open-context(row.id, row.pos,
+                                                    self.absolute-position.x + self.mouse-x,
+                                                    self.absolute-position.y + self.mouse-y);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
+
+                    // S121 右横滚区：专辑..操作整体随 h-x 平移；放不下时列表底部出现横向滚动条
+                    Rectangle {
+                        x: root.pin-w;
+                        width: parent.width - root.pin-w;
+                        height: 100%;
+                        clip: true;
+
+                        Rectangle {
+                            x: -root.h-x;
+                            width: root.h-rest;
+                            height: 100%;
+
+                    HorizontalLayout {
+                        spacing: 0px;
+                        cross-axis-alignment: center;
+
+                        CellText {
+                            text: row.album; width: 211px;
+                            color: album-ta.has-hover ? Theme.text : Theme.text-secondary;
+                            album-ta := TouchArea {
+                                enabled: !root.bulk;
+                                mouse-cursor: pointer;
+                                // S121：Shift+滚轮横向滚动
+                                scroll-event(event) => {
+                                    if (root.h-need > 0px && event.delta-x != 0) {
+                                        root.h-scroll(event.delta-x);
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                                clicked => { SongMenuCtl.open-album(row.id); }
+                                pointer-event(event) => {
+                                    if (event.button == PointerEventButton.right
+                                        && event.kind == PointerEventKind.down) {
+                                        root.open-context(row.id, row.pos,
+                                            self.absolute-position.x + self.mouse-x,
+                                            self.absolute-position.y + self.mouse-y);
+                                    }
+                                }
+                            }
+                        }
+                        // 可选列 72 + 8 间隙（与表头一致）
+                        if root.show-genre : CellText { text: row.genre; width: 80px; }
+                        if root.show-year : CellText { text: row.year; width: 80px; }
+                        if root.show-format : CellText { text: row.format; width: 80px; }
+                        Text {
+                            text: root.show-plays ? row.aux : row.duration;
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            // S120：文字区 30 + 右侧 16px 间隔（评分列开时），时长不贴评分列
+                            width: 30px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            font-family: Theme.mono-face;
+                        }
+                        if root.show-rating : Rectangle { width: 16px; }
+                        if root.show-rating : CellText {
+                            text: row.rating > 0 ? "\{row.rating} / 5" : "";
+                            width: 80px;
+                        }
+
+                        Rectangle {
+                            width: 148px;
+                            height: 100%;
+                            HorizontalLayout {
+                                alignment: end;
+                                cross-axis-alignment: center;
+                                spacing: 10px;
+                                padding-right: 8px;
+                                // 行尾操作只在悬停 / 焦点行出现；已收藏的心常驻（原版 .is-favorite）
+                                Rectangle {
+                                    width: 22px;
+                                    height: 28px;
+
+                                    fav-ta := TouchArea {
+                                        // S121：Shift+滚轮横向滚动
+                                        scroll-event(event) => {
+                                            if (root.h-need > 0px && event.delta-x != 0) {
+                                                root.h-scroll(event.delta-x);
+                                                return accept;
+                                            }
+                                            if (root.h-need > 0px
+                                                && event.modifiers.shift
+                                                && event.delta-y != 0) {
+                                                root.h-scroll(-event.delta-y);
+                                                return accept;
+                                            }
+                                            reject
+                                        }
+                                        clicked => { root.toggle-favorite(row.id); }
+                                        pointer-event(event) => {
+                                            if (event.button == PointerEventButton.right
+                                                && event.kind == PointerEventKind.down) {
+                                                root.open-context(row.id, row.pos,
+                                                    self.absolute-position.x + self.mouse-x,
+                                                    self.absolute-position.y + self.mouse-y);
+                                            }
+                                        }
+                                    }
+                                    LucideIcon {
+                                        size: 17px;
+                                        // 原版 .is-favorite 用 fill:currentColor 让心形变实心；
+                                        // Slint LucideIcon 无 fill 切换，按收藏态切实心/描边两张图。
+                                        src: row.liked ? @image-url("icons/heart-filled.svg") : @image-url("icons/heart.svg");
+                                        tone: row.liked ? Theme.favorite : Theme.text-secondary;
+                                        // 原版 favorite-btn/row-more 是 opacity:0 + hover/focus-within 才显现，
+                                        // 已收藏的心也只在悬停/焦点行显示（原版无常驻，Slint 旧版自加了常驻）。
+                                        visible: row-item.is-hot || row-item.is-focused;
+                                    }
+                                }
+                                // 拖动排序手柄（原版 .pt-drag：悬停/焦点行才显）
+                                Rectangle {
+                                    width: root.reorderable ? 22px : 0px;
+                                    height: 28px;
+
+                                    grip-ta := TouchArea {
+                                        pointer-event(event) => {
+                                            if (event.button == PointerEventButton.left) {
+                                                if (event.kind == PointerEventKind.down) {
+                                                    root.drag-from = row.pos;
+                                                    root.drag-to = row.pos;
+                                                    EventResult.accept
+                                                } else if (event.kind == PointerEventKind.up
+                                                    || event.kind == PointerEventKind.cancel) {
+                                                    let from = root.drag-from;
+                                                    let to = root.drag-to;
+                                                    root.drag-from = -1;
+                                                    root.drag-to = -1;
+                                                    if (event.kind == PointerEventKind.up
+                                                        && from >= 0 && to >= 0 && to != from) {
+                                                        root.reorder(from, to);
+                                                    }
+                                                    EventResult.accept
+                                                } else {
+                                                    EventResult.accept
+                                                }
+                                            } else {
+                                                EventResult.reject
+                                            }
+                                        }
+                                        moved => {
+                                            if (root.drag-from >= 0) {
+                                                root.drag-to = root.drop-index(
+                                                    self.absolute-position.y + self.mouse-y);
+                                            }
+                                        }
+                                    }
+                                    LucideIcon {
+                                        size: 16px;
+                                        src: @image-url("icons/grip-vertical.svg");
+                                        tone: root.drag-from == row.pos ? Theme.text : Theme.text-secondary;
+                                        // 原版默认隐藏，悬停 / 焦点行才显（.pt-drag opacity 0 → 1）
+                                        visible: row-item.is-hot || row-item.is-focused || root.drag-from >= 0;
+                                        opacity: root.drag-from >= 0 && root.drag-from != row.pos ? 0.35 : 0.8;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                }
+                                Rectangle {
+                                    width: 22px;
+                                    height: 28px;
+
+                                    more-ta := TouchArea {
+                                        // S121：Shift+滚轮横向滚动
+                                        scroll-event(event) => {
+                                            if (root.h-need > 0px && event.delta-x != 0) {
+                                                root.h-scroll(event.delta-x);
+                                                return accept;
+                                            }
+                                            if (root.h-need > 0px
+                                                && event.modifiers.shift
+                                                && event.delta-y != 0) {
+                                                root.h-scroll(-event.delta-y);
+                                                return accept;
+                                            }
+                                            reject
+                                        }
+                                        // 左键点「更多」也按按下时的光标定位，和右键同一入口
+                                        clicked => {
+                                            root.open-context(row.id, row.pos,
+                                                self.absolute-position.x + self.mouse-x,
+                                                self.absolute-position.y + self.mouse-y);
+                                        }
+                                        pointer-event(event) => {
+                                            if (event.button == PointerEventButton.right
+                                                && event.kind == PointerEventKind.down) {
+                                                root.open-context(row.id, row.pos,
+                                                    self.absolute-position.x + self.mouse-x,
+                                                    self.absolute-position.y + self.mouse-y);
+                                            }
+                                        }
+                                    }
+                                    LucideIcon {
+                                        size: 17px;
+                                        src: @image-url("icons/more-horizontal.svg");
+                                        tone: Theme.text-secondary;
+                                        visible: row-item.is-hot || row-item.is-focused;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                        }
+                    }
+                    }
+                }
+            }
+
+            // 自绘滚动条：推到窗口边缘，thumb 可点击/拖动，位置跟随 content-y。
+            // 拖动期间冻结按下瞬间的轨道/滑块几何，用窗口坐标算位移，
+            // 避免页头折叠改变视口高度时比例反复重算导致内容与滑块来回抖。
+            function sb-down(abs-y: length, local-y: length, track-h: length) {
+                let view-h = list-view.visible-height;
+                let max-scroll = max(root.total-h - view-h, 0px);
+                let thumb-h = max(36px, track-h * view-h / max(root.total-h, 1px));
+                let travel = max(track-h - thumb-h, 1px);
+                let thumb-top = travel * ((-list-view.content-y) / max(max-scroll, 1px));
+                let on-thumb = local-y >= thumb-top && local-y <= thumb-top + thumb-h;
+                root.sb-grip-wy = abs-y + local-y;
+                root.sb-track-h = track-h;
+                root.sb-thumb-h = thumb-h;
+                root.sb-max-scroll = max-scroll;
+                root.sb-grip-top = on-thumb
+                    ? local-y - thumb-top
+                    : max(0px, min(travel, local-y - thumb-h / 2));
+                let ratio = max(0, min(1, root.sb-grip-top / travel));
+                list-view.content-y = -ratio * max-scroll;
+            }
+            function sb-drag(abs-y: length, local-y: length) {
+                let travel = max(root.sb-track-h - root.sb-thumb-h, 1px);
+                let top = root.sb-grip-top + (abs-y + local-y - root.sb-grip-wy);
+                let ratio = max(0, min(1, top / travel));
+                list-view.content-y = -ratio * root.sb-max-scroll;
+            }
+
+            bar := Rectangle {
+                x: parent.width + root.scrollbar-offset;
+                y: 1px;
+                width: 6px;
+                height: parent.height - 2px;
+                background: transparent;
+                visible: root.total-h > list-view.visible-height + 1px;
+
+                Rectangle {
+                    x: 0px;
+                    width: 6px;
+                    border-radius: 3px;
+                    background: scroll-ta.pressed
+                        ? (Theme.dark ? #ffffff55 : #1d243057)
+                        : (Theme.dark ? #ffffff2e : #1d243033);
+                    height: max(36px, bar.height * list-view.visible-height
+                        / max(root.total-h, 1px));
+                    y: (bar.height - self.height)
+                        * ((-list-view.content-y)
+                           / max(root.total-h - list-view.visible-height, 1px));
+                }
+
+                scroll-ta := TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    pointer-event(event) => {
+                        if (event.button == PointerEventButton.left
+                            && event.kind == PointerEventKind.down) {
+                            sb-down(self.absolute-position.y, self.mouse-y, self.height);
+                            EventResult.accept
+                        } else {
+                            EventResult.reject
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            sb-drag(self.absolute-position.y, self.mouse-y);
+                        }
+                    }
+                }
+            }
+
+            // S121 横向滚动条：右侧固定列被冻结区挤出视口时出现，贴列表底缘。
+            // 命中区 12px 高（视觉 thumb 4px 居中），拖拽不再需要精确压住细条
+            hbar := Rectangle {
+                x: 0px;
+                y: parent.height - 12px;
+                width: list-view.width;
+                height: 12px;
+                visible: root.h-need > 0px;
+
+                Rectangle {
+                    y: 4px;
+                    x: (hbar.width - self.width)
+                        * (root.h-need > 0px ? root.h-x / root.h-need : 0);
+                    width: max(24px, hbar.width * hbar.width / max(hbar.width + root.h-need, 1px));
+                    height: 4px;
+                    border-radius: 2px;
+                    background: hscroll-ta.pressed
+                        ? (Theme.dark ? #ffffff55 : #1d243057)
+                        : (Theme.dark ? #ffffff2e : #1d243033);
+                }
+
+                hscroll-ta := TouchArea {
+                    property <length> grip-wx: 0px;
+                    property <length> grip-x: 0px;
+                    property <length> travel: 1px;
+                    pointer-event(event) => {
+                        if (event.button == PointerEventButton.left
+                            && event.kind == PointerEventKind.down) {
+                            let thumb-w = max(24px,
+                                hbar.width * hbar.width / max(hbar.width + root.h-need, 1px));
+                            self.travel = max(hbar.width - thumb-w, 1px);
+                            let thumb-x = self.travel * root.h-x / max(root.h-need, 1px);
+                            self.grip-wx = self.absolute-position.x + self.mouse-x;
+                            self.grip-x = (self.mouse-x >= thumb-x && self.mouse-x <= thumb-x + thumb-w)
+                                ? self.mouse-x - thumb-x
+                                : max(0px, min(self.travel, self.mouse-x - thumb-w / 2));
+                            root.h-x = clamp(self.grip-x / self.travel * root.h-need, 0px, root.h-need);
+                            EventResult.accept
+                        } else {
+                            EventResult.reject
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            let wx = self.absolute-position.x + self.mouse-x;
+                            root.h-x = clamp(
+                                (self.grip-x + wx - self.grip-wx) / self.travel * root.h-need,
+                                0px, root.h-need);
+                        }
+                    }
+                    // 压在横滚条上滚轮也横滚（竖向 delta 直接映射）
+                    scroll-event(event) => {
+                        if (root.h-need > 0px && (event.delta-x != 0 || event.delta-y != 0)) {
+                            root.h-scroll(event.delta-x != 0 ? event.delta-x : -event.delta-y);
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+            }
+
+            // 空态（原版 #library-empty：46px 图标 + 标题 + 提示，垂直居中）
+            if root.rows.length - root.leading-rows <= 0 && root.empty-title != "" : VerticalLayout {
+                width: parent.width - 8px;
+                height: parent.height;
+                alignment: center;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    alignment: center;
+                    LucideIcon {
+                        size: 46px;
+                        src: @image-url("icons/music.svg");
+                        tone: Theme.text-secondary;
+                        opacity: 0.5;
+                    }
+                }
+                Rectangle { height: 8px; }
+                Text {
+                    text: root.empty-title;
+                    color: Theme.text;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: root.empty-hint;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    visible: root.empty-hint != "";
+                }
+                GhostButton {
+                    label: root.empty-action-label;
+                    width: 108px;
+                    primary: true;
+                    visible: root.empty-action-label != "";
+                    clicked => { root.empty-action(); }
+                }
+            }
+        }
+    }
+}

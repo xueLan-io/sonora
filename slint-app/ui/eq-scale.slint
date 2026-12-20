@@ -1,0 +1,9 @@
+// 与 Rust eq_curve_path 的 320×120 viewbox 一致：0 dB 在 60，±12 dB 在 14/106。
+export global EqScale {
+    public pure function gain-y(gain: float) -> float {
+        return (60 - clamp(gain, -12, 12) / 12 * 46) / 120;
+    }
+    public pure function y-gain(y: float) -> float {
+        return clamp((60 - y * 120) / 46 * 12, -12, 12);
+    }
+}

@@ -1,0 +1,1507 @@
+// 通用弹层：文本输入（新建 / 重命名歌单）、二次确认（清空 / 删除）、歌单选择（加入歌单）。
+// 形态是「全窗遮罩 + 居中卡片」，所以不用 PopupWindow（它自带一个按内容兜底的浮层框，
+// 实测遮罩会被裁到 616×462），而是普通 Rectangle 叠在 Window 最上层，由 AppWindow
+// 用 `visible` 开关。
+// 单独成文件的原因同 mv-popups.slint：LineEdit 自带的 ContextMenu 若内联进 AppWindow，
+// 会把非 Sync 的 Cell 带进 InnerAppWindow，令 App 无法跨线程共享。
+import { Theme, LucideIcon, GhostButton } from "theme.slint";
+import { ListView, ScrollView, TextEdit } from "std-widgets.slint";
+import { CheckBox } from "settings-controls.slint";
+import { PlaylistRow } from "track-row.slint";
+
+
+// S044 歌单封面编辑弹层的候选（歌单内带封面的曲目）
+export struct CoverPickRow {
+    id: string,
+    title: string,
+    cover: image,
+}
+
+// 壁纸候选行（S200/S201）：标题 / 类型 / 支持性说明 / 目录标识 / 预览小窗。
+export struct WallpaperRow {
+    id: string,
+    title: string,
+    kind: string,
+    supported: bool,
+    reason: string,
+    folder: string,
+    preview: image,
+}
+
+// 输入框外壳：36px 描边容器（原版 .form-row input 口径）。
+// 用内建 TextInput 自绘，不用 std-widgets 的 LineEdit——后者背景走 FluentPalette，
+// 在深色主题里是一块白底，与产品其它控件格格不入。
+component FieldBox inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder: "";
+    callback accepted();
+    // 由弹层在显示时调用：把键盘焦点给输入框
+    callback grab-focus();
+
+    height: 36px;
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.gold : Theme.hairline;
+    background: Theme.select-bg;
+
+    input := TextInput {
+        x: 11px;
+        width: parent.width - 22px;
+        height: parent.height;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 12px;
+        single-line: true;
+        vertical-alignment: center;
+        accepted => { root.accepted(); }
+    }
+    // TextInput 没有 placeholder，空值时叠一行灰字
+    Text {
+        x: 12px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.placeholder;
+        color: Theme.text-muted;
+        font-size: 12px;
+        visible: root.text == "" && root.placeholder != "";
+    }
+    grab-focus() => { input.focus(); }
+}
+
+// 弹层卡片外壳：全窗遮罩 + 居中卡片；点遮罩等于取消
+// 注：组件定义体内访问不到 parent，遮罩尺寸必须由调用点传进来（popup 的 width/height）。
+component Sheet inherits Rectangle {
+    in property <length> fill-w: 400px;
+    in property <length> fill-h: 300px;
+    in property <length> sheet-w: 400px;
+    in property <length> sheet-h: 200px;
+    callback dismiss();
+
+    width: root.fill-w;
+    height: root.fill-h;
+    background: Theme.dark ? #00000073 : #1d24303d;
+    // 原版 #modal-mask：backdrop-filter: blur(9px)
+    backdrop-blur: 9px;
+
+    TouchArea {
+        clicked => { root.dismiss(); }
+    }
+
+    Rectangle {
+        width: root.sheet-w;
+        height: root.sheet-h;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.radius-l;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.hairline;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Theme.dark ? #00000080 : #1d243033;
+        // 吞掉卡片内的点击，避免落到遮罩上
+        TouchArea { }
+        // 卡片内容由调用点通过 @children 塞进来（组件定义体内访问不到 parent，
+        // 也不能让内容落在遮罩层上，否则标题/输入框会跑到窗口左上角）
+        @children
+    }
+}
+
+// 可滚动多行文本编辑（歌手简介 / 歌单简介共用）：内建 TextInput(single-line:false)
+// 自身没有滚动能力，长文会被直接裁掉。Flickable 承载滚动 + 自绘滚动条 +
+// cursor-position-changed 光标跟随（打字/移动光标时把光标行滚进视区）。
+// 外壳不画边框——由调用点保留自己的描边/聚焦配色。
+component MultilineEdit inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder: "";
+    out property <bool> has-focus: edit-field.has-focus;
+    background: transparent;
+    clip: true;
+
+    // 弹层显示后把焦点交给输入框（对应 PromptDialog 的 autofocus 流程）
+    public function focus-field() { edit-field.focus(); }
+
+    scroller := Flickable {
+        x: 8px;
+        y: 8px;
+        // 右侧留出滚动条通道
+        width: parent.width - 18px;
+        height: parent.height - 16px;
+        content-width: self.width;
+        content-height: max(self.height, edit-field.preferred-height + 4px);
+
+        function follow-cursor(cy: length) {
+            if (cy < self.content-y) { self.content-y = cy; }
+            if (cy + 20px > self.content-y + self.height) { self.content-y = cy + 20px - self.height; }
+        }
+
+        edit-field := TextInput {
+            width: parent.width;
+            height: max(parent.height, self.preferred-height + 4px);
+            single-line: false;
+            text <=> root.text;
+            wrap: word-wrap;
+            vertical-alignment: top;
+            font-size: 13px;
+            color: Theme.text;
+            cursor-position-changed(pos) => { scroller.follow-cursor(pos.y); }
+        }
+    }
+
+    // 滚动条：内容超高才出现；thumb 高度按可视占比，位置映射 content-y
+    if edit-field.preferred-height + 4px > scroller.height : Rectangle {
+        x: parent.width - 7px;
+        y: 6px;
+        width: 5px;
+        height: parent.height - 12px;
+
+        property <length> content-h: edit-field.preferred-height + 4px;
+        property <length> max-scroll: max(self.content-h - scroller.height, 1px);
+
+        Rectangle {
+            width: 5px;
+            border-radius: 2.5px;
+            background: sb-ta.pressed
+                ? (Theme.dark ? #ffffff55 : #1d243066)
+                : (Theme.dark ? #ffffff2e : #1d24303d);
+            height: max(30px, parent.height * scroller.height / max(parent.content-h, 1px));
+            y: (parent.height - self.height) * ((-scroller.content-y) / parent.max-scroll);
+        }
+        sb-ta := TouchArea {
+            changed pressed => {
+                // 按下即跳到该位置（与队列面板滚动条同口径）
+                if (self.pressed) { self.jump-to(); }
+            }
+            moved => { self.jump-to(); }
+            function jump-to() {
+                let thumb-h = max(30px, parent.height * scroller.height / max(parent.content-h, 1px));
+                let travel = max(parent.height - thumb-h, 1px);
+                let ratio = max(0, min(1, (self.mouse-y - thumb-h / 2) / travel));
+                scroller.content-y = -ratio * parent.max-scroll;
+            }
+        }
+    }
+
+    if root.text == "" : Text {
+        x: 13px;
+        y: 13px;
+        text: root.placeholder;
+        color: Theme.text-muted;
+        font-size: 13px;
+    }
+}
+
+// 文本输入：歌单名称单行；歌手简介启用可滚动多行编辑（S104）
+export component PromptDialog inherits Rectangle {
+    // PopupWindow 的 width/height 在组件体里读不到（实测为 0），遮罩尺寸由调用点显式传入
+    in property <length> overlay-w: 1000px;
+    in property <length> overlay-h: 700px;
+    in property <string> title: "";
+    in property <string> label: "";
+    in property <string> placeholder: "";
+    in-out property <string> value: "";
+    in property <string> error: "";
+    in property <bool> multiline: false;
+    // S229：保存 EQ 预设时多一段「设备类型」选择；空数组时完全不显示这一行
+    in property <[string]> kind-options: [];
+    in-out property <int> kind-index: 0;
+    property <bool> autofocus-pending: false;
+    callback submit();
+    callback cancel();
+
+    // 显示后把焦点交给输入框（新建 / 重命名都能直接打字）
+    changed visible => {
+        root.autofocus-pending = root.visible;
+    }
+
+    Sheet {
+        fill-w: root.overlay-w;
+        fill-h: root.overlay-h;
+        sheet-w: root.multiline ? 520px : 400px;
+        sheet-h: root.multiline ? 440px : (root.kind-options.length > 0 ? 268px : 196px);
+        dismiss() => { root.cancel(); }
+
+        VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-top: 18px;
+            padding-bottom: 16px;
+            spacing: 9px;
+
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.label;
+                color: Theme.text-muted;
+                font-size: 12px;
+                visible: root.label != "";
+            }
+            if root.kind-options.length > 0 : HorizontalLayout {
+                height: 34px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+                Text { text: "设备类型"; color: Theme.text; font-size: 12px; width: 64px; vertical-alignment: center; }
+                kind-pill := Rectangle {
+                    width: kind-content.preferred-width;
+                    height: 34px;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: kind-ta.has-hover ? Theme.border : Theme.hairline;
+                    background: kind-ta.has-hover ? Theme.bg-hover : Theme.select-bg;
+                    kind-ta := TouchArea {
+                        clicked => {
+                            root.kind-index = Math.mod(root.kind-index + 1, root.kind-options.length);
+                        }
+                    }
+                    kind-content := HorizontalLayout {
+                        height: parent.height;
+                        padding-left: 11px;
+                        padding-right: 9px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: root.kind-options[root.kind-index];
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        LucideIcon { size: 14px; src: @image-url("icons/chevron-down.svg"); tone: Theme.text-secondary; }
+                    }
+                }
+                Text { text: "点按切换"; color: Theme.text-muted; font-size: 11px; vertical-alignment: center; }
+            }
+            if root.multiline : Rectangle {
+                Timer {
+                    interval: 1ms;
+                    running: root.visible && root.autofocus-pending;
+                    triggered => {
+                        edit-box.focus-field();
+                        root.autofocus-pending = false;
+                    }
+                }
+                height: 250px;
+                border-radius: Theme.radius-s;
+                border-width: 1px;
+                border-color: edit-box.has-focus ? Theme.gold : Theme.hairline;
+                background: Theme.panel;
+                clip: true;
+                edit-box := MultilineEdit {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    text <=> root.value;
+                    placeholder: root.placeholder;
+                }
+            }
+            if !root.multiline : field := FieldBox {
+                text <=> root.value;
+                placeholder: root.placeholder;
+                accepted() => { root.submit(); }
+                Timer {
+                    interval: 1ms;
+                    running: root.visible && root.autofocus-pending;
+                    triggered => {
+                        field.grab-focus();
+                        root.autofocus-pending = false;
+                    }
+                }
+            }
+            Text {
+                text: root.error;
+                color: Theme.danger;
+                font-size: 11px;
+                visible: root.error != "";
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                GhostButton {
+                    label: "取消";
+                    width: 76px;
+                    clicked => { root.cancel(); }
+                }
+                GhostButton {
+                    label: "确定";
+                    width: 76px;
+                    primary: true;
+                    clicked => { root.submit(); }
+                }
+            }
+        }
+    }
+}
+
+// 二次确认（原版 confirmDialog）：清空 / 删除歌单这类不可撤销操作
+export component ConfirmDialog inherits Rectangle {
+    // PopupWindow 的 width/height 在组件体里读不到（实测为 0），遮罩尺寸由调用点显式传入
+    in property <length> overlay-w: 1000px;
+    in property <length> overlay-h: 700px;
+    in property <string> title: "";
+    in property <string> message: "";
+    in property <string> accept-label: "确定";
+    callback accept();
+    callback cancel();
+
+    Sheet {
+        fill-w: root.overlay-w;
+        fill-h: root.overlay-h;
+        sheet-w: 392px;
+        sheet-h: 176px;
+        dismiss() => { root.cancel(); }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.message;
+                color: Theme.text-secondary;
+                font-size: 12.5px;
+                wrap: word-wrap;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                GhostButton {
+                    label: "取消";
+                    width: 76px;
+                    clicked => { root.cancel(); }
+                }
+                GhostButton {
+                    label: root.accept-label;
+                    width: 88px;
+                    primary: true;
+                    clicked => { root.accept(); }
+                }
+            }
+        }
+    }
+}
+
+// 歌单选择（原版 pickPlaylistFor）：点击某一项即加入；底部可新建并加入
+export component PlaylistPickDialog inherits Rectangle {
+    // PopupWindow 的 width/height 在组件体里读不到（实测为 0），遮罩尺寸由调用点显式传入
+    in property <length> overlay-w: 1000px;
+    in property <length> overlay-h: 700px;
+    in property <string> head: "";
+    in property <string> hint: "点击歌单即加入";
+    in property <[PlaylistRow]> rows;
+    callback pick(string);
+    callback create();
+    callback close-request();
+
+    Sheet {
+        fill-w: root.overlay-w;
+        fill-h: root.overlay-h;
+        sheet-w: 460px;
+        sheet-h: 520px;
+        dismiss() => { root.close-request(); }
+
+        VerticalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: 18px;
+            padding-bottom: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                cross-axis-alignment: center;
+                spacing: 8px;
+                Text {
+                    text: root.head;
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: Theme.radius-s;
+                    background: cls-ta.has-hover ? Theme.bg-hover : transparent;
+                    cls-ta := TouchArea { clicked => { root.close-request(); } }
+                    LucideIcon {
+                        size: 14px;
+                        src: @image-url("icons/x.svg");
+                        tone: Theme.text-secondary;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+            Text {
+                text: root.hint;
+                color: Theme.text-muted;
+                font-size: 11.5px;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: transparent;
+
+                if root.rows.length == 0 : Text {
+                    text: "还没有歌单，先新建一个";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    y: 12px;
+                }
+                if root.rows.length > 0 : ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    for row in root.rows : Rectangle {
+                        height: 44px;
+                        border-radius: Theme.radius-s;
+                        background: row-ta.has-hover ? Theme.bg-hover : transparent;
+
+                        row-ta := TouchArea {
+                            clicked => { root.pick(row.id); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 10px;
+                            cross-axis-alignment: center;
+
+                            Rectangle {
+                                width: 30px;
+                                height: 30px;
+                                border-radius: Theme.radius-xs;
+                                background: Theme.dark ? #262626 : #e8ecf4;
+                                clip: true;
+                                Image {
+                                    source: row.cover;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    image-fit: ImageFit.cover;
+                                    visible: row.cover.width > 0;
+                                }
+                                LucideIcon {
+                                    size: 14px;
+                                    src: @image-url("icons/list-music.svg");
+                                    tone: Theme.text-muted;
+                                    visible: row.cover.width <= 0;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+                            Text {
+                                text: row.name;
+                                color: Theme.text;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: row.count + " 首";
+                                color: Theme.text-muted;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                                font-family: Theme.mono-face;
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                GhostButton {
+                    label: "新建歌单并加入";
+                    width: 136px;
+                    primary: true;
+                    clicked => { root.create(); }
+                }
+            }
+        }
+    }
+}
+
+
+// 编辑歌单（原版 playlist-edit-square → editPlaylist + openModal「编辑歌单」）：
+// 720px 宽模态卡片（原版 #modal width:min(720px, 100vw-48px)），背景高斯模糊；
+// 可编辑歌单名称 / 歌单简介（多行）/ 歌单标签（逗号分隔，最多 10 个）。
+export component PlaylistEditDialog inherits Rectangle {
+    in property <length> overlay-w: 1000px;
+    in property <length> overlay-h: 700px;
+    in-out property <string> name: "";
+    in-out property <string> description: "";
+    in-out property <string> tags: "";
+    in property <string> error: "";
+    callback submit();
+    callback cancel();
+
+    width: root.overlay-w;
+    height: root.overlay-h;
+
+    // 显示后把焦点交给名称输入框
+    changed visible => {
+        if (root.visible) {
+            name-input.focus();
+        }
+    }
+
+    // 遮罩：点空白取消
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.overlay-w;
+        height: root.overlay-h;
+        background: Theme.dark ? #00000073 : #1d24303d;
+        backdrop-blur: 9px;
+
+        TouchArea { clicked => { root.cancel(); } }
+    }
+
+    // 卡片：宽 min(720, 窗宽-48)，高度跟内容走、垂直居中
+    card := Rectangle {
+        width: min(720px, root.overlay-w - 48px);
+        height: card-body.preferred-height;
+        x: (root.overlay-w - self.width) / 2;
+        y: (root.overlay-h - self.height) / 2;
+        border-radius: Theme.radius-l;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.hairline;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.dark ? #00000080 : #1d243033;
+        // 吞掉卡片内的点击，避免落到遮罩上
+        TouchArea { }
+
+        card-body := VerticalLayout {
+            width: parent.width;
+            height: self.preferred-height;
+            spacing: 0px;
+
+            // .modal-header：19px 24px，15px 600 标题 + 关闭
+            HorizontalLayout {
+                height: 60px;
+                padding-left: 24px;
+                padding-right: 16px;
+                spacing: 12px;
+                cross-axis-alignment: center;
+                Text {
+                    text: "编辑歌单";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: Theme.radius-s;
+                    background: cls-ta.has-hover ? Theme.bg-hover : transparent;
+                    cls-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.cancel(); }
+                    }
+                    LucideIcon {
+                        size: 14px;
+                        src: @image-url("icons/x.svg");
+                        tone: Theme.text-secondary;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.hairline; }
+
+            // .modal-body：24 内边距
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
+
+                // 歌单名称
+                VerticalLayout {
+                    spacing: 7px;
+                    Text { text: "歌单名称"; color: Theme.text-secondary; font-size: 12px; }
+                    Rectangle {
+                        height: 38px;
+                        border-radius: Theme.radius-m;
+                        border-width: 1px;
+                        border-color: name-input.has-focus ? Theme.gold : Theme.hairline;
+                        background: Theme.select-bg;
+                        name-input := TextInput {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            height: parent.height;
+                            text <=> root.name;
+                            color: Theme.text;
+                            font-size: 13px;
+                            single-line: true;
+                            vertical-alignment: center;
+                            accepted => { root.submit(); }
+                        }
+                    }
+                }
+
+                // 歌单简介（多行，原版 textarea rows=4 / min-height 90）
+                VerticalLayout {
+                    spacing: 7px;
+                    Text { text: "歌单简介"; color: Theme.text-secondary; font-size: 12px; }
+                    Rectangle {
+                        height: 96px;
+                        clip: true;
+                        border-radius: Theme.radius-m;
+                        border-width: 1px;
+                        border-color: desc-input.has-focus ? Theme.gold : Theme.hairline;
+                        background: Theme.select-bg;
+                        // 歌单简介长文同样需要滚动（MultilineEdit：Flickable + 滚动条 + 光标跟随）
+                        desc-input := MultilineEdit {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: parent.height;
+                            text <=> root.description;
+                        }
+                    }
+                }
+
+                // 歌单标签
+                VerticalLayout {
+                    spacing: 7px;
+                    Text { text: "歌单标签"; color: Theme.text-secondary; font-size: 12px; }
+                    Rectangle {
+                        height: 38px;
+                        border-radius: Theme.radius-m;
+                        border-width: 1px;
+                        border-color: tags-input.has-focus ? Theme.gold : Theme.hairline;
+                        background: Theme.select-bg;
+                        tags-input := TextInput {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            height: parent.height;
+                            text <=> root.tags;
+                            color: Theme.text;
+                            font-size: 13px;
+                            single-line: true;
+                            vertical-alignment: center;
+                            accepted => { root.submit(); }
+                        }
+                        Text {
+                            x: 13px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text: "用逗号分隔，最多 10 个";
+                            color: Theme.text-muted;
+                            font-size: 13px;
+                            visible: root.tags == "";
+                        }
+                    }
+                }
+
+                // 校验 / 保存错误（原版 .path-error）：常驻实例按错误文案高度显隐，
+                // 避免新出现的条件子树延迟布局导致高度为 0
+                Rectangle {
+                    visible: root.error != "";
+                    height: root.error != "" ? err-text.preferred-height + 16px : 0px;
+                    border-radius: Theme.radius-s;
+                    background: Theme.dark ? #d8a2a21a : #9a41410f;
+                    err-text := Text {
+                        x: 12px;
+                        y: 8px;
+                        width: parent.width - 24px;
+                        height: self.preferred-height;
+                        text: root.error;
+                        color: Theme.danger;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // .modal-actions：右对齐，padding-top 12
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    padding-top: 12px;
+                    GhostButton {
+                        label: "取消";
+                        width: 76px;
+                        clicked => { root.cancel(); }
+                    }
+                    GhostButton {
+                        label: "保存";
+                        width: 84px;
+                        primary: true;
+                        clicked => { root.submit(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 已隐藏壁纸管理（set-look.007）：列出 wallpaper_blocklist 里的来源文件夹名，
+// 支持单条恢复与全部恢复。空态提示与原版一致。
+export component BlocklistDialog inherits Rectangle {
+    in property <length> overlay-w: 1000px;
+    in property <length> overlay-h: 700px;
+    in property <[string]> names;
+    callback restore-one(string);
+    callback restore-all();
+    callback close-request();
+
+    Sheet {
+        fill-w: root.overlay-w;
+        fill-h: root.overlay-h;
+        sheet-w: 480px;
+        sheet-h: 460px;
+        dismiss() => { root.close-request(); }
+
+        VerticalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: 18px;
+            padding-bottom: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                cross-axis-alignment: center;
+                Text {
+                    text: "已隐藏的壁纸";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: Theme.radius-s;
+                    background: blc-ta.has-hover ? Theme.bg-hover : transparent;
+                    blc-ta := TouchArea { clicked => { root.close-request(); } }
+                    LucideIcon {
+                        size: 14px;
+                        src: @image-url("icons/x.svg");
+                        tone: Theme.text-secondary;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+            Text {
+                text: "导入弹窗里点「不再显示」的条目会出现在这里。";
+                color: Theme.text-muted;
+                font-size: 11.5px;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                if root.names.length == 0 : Text {
+                    text: "没有隐藏任何壁纸。";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    y: 12px;
+                }
+                if root.names.length > 0 : ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    for name in root.names : Rectangle {
+                        height: 44px;
+                        border-radius: Theme.radius-s;
+                        background: blr-ta.has-hover ? Theme.bg-hover : transparent;
+                        blr-ta := TouchArea { }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 10px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: name;
+                                color: Theme.text;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Rectangle {
+                                width: 58px;
+                                height: 26px;
+                                border-radius: Theme.radius-s;
+                                border-width: 1px;
+                                border-color: Theme.hairline;
+                                background:blr-bta.has-hover ? Theme.bg-hover : transparent;
+                                blr-bta := TouchArea { clicked => { root.restore-one(name); } }
+                                Text {
+                                    text: "恢复";
+                                    color: Theme.text;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                GhostButton {
+                    label: "恢复全部";
+                    width: 100px;
+                    enabled: root.names.length > 0;
+                    clicked => { root.restore-all(); }
+                }
+                GhostButton {
+                    label: "关闭";
+                    width: 80px;
+                    clicked => { root.close-request(); }
+                }
+            }
+        }
+    }
+}
+// 壁纸候选导入（S200/S201/S202 对齐原版）：先在设置页选文件夹并扫描，
+// 再弹本层逐条预览 / 「导入并启用」/「不再显示」。形态同原版 #modal：
+// 全窗遮罩 + 居中卡片，页头标题 + 关闭，候选为圆角列表行（预览小窗 + 文案 + 操作）。
+export component WallpaperImportDialog inherits Rectangle {
+    in property <length> overlay-w: 1000px;
+    in property <length> overlay-h: 700px;
+    in property <[WallpaperRow]> rows;
+    in property <string> status: "";
+    callback import-one(string);
+    callback hide-one(string);
+    callback close-request();
+
+    Sheet {
+        fill-w: root.overlay-w;
+        fill-h: root.overlay-h;
+        sheet-w: 640px;
+        sheet-h: 540px;
+        dismiss() => { root.close-request(); }
+
+        VerticalLayout {
+            spacing: 0px;
+
+            // 页头：主题色竖条 + 标题 + 关闭（原版 #modal .modal-header）
+            HorizontalLayout {
+                height: 52px;
+                padding-left: 20px;
+                padding-right: 14px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+                Rectangle { width: 3px; height: 16px; border-radius: 2px; background: Theme.primary; }
+                Text {
+                    text: "选择动态壁纸";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: Theme.radius-s;
+                    background: wic-ta.has-hover ? Theme.bg-hover : transparent;
+                    wic-ta := TouchArea { clicked => { root.close-request(); } }
+                    LucideIcon {
+                        size: 14px;
+                        src: @image-url("icons/x.svg");
+                        tone: Theme.text-secondary;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.hairline; }
+
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 14px;
+                padding-bottom: 14px;
+                spacing: 10px;
+                vertical-stretch: 1;
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
+
+                    if root.rows.length == 0 : VerticalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        LucideIcon { size: 30px; src: @image-url("icons/image.svg"); tone: Theme.text-muted; }
+                        Text {
+                            text: root.status == "" ? "这个文件夹里没有找到 Wallpaper Engine 壁纸（需包含 project.json）" : root.status;
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            width: parent.width - 90px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.rows.length > 0 : ListView {
+                        width: parent.width;
+                        height: parent.height;
+                        for row in root.rows : Rectangle {
+                            height: 88px;
+                            background: transparent;
+
+                            Rectangle {
+                                x: 2px;
+                                y: 3px;
+                                width: parent.width - 4px;
+                                height: 80px;
+                                border-radius: Theme.radius-m;
+                                border-width: 1px;
+                                border-color: Theme.hairline;
+                                background: row-hover.has-hover ? Theme.bg-hover : Theme.panel;
+                                clip: true;
+
+                                row-hover := TouchArea { }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 12px;
+                                    spacing: 12px;
+                                    cross-axis-alignment: center;
+
+                                    // 预览小窗（原版 .wallpaper-option-preview）：16:9 圆角缩略图
+                                    Rectangle {
+                                        width: 100px;
+                                        height: 58px;
+                                        border-radius: Theme.radius-s;
+                                        background: Theme.bg;
+                                        clip: true;
+                                        if row.preview.width > 0 : Image {
+                                            source: row.preview;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            image-fit: cover;
+                                        }
+                                        if row.preview.width == 0 : LucideIcon {
+                                            size: 20px;
+                                            src: @image-url("icons/image.svg");
+                                            tone: Theme.text-muted;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        alignment: center;
+                                        Text {
+                                            text: row.title;
+                                            color: row.supported ? Theme.text : Theme.text-muted;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: row.supported
+                                                ? (row.kind == "video" ? "视频 · 应用内静音循环"
+                                                    : row.kind == "scene" ? "场景 · 实时渲染（复杂效果部分还原）"
+                                                    : "图片 · 静态背景")
+                                                : (row.reason == "" ? "暂不支持" : row.reason);
+                                            color: row.supported ? Theme.text-muted : Theme.gold;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    // 「不再显示」（原版 .wallpaper-option-hide：描边按钮 + x 图标）
+                                    Rectangle {
+                                        width: 96px;
+                                        height: 30px;
+                                        border-radius: Theme.radius-s;
+                                        border-width: 1px;
+                                        border-color: hide-ta.has-hover ? Theme.border : Theme.hairline;
+                                        background: hide-ta.has-hover ? Theme.bg-hover : transparent;
+                                        hide-ta := TouchArea { clicked => { root.hide-one(row.id); } }
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            cross-axis-alignment: center;
+                                            spacing: 5px;
+                                            LucideIcon { size: 12px; src: @image-url("icons/x.svg"); tone: Theme.text-muted; }
+                                            Text { text: "不再显示"; color: Theme.text-secondary; font-size: 11px; vertical-alignment: center; }
+                                        }
+                                    }
+
+                                    // 「导入并启用」（原版 .btn.primary：主题色按钮 + 导入图标）
+                                    if row.supported : Rectangle {
+                                        width: 104px;
+                                        height: 30px;
+                                        border-radius: Theme.radius-s;
+                                        background: use-ta.pressed
+                                            ? Theme.primary.with-alpha(0.82)
+                                            : (use-ta.has-hover ? Theme.primary.with-alpha(0.9) : Theme.primary);
+                                        use-ta := TouchArea { clicked => { root.import-one(row.id); } }
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            cross-axis-alignment: center;
+                                            spacing: 5px;
+                                            LucideIcon { size: 12px; src: @image-url("icons/folder-input.svg"); tone: Theme.on-primary; }
+                                            Text { text: "导入并启用"; color: Theme.on-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// S044 更换歌单封面二级弹层（原版 openPlaylistCoverEditor 简化对齐）：
+// 当前封面预览 + 歌单内带封面的歌曲候选（最多 24 首，点即设为歌单封面）
+// + 「选择本地图片…」写独立封面。保存逻辑在 Rust，完成后关闭并刷新 Hero/侧栏。
+export component PlaylistCoverDialog inherits Rectangle {
+    in property <length> overlay-w: 1000px;
+    in property <length> overlay-h: 700px;
+    in property <string> name: "";
+    in property <image> current;
+    in property <string> note: "";
+    in property <[CoverPickRow]> picks;
+    callback pick(string);
+    callback pick-file();
+    callback cancel();
+
+    width: root.overlay-w;
+    height: root.overlay-h;
+
+    // 遮罩：点空白取消
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.overlay-w;
+        height: root.overlay-h;
+        background: Theme.dark ? #00000073 : #1d24303d;
+        backdrop-blur: 9px;
+        TouchArea { clicked => { root.cancel(); } }
+    }
+
+    card := Rectangle {
+        width: min(640px, root.overlay-w - 48px);
+        height: body.preferred-height;
+        x: (root.overlay-w - self.width) / 2;
+        y: (root.overlay-h - self.height) / 2;
+        border-radius: Theme.radius-l;
+        background: Theme.bg-elevated;
+        border-width: 1px;
+        border-color: Theme.hairline;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.dark ? #00000080 : #1d243033;
+        // 吞掉卡片内点击，避免落到遮罩
+        TouchArea { }
+
+        body := VerticalLayout {
+            width: parent.width;
+            height: self.preferred-height;
+            spacing: 0px;
+
+            // 标题行
+            HorizontalLayout {
+                height: 56px;
+                padding-left: 22px;
+                padding-right: 14px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+                Text {
+                    text: "更换歌单封面";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: Theme.radius-s;
+                    background: x-ta.has-hover ? Theme.bg-hover : transparent;
+                    x-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.cancel(); }
+                    }
+                    LucideIcon {
+                        size: 14px;
+                        src: @image-url("icons/x.svg");
+                        tone: Theme.text-secondary;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.hairline; }
+
+            VerticalLayout {
+                padding: 22px;
+                spacing: 14px;
+
+                // 当前封面 + 本地图片
+                HorizontalLayout {
+                    spacing: 14px;
+                    cross-axis-alignment: center;
+                    Rectangle {
+                        width: 84px;
+                        height: 84px;
+                        border-radius: Theme.radius-m;
+                        background: @linear-gradient(140deg, Theme.bg-active, Theme.bg-elevated);
+                        clip: true;
+                        Image {
+                            source: root.current;
+                            width: parent.width;
+                            height: parent.height;
+                            image-fit: ImageFit.cover;
+                            visible: root.current.width > 0;
+                        }
+                        LucideIcon {
+                            size: 26px;
+                            src: @image-url("icons/list-music.svg");
+                            tone: Theme.text-muted;
+                            visible: root.current.width <= 0;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+                        alignment: center;
+                        Text {
+                            text: root.name;
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.note;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            GhostButton {
+                                label: "选择本地图片…";
+                                width: 136px;
+                                clicked => { root.pick-file(); }
+                            }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.hairline; }
+
+                VerticalLayout {
+                    spacing: 5px;
+                    Text {
+                        text: "从歌单选一首";
+                        color: Theme.text;
+                        font-size: 13px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: "用歌单里任意一首歌的封面作为歌单封面，不会改动那首歌。";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                    }
+                }
+
+                if root.picks.length == 0 : Text {
+                    text: "这个歌单还没有带封面的歌曲，可以选择本地图片。";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                }
+                if root.picks.length > 0 : Rectangle {
+                    height: 238px;
+                    clip: true;
+                    Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: self.width;
+                        content-height: picks-grid.preferred-height;
+                        picks-grid := FlexboxLayout {
+                            width: parent.width;
+                            spacing: 8px;
+                            for pick in root.picks : Rectangle {
+                                width: 96px;
+                                height: 106px;
+                                border-radius: Theme.radius-m;
+                                background: p-ta.has-hover ? Theme.bg-hover : transparent;
+                                p-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.pick(pick.id); }
+                                }
+                                VerticalLayout {
+                                    spacing: 5px;
+                                    alignment: center;
+                                    padding-top: 4px;
+                                    Rectangle {
+                                        width: 68px;
+                                        height: 68px;
+                                        border-radius: Theme.radius-s;
+                                        background: Theme.dark ? #262626 : #e8ecf4;
+                                        clip: true;
+                                        Image {
+                                            source: pick.cover;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            image-fit: ImageFit.cover;
+                                        }
+                                    }
+                                    Text {
+                                        text: pick.title;
+                                        color: Theme.text-secondary;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                        horizontal-alignment: center;
+                                        width: parent.width - 6px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// S223：清理缓存弹窗（对齐原版 openCacheCleanup）：先列体积与条目，
+// 勾选 + 勾上确认框后才能执行；去向（回收站 / data/.trash）在警告区写明。
+export struct CacheCleanRow {
+    index: int,
+    id: string,
+    label: string,
+    note: string,
+    size-text: string,
+    removable-text: string,
+    sensitive: bool,
+    empty: bool,
+    checked: bool,
+}
+
+export component CacheCleanDialog inherits Rectangle {
+    in property <length> overlay-w: 1000px;
+    in property <length> overlay-h: 700px;
+    in property <[CacheCleanRow]> items;
+    in property <string> trash-note: "";
+    in property <string> clean-label: "清理选中项";
+    in property <bool> can-clean: false;
+    in-out property <bool> ack: false;
+    callback close-request();
+    callback set-checked(int, bool);
+    callback confirm-clean();
+
+    Sheet {
+        fill-w: root.overlay-w;
+        fill-h: root.overlay-h;
+        sheet-w: min(600px, root.overlay-w - 48px);
+        sheet-h: min(640px, root.overlay-h - 48px);
+        dismiss() => { root.close-request(); }
+
+        VerticalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: 18px;
+            padding-bottom: 16px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                cross-axis-alignment: center;
+                Text {
+                    text: "清理缓存";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: Theme.radius-s;
+                    background: cc-ta.has-hover ? Theme.bg-hover : transparent;
+                    cc-ta := TouchArea { clicked => { root.close-request(); } }
+                    LucideIcon {
+                        size: 14px;
+                        src: @image-url("icons/x.svg");
+                        tone: Theme.text-secondary;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+            Text {
+                text: "下面都是可以从原始文件重建的缓存。选中后清理，不会改动曲库、统计、歌单、设置，也不碰你的音乐文件。";
+                color: Theme.text-secondary;
+                font-size: 11.5px;
+                wrap: word-wrap;
+            }
+            Rectangle {
+                border-radius: Theme.radius-m;
+                border-width: 1px;
+                border-color: Theme.dark ? #7d3a3a55 : #a04a4a55;
+                background: Theme.dark ? #7d3a3a1a : #a04a4a12;
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 3px;
+                    Text { text: "清理后无法自动恢复"; color: Theme.danger; font-size: 12px; font-weight: 600; }
+                    Text { text: root.trash-note; color: Theme.text-secondary; font-size: 11px; wrap: word-wrap; }
+                    Text { text: "歌词版本需要重新搜索下载；场景壁纸要重新导入源包解包；解密产物删掉后只能回到原始加密文件重新解密。"; color: Theme.text-secondary; font-size: 11px; wrap: word-wrap; }
+                }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for item in root.items : Rectangle {
+                    height: 58px;
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        CheckBox {
+                            on: item.checked;
+                            enabled: !item.empty;
+                            toggled => { root.set-checked(item.index, !item.checked); }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            alignment: center;
+                            Text {
+                                text: item.label;
+                                color: item.sensitive ? Theme.danger : Theme.text;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: item.note;
+                                color: Theme.text-secondary;
+                                font-size: 10.5px;
+                                wrap: word-wrap;
+                                overflow: elide;
+                                max-height: 28px;
+                            }
+                        }
+                        VerticalLayout {
+                            width: 150px;
+                            spacing: 2px;
+                            alignment: center;
+                            Text { text: item.size-text; color: Theme.text-secondary; font-size: 11px; horizontal-alignment: right; }
+                            Text { text: item.removable-text; color: item.empty ? Theme.text-muted : Theme.gold; font-size: 10.5px; horizontal-alignment: right; }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: 22px;
+                spacing: 7px;
+                cross-axis-alignment: center;
+                CheckBox { on: root.ack; toggled => { root.ack = !root.ack; } }
+                Text {
+                    text: "我知道这些内容会被删除，并且确认不再需要（上面的红色提示已读）";
+                    color: Theme.text;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                GhostButton { label: "取消"; width: 80px; clicked => { root.close-request(); } }
+                GhostButton {
+                    label: root.clean-label;
+                    width: 220px;
+                    enabled: root.can-clean && root.ack;
+                    clicked => { root.confirm-clean(); }
+                }
+            }
+        }
+    }
+}
+
+// S225：第三方版权与许可——应用内直接查看 THIRD-PARTY-NOTICES.md 与组件清单，
+// 不再只把文件落到数据目录（原版 openModal(.legal-text)）。
+export component LicensesDialog inherits Rectangle {
+    in property <length> overlay-w: 1000px;
+    in property <length> overlay-h: 700px;
+    in property <string> text: "";
+    callback close-request();
+
+    Sheet {
+        fill-w: root.overlay-w;
+        fill-h: root.overlay-h;
+        sheet-w: min(680px, root.overlay-w - 48px);
+        sheet-h: min(600px, root.overlay-h - 48px);
+        dismiss() => { root.close-request(); }
+
+        VerticalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: 18px;
+            padding-bottom: 16px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                cross-axis-alignment: center;
+                Text {
+                    text: "第三方版权与许可";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: Theme.radius-s;
+                    background: lc-ta.has-hover ? Theme.bg-hover : transparent;
+                    lc-ta := TouchArea { clicked => { root.close-request(); } }
+                    LucideIcon {
+                        size: 14px;
+                        src: @image-url("icons/x.svg");
+                        tone: Theme.text-secondary;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    Text {
+                        text: root.text;
+                        color: Theme.text;
+                        font-size: 12px;
+                        font-family: Theme.mono-face;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
