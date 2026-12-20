@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="eqd-svg" viewBox="0 0 180 130" aria-hidden="true">
+    <defs>
+      <linearGradient id="eqd-hp-band" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#525b6d"/><stop offset=".5" stop-color="#2a3141"/><stop offset="1" stop-color="#121722"/>
+      </linearGradient>
+      <linearGradient id="eqd-hp-cup" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#525b6d"/><stop offset=".55" stop-color="#2a3141"/><stop offset="1" stop-color="#121722"/>
+      </linearGradient>
+      <linearGradient id="eqd-hp-pad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#2a3141"/><stop offset="1" stop-color="#121722"/>
+      </linearGradient>
+      <linearGradient id="eqd-hp-metal" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" stop-color="#121722"/><stop offset=".5" stop-color="#525b6d"/><stop offset="1" stop-color="#121722"/>
+      </linearGradient>
+      <pattern id="eqd-hp-mesh" width="4" height="4" patternUnits="userSpaceOnUse">
+        <rect width="4" height="4" fill="#121722"/><circle cx="1" cy="1" r=".7" fill="#525b6d" opacity=".55"/>
+      </pattern>
+    </defs>
+    <ellipse cx="90" cy="123" rx="60" ry="4.5" fill="rgba(0,0,0,.28)"/>
+    <path d="M33 64 C33 18 59 8 90 8 C121 8 147 18 147 64" fill="none" stroke="url(#eqd-hp-band)" stroke-width="14" stroke-linecap="round"/>
+    <path d="M39 61 C40 27 62 17 90 17 C118 17 140 27 141 61" fill="none" stroke="url(#eqd-hp-mesh)" stroke-width="7" stroke-linecap="round" opacity=".8"/>
+    <path d="M34 53 C36 24 59 12 86 11" fill="none" stroke="rgba(255,255,255,.32)" stroke-width="2" stroke-linecap="round"/>
+    <path d="M44 51 C47 29 64 21 90 21 C116 21 133 29 136 51" fill="none" stroke="#525b6d" stroke-width="1" stroke-dasharray="2 5" opacity=".55"/>
+    <rect x="27" y="55" width="12" height="20" rx="3" fill="url(#eqd-hp-metal)"/>
+    <rect x="141" y="55" width="12" height="20" rx="3" fill="url(#eqd-hp-metal)"/>
+    <circle cx="33" cy="74" r="5" fill="#121722"/>
+    <circle cx="147" cy="74" r="5" fill="#121722"/>
+    <g class="eqd-cup" transform="rotate(-7 41 94)">
+      <rect x="29" y="62" width="24" height="66" rx="12" fill="url(#eqd-hp-cup)" stroke="rgba(0,0,0,.35)" stroke-width="1.5"/>
+      <rect x="33" y="67" width="11" height="56" rx="5" fill="url(#eqd-hp-pad)" opacity=".9"/>
+      <path d="M34 78 Q36 69 42 67" fill="none" stroke="rgba(255,255,255,.4)" stroke-width="2" stroke-linecap="round"/>
+      <rect x="34" y="54" width="6" height="12" rx="2" fill="url(#eqd-hp-metal)"/>
+    </g>
+    <g class="eqd-cup" transform="rotate(7 140 94)">
+      <rect x="128" y="62" width="24" height="66" rx="12" fill="url(#eqd-hp-cup)" stroke="rgba(0,0,0,.35)" stroke-width="1.5"/>
+      <rect x="137" y="67" width="11" height="56" rx="5" fill="url(#eqd-hp-pad)" opacity=".9"/>
+      <path d="M147 78 Q145 69 139 67" fill="none" stroke="rgba(255,255,255,.4)" stroke-width="2" stroke-linecap="round"/>
+      <rect x="140" y="54" width="6" height="12" rx="2" fill="url(#eqd-hp-metal)"/>
+    </g>
+  </svg>

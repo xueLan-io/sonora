@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="eqd-svg" viewBox="0 0 180 130" aria-hidden="true">
+    <defs>
+      <linearGradient id="eqd-dac-body" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#525b6d"/><stop offset=".55" stop-color="#2a3141"/><stop offset="1" stop-color="#121722"/>
+      </linearGradient>
+      <radialGradient id="eqd-dac-knob" cx=".35" cy=".3" r=".8">
+        <stop offset="0" stop-color="#525b6d"/><stop offset="1" stop-color="#121722"/>
+      </radialGradient>
+    </defs>
+    <ellipse cx="90" cy="120" rx="66" ry="4" fill="rgba(0,0,0,.26)"/>
+    <rect x="14" y="40" width="152" height="62" rx="10" fill="url(#eqd-dac-body)" stroke="rgba(0,0,0,.35)" stroke-width="1.5"/>
+    <rect x="24" y="52" width="58" height="26" rx="4" fill="#121722" stroke="color-mix(in srgb, #c9ab6d 45%, transparent)"/>
+    <path d="M30 75 L38 69 L46 72 L54 62 L62 66 L70 58 L78 60" fill="none" stroke="#c9ab6d" stroke-width="1.6" opacity=".85"/>
+    <circle cx="140" cy="71" r="18" fill="url(#eqd-dac-knob)" stroke="rgba(255,255,255,.15)"/>
+    <rect x="139" y="57" width="2" height="8" rx="1" fill="#c9ab6d" opacity=".8"/>
+    <circle cx="103" cy="65" r="3" fill="#121722"/>
+    <circle cx="103" cy="78" r="3" fill="#121722"/>
+    <path d="M20 46 H160" stroke="rgba(255,255,255,.18)"/>
+  </svg>
