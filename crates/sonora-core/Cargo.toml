@@ -1,0 +1,86 @@
+[package]
+name = "sonora-core"
+version = "0.8.0"
+edition = "2021"
+description = "声屿 Sonora 业务内核（无 UI 依赖）"
+rust-version = "1.82"
+
+[lib]
+name = "sonora_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libloading = "0.8"
+base64 = "0.22"
+
+# 音频解码与输出
+symphonia = { version = "0.6", default-features = false, features = ["all"] }
+cpal = "0.18"
+rustfft = "6"
+rtrb = "0.3"
+
+# 标签读写
+lofty = "0.25"
+chardetng = "1.0.0"
+encoding_rs = "0.8.42"
+
+# 本地数据库
+redb = "2"
+rusqlite = { version = "0.37", features = ["bundled"] }
+quick-xml = "0.41"
+
+# KRC 歌词 zlib 解压/压缩（压缩仅测试造样本用）
+miniz_oxide = "0.8"
+
+# 原生对话框
+rfd = "0.17"
+
+# DLNA 组播
+socket2 = { version = "0.5", features = ["all"] }
+sha2 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[target.'cfg(windows)'.dependencies]
+maolan-asio = '=0.0.1'
+winreg = "0.56"
+windows-core = { version = "0.62", default-features = false }
+windows = { version = "0.62", features = [
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_Threading",
+    "Win32_System_Power",
+    "Win32_Security",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_Shell_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+    "Foundation",
+    "Media",
+    "Storage",
+    "Storage_Streams",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Media_Control"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+opt-level = 2
