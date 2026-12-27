@@ -1,0 +1,247 @@
+/* 默认应用精简窗：自带配色，不依赖主窗的 design-system 变量（独立文档）。 */
+:root {
+  color-scheme: dark;
+  --bg: #141414;
+  --bg-elevated: #1e1e1e;
+  --bg-hover: #2d2d2d;
+  --border: #3a3a3a;
+  --text: #e0e0e0;
+  --text-secondary: #a1a1a1;
+  --text-muted: #909090;
+  --titlebar: #17181b;
+  --bar: #1b1d21;
+  --stage: #0d0e11;
+  --accent: #c9a66f;
+  --font: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eef1f6;
+  --bg-elevated: #ffffff;
+  --bg-hover: #e5eaf2;
+  --border: #d4dae4;
+  --text: #1d2430;
+  --text-secondary: #5b6575;
+  --text-muted: #78818f;
+  --titlebar: #f6f8fb;
+  --bar: #f3f5f9;
+  --stage: #e4e8f0;
+  --accent: #9a7a48;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body { font: 13px/1.45 var(--font); color: var(--text); background: var(--bg); user-select: none; }
+button, input, select { font: inherit; color: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.icon { width: 16px; height: 16px; flex: 0 0 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.icon.sm { width: 14px; height: 14px; flex-basis: 14px; }
+
+.launch-window {
+  position: relative;
+  display: flex; flex-direction: column;
+  width: 100vw; height: 100vh;
+  container-type: size;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* 标题栏：左上角即「打开主窗」图标入口，其余区域可拖动 */
+.lw-titlebar {
+  flex: 0 0 36px; height: 36px;
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 6px 0 8px;
+  background: var(--titlebar);
+  border-bottom: 1px solid var(--border);
+}
+.lw-drag { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 100%; cursor: move; }
+.lw-open-full {
+  flex: none; width: 28px; height: 26px; display: grid; place-items: center;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary);
+  transition: background .14s, color .14s;
+}
+.lw-open-full:hover { background: var(--bg-hover); color: var(--text); }
+.lw-open-full .icon { width: 16px; height: 16px; flex-basis: 16px; }
+.lw-kind {
+  flex: none; padding: 1px 6px; border-radius: 4px; font-size: 10px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent);
+}
+.lw-file {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; color: var(--text-secondary); pointer-events: none;
+}
+.lw-win-btns { flex: none; display: flex; gap: 2px; }
+.lw-win-btn {
+  width: 28px; height: 26px; display: grid; place-items: center;
+  border: 0; border-radius: 5px; background: transparent; color: var(--text-secondary);
+}
+.lw-win-btn:hover { background: var(--bg-hover); color: var(--text); }
+.lw-win-btn.close:hover { background: #c46b6b; color: #fff; }
+
+/* 内容区：音频封面 / 视频画面，绝无侧边栏 */
+.lw-stage {
+  flex: 1; min-height: 0; position: relative; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--stage);
+}
+.lw-audio { display: flex; align-items: center; gap: 18px; width: 100%; padding: 0 24px; }
+.lw-cover {
+  flex: none; width: 108px; height: 108px; border-radius: 10px;
+  background:
+    radial-gradient(circle at 30% 28%, #c9a66f 0%, transparent 48%),
+    radial-gradient(circle at 78% 74%, #5d6f8a 0%, transparent 52%),
+    linear-gradient(135deg, #2c2a34, #17191f);
+  box-shadow: 0 8px 26px #00000050, inset 0 0 0 1px #ffffff18;
+  display: grid; place-items: center; overflow: hidden;
+}
+.lw-cover img { width: 100%; height: 100%; object-fit: cover; }
+.lw-cover .icon { width: 30px; height: 30px; color: #f2ece1; opacity: .9; }
+.lw-meta { min-width: 0; flex: 1; }
+.lw-title {
+  font-size: 18px; font-weight: 600; letter-spacing: .01em;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lw-sub { margin-top: 5px; font-size: 13px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lw-badge {
+  margin-top: 12px; display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; border-radius: 999px; font-size: 11px;
+  color: var(--text-secondary); border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
+}
+.lw-badge .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.lw-video { display: none; width: 100%; height: 100%; position: relative; }
+/* 视频模式：画面铺满窗口，标题栏/底栏变成浮层；闲置时整组淡出，和常见播放器一致。 */
+.launch-window.is-video .lw-titlebar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 3;
+  background: linear-gradient(#000c, #0000); border-bottom: 0; color: #f1efec;
+}
+.launch-window.is-video .lw-titlebar .lw-open-full,
+.launch-window.is-video .lw-titlebar .lw-win-btn,
+.launch-window.is-video .lw-titlebar .lw-file { color: #eceae7; }
+.launch-window.is-video .lw-titlebar .lw-open-full:hover,
+.launch-window.is-video .lw-titlebar .lw-win-btn:hover { background: #ffffff24; color: #fff; }
+.launch-window.is-video .lw-bar {
+  position: absolute; bottom: 0; left: 0; right: 0; z-index: 3;
+  background: linear-gradient(#0000, #000d); border-top: 0; color: #f1efec;
+}
+.launch-window.is-video .lw-bar .lw-btn,
+.launch-window.is-video .lw-bar .lw-time { color: #eceae7; }
+.launch-window.is-video .lw-bar .lw-btn:hover { background: #ffffff24; color: #fff; }
+.launch-window.is-video .lw-bar .lw-seek-track { background: #ffffff38; }
+.launch-window.is-video .lw-bar .lw-seek-fill { background: #f4f1ea; }
+.launch-window.is-video .lw-speed { background: #ffffff1a; color: #eee; border-color: #ffffff2e; }
+.launch-window.is-video .lw-status { bottom: 72px; }
+.launch-window.is-video .lw-audio { display: none; }
+.launch-window.is-video .lw-video { display: block; }
+.launch-window.is-video .lw-audio-only { display: none; }
+.lw-video-only { display: none; }
+.launch-window.is-video .lw-video-only { display: flex; }
+.lw-video-frame {
+  width: 100%; height: 100%; position: relative;
+  background: #000; display: grid; place-items: center;
+}
+.lw-video-picture {
+  width: min(100cqw, calc(100cqh * 16 / 9));
+  aspect-ratio: 16 / 9; position: relative;
+  background: linear-gradient(160deg, #141921, #0b0c0f 70%);
+  display: grid; place-items: center;
+}
+#lw-canvas { display: block; width: 100%; height: 100%; }
+.lw-stage-play {
+  position: absolute; width: 56px; height: 56px; border-radius: 50%;
+  display: grid; place-items: center;
+  border: 1px solid #ffffff38; background: #00000066; color: #f4f1ea;
+  opacity: 0; transform: scale(.94); pointer-events: none;
+  transition: opacity .18s, transform .18s;
+}
+.lw-stage-play .icon { width: 24px; height: 24px; flex-basis: 24px; }
+/* 中央播放/暂停键由周边活动状态驱动（不再 :hover 常驻）；闲置后与周边一起收起。 */
+.launch-window.is-video:not(.chrome-idle) .lw-stage-play { opacity: 1; transform: none; pointer-events: auto; }
+.lw-video-title {
+  position: absolute; top: 42px; left: 14px; z-index: 1;
+  padding: 4px 10px; border-radius: 6px; font-size: 11px; color: #f1efec;
+  background: #0000005c; max-width: 70%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lw-status {
+  position: absolute; left: 14px; bottom: 10px; z-index: 2;
+  font-size: 11px; color: var(--text-secondary);
+  background: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
+  padding: 3px 9px; border-radius: 999px; pointer-events: none;
+}
+.lw-status:empty { display: none; }
+
+/* 简化底部播放条：细进度线 + 单行控件 */
+.lw-bar { flex: 0 0 auto; background: var(--bar); border-top: 1px solid var(--border); }
+.lw-seek { height: 12px; display: flex; align-items: center; cursor: pointer; }
+.lw-seek-track { width: 100%; height: 3px; background: color-mix(in srgb, var(--text) 16%, transparent); }
+.lw-seek-fill { height: 100%; width: 0; background: var(--accent); position: relative; }
+.lw-seek-fill::after {
+  content: ""; position: absolute; right: -5px; top: 50%; transform: translateY(-50%);
+  width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
+  opacity: 0; transition: opacity .14s;
+}
+.lw-seek:hover .lw-seek-fill::after { opacity: 1; }
+.lw-bar-row { height: 50px; display: flex; align-items: center; gap: 8px; padding: 0 12px 4px; }
+.lw-btn {
+  width: 30px; height: 30px; flex: none; display: grid; place-items: center;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text-secondary);
+  transition: background .14s, color .14s;
+}
+.lw-btn:hover { background: var(--bg-hover); color: var(--text); }
+.lw-btn.primary { color: var(--text); }
+.lw-btn.primary .icon { width: 18px; height: 18px; flex-basis: 18px; }
+.lw-time { flex: none; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lw-spacer { flex: 1; }
+.lw-speed {
+  height: 26px; padding: 0 6px; border-radius: 5px;
+  border: 1px solid var(--border); background: var(--bg-elevated);
+  color: var(--text-secondary); font-size: 11px;
+}
+.lw-vol { display: flex; align-items: center; gap: 4px; }
+.lw-vol input[type="range"] { width: 72px; height: 4px; accent-color: var(--accent); cursor: pointer; }
+
+/* 窗口缩放适配（按窗口自身尺寸，不按屏幕） */
+@container (max-width: 460px) {
+  .lw-audio { padding: 0 14px; gap: 12px; }
+  .lw-cover { width: 74px; height: 74px; }
+  .lw-title { font-size: 15px; }
+  .lw-sub { font-size: 12px; }
+  .lw-kind, .lw-badge, .lw-vol input[type="range"], .lw-speed { display: none; }
+  .lw-bar-row { gap: 4px; padding: 0 8px 4px; }
+  .lw-video-title { max-width: 56%; font-size: 10px; }
+}
+@container (max-height: 232px) {
+  .lw-cover { width: 76px; height: 76px; }
+  .lw-badge, .lw-status { display: none; }
+  .lw-bar-row { height: 44px; }
+  .lw-audio { padding: 0 16px; }
+}
+@container (min-width: 760px) and (min-height: 360px) {
+  .lw-audio { padding: 0 36px; gap: 24px; }
+  .lw-cover { width: 140px; height: 140px; }
+  .lw-title { font-size: 21px; }
+  .lw-sub { font-size: 14px; }
+  .lw-vol input[type="range"] { width: 96px; }
+}
+
+/* 视频周边闲置收起：独立计时器加 chrome-idle；任意指针/键盘活动立刻显回。 */
+.lw-titlebar, .lw-bar, .lw-video-title, .lw-status { transition: opacity .22s ease, transform .22s ease; }
+/* 显示侧不做过渡：全屏合成帧被节流时 opacity 过渡可能不推进，控件会停在 0
+   （能点却看不见）。显示一律立刻到位，隐藏仍保留淡出。 */
+.launch-window:not(.chrome-idle) .lw-titlebar,
+.launch-window:not(.chrome-idle) .lw-bar,
+.launch-window:not(.chrome-idle) .lw-video-title,
+.launch-window:not(.chrome-idle) .lw-status,
+.launch-window.is-video:not(.chrome-idle) .lw-stage-play { transition: none; }
+.launch-window.chrome-idle .lw-titlebar { opacity: 0; pointer-events: none; transform: translateY(-100%); }
+.launch-window.chrome-idle .lw-bar { opacity: 0; pointer-events: none; transform: translateY(100%); }
+.launch-window.chrome-idle .lw-video-title { opacity: 0; pointer-events: none; }
+.launch-window.chrome-idle .lw-status { opacity: 0; }
+/* 闲置只收起周边控件，不隐藏系统光标：WebView2 Runtime 152+ 的光标隐藏状态
+   可能卡死（全屏覆盖整屏后鼠标消失、动不了），光标一律保持可见。 */
+/* 全屏 = Rust 把普通窗口铺满当前显示器并临时置顶（不走系统/HTML 全屏），
+   页面只需按视口铺满；窗口本身已经是屏幕尺寸。 */
+.launch-window.is-fullscreen { width: 100vw; height: 100vh; background: #000; }
+/* 全屏下标题栏不再作为窗口拖动柄（JS 同时摘掉 data-tauri-drag-region）。 */
+.launch-window.is-fullscreen .lw-drag { cursor: default; }

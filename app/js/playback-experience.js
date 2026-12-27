@@ -138,6 +138,7 @@ export async function openSound(anchor) {
 export function createBackgroundForm({ compact = false } = {}) {
   const config = { ...store.settings.global_shortcuts }, enabled = el("input", { type: "checkbox", checked: config.enabled });
   const close = el("input", { type: "checkbox", checked: store.settings.close_to_tray });
+  const compactLaunch = el("input", { type: "checkbox", checked: store.settings.default_app_compact !== false });
   const labels = { toggle: "播放 / 暂停", next: "下一首", previous: "上一首", show: "找回主窗", lyrics: "解除歌词穿透 / 解锁" };
   let recording = null, disposed = false, serial = Promise.resolve(), captureSession = 0;
   const status = el("p", { class: "muted small", role: "status" });
@@ -172,12 +173,12 @@ export function createBackgroundForm({ compact = false } = {}) {
   const save = button("保存后台设置", async () => {
     save.disabled = true;
     try { await stop(); const global_shortcuts = { ...config, enabled: enabled.checked };
-      await updateSettings({ close_to_tray: close.checked, global_shortcuts });
+      await updateSettings({ close_to_tray: close.checked, default_app_compact: compactLaunch.checked, global_shortcuts });
       status.textContent = "后台与快捷键已保存";
     } catch (error) { status.textContent = error.message || String(error); } finally { save.disabled = false; }
   }, { class: "btn primary" });
   const reset = button("恢复默认", async () => {
-    await stop(); enabled.checked = false; Object.assign(config, DEFAULT_SHORTCUTS);
+    await stop(); enabled.checked = false; close.checked = false; compactLaunch.checked = true; Object.assign(config, DEFAULT_SHORTCUTS);
     for (const key of Object.keys(inputs)) inputs[key].textContent = config[key];
     status.textContent = "已恢复默认，点击保存生效";
   });
@@ -191,8 +192,10 @@ export function createBackgroundForm({ compact = false } = {}) {
       el("span", {}, label, el("small", {}, key === "lyrics" ? "始终启用" : "至少含 Ctrl / Alt / Win")), inputs[key])));
   const hint = el("p", { class: "muted small" }, "歌词恢复键始终启用；重复或系统占用的组合键会提示，保存失败保留原设置。");
   const actions = el("div", { class: "card-actions" }, save, reset);
+  const compactRow = el("label", { class: "setting-row" },
+    el("span", { class: "setting-label" }, "作为默认应用打开时用精简窗", el("small", {}, "双击关联的音乐或视频文件时只显示窗口与简化播放条，左上角房子图标可回主窗")), compactLaunch);
   const root = el("div", { class: compact ? "compact-form" : "bg-form" },
-    closeRow, enabledRow, el("div", { class: "shortcut-section" }, shortcutGrid), hint, actions, status);
+    closeRow, compactRow, enabledRow, el("div", { class: "shortcut-section" }, shortcutGrid), hint, actions, status);
   document.addEventListener("keydown", capture, true); window.addEventListener("blur", blur);
   const dispose = () => {
     if (disposed) return;

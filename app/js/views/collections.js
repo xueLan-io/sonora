@@ -76,6 +76,12 @@ function buildBioCard(artistName) {
 }
 function enter(type, group, remember = true, saved = null) {
   if (!group) return;
+  // S053：已经停在同一歌手/专辑页时不重复入栈、不重刷，避免反复点歌手叠加返回历史。
+  const sameEntity = current?.type === type && store.activeView === type
+    && (type === "artist"
+      ? current.group?.artist === group.artist
+      : current.group?.album === group.album && current.group?.artist === group.artist);
+  if (sameEntity) return;
   if (remember) {
     const previousRoot = document.querySelector(`#view-${store.activeView}`);
     history.push({ view: store.activeView, entity: current,

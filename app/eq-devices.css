@@ -243,3 +243,21 @@ html[data-theme="light"] #view-eq-devices {
   .eq-device-pair-card { animation: none; }
   .eq-device-pair-progress i, .eq-device-pair-check, .eq-device-card { transition: none; }
 }
+
+/* AutoEq 型号搜索（均衡器页） */
+.eq-autoeq { display: flex; flex-direction: column; gap: 10px; margin: 14px 0; padding: 16px 18px; border: 1px solid var(--ui-line); border-radius: var(--radius-m); background: var(--ui-surface); }
+.eq-autoeq-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.eq-autoeq-head label { font-size: 13px; font-weight: 600; }
+.eq-autoeq-head .small { font-size: 11px; }
+.eq-autoeq input[type="search"] { width: 100%; padding: 9px 12px; border: 1px solid var(--ui-line); border-radius: 9px; background: transparent; color: inherit; font-size: 13px; }
+.eq-autoeq input[type="search"]:focus { border-color: var(--ui-accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 12%, transparent); }
+.eq-autoeq-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; max-height: 260px; overflow: auto; padding-right: 2px; }
+.eq-autoeq-item { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 12px; border: 1px solid var(--ui-line); border-radius: 10px; background: transparent; color: inherit; cursor: pointer; text-align: left; }
+.eq-autoeq-item:hover { border-color: color-mix(in srgb, var(--ui-accent) 45%, var(--ui-line)); }
+.eq-autoeq-item:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
+.eq-autoeq-item.active { border-color: var(--ui-accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 60%, transparent); }
+.eq-autoeq-name { font-size: 13px; font-weight: 500; }
+.eq-autoeq-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.eq-autoeq-tag { padding: 1px 7px; border-radius: 999px; font-size: 11px; background: color-mix(in srgb, var(--ui-line) 55%, transparent); color: var(--text-secondary); }
+.eq-autoeq-active { background: color-mix(in srgb, var(--ui-accent) 16%, transparent); color: var(--ui-accent); }
+.eq-autoeq-empty { grid-column: 1 / -1; padding: 14px 4px; font-size: 12px; }

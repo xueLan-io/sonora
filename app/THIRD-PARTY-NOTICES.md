@@ -14,6 +14,9 @@ Sonora 原创代码与界面采用 MIT 许可（Copyright © 2026 雪岚 / xueLa
 * Symphonia：MPL-2.0，原生音频解码。
 * CPAL：Apache-2.0，音频设备与输出。
 * Lofty：MIT / Apache-2.0，标签读取和写入。
+* rusty-chromaprint 0.3.0：MIT，纯 Rust 的 Chromaprint 声纹指纹实现（库内“声纹指纹”功能）；其依赖 rubato（MIT）与 realfft / rustfft（MIT / Apache-2.0）。
+* ebur128 0.1.11：MIT，纯 Rust 的 EBU R128 响度与真峰值实现（设置 → 播放「曲目响度分析」）；只在曲目缺少 ReplayGain/R128 标签时用于实测播放增益，结果存本地资料库、不改动音乐文件。传递依赖 dasp_frame / dasp_sample（MIT / Apache-2.0）等，完整清单见 licenses/DEPENDENCIES.json。
+* AutoEq 十段曲线数据（内置 `src-tauri/assets/autoeq-fixedband.tsv.gz`）：MIT，Copyright 2018–2022 Jaakko Pasanen（jaakkopasanen/AutoEq）；许可文本见 `src-tauri/assets/AutoEq-LICENSE.txt`。取自其 `results/**/FixedBandEQ.txt` 的十段增益，由 `scripts/fetch-autoeq-data.py` 与 `scripts/build-autoeq-data.py` 生成；底层耳机频响测量来自 oratory1990、crinacle、Rtings 等第三方数据库，权利归各来源，内置条目保留测量来源标签。曲线为自动均衡结果，并非厂商官方设定。
 * redb：MIT / Apache-2.0，本地资料库。
 * rusqlite / SQLite：MIT / 公有领域，播放统计。
 * Lucide 图标：ISC，部分图标继承原 Feather MIT 许可。

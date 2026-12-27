@@ -1,5 +1,8 @@
 //! 库整理：同曲分组 → 音质胜者 → 合并记录 → 回收站清理冗余文件与已解密的加密源。
 //! 删除一律进回收站（可恢复）；先 dry-run 出报告，execute 才动手。
+//! 同曲分组除元数据（标题/歌手/专辑）外还用声纹指纹（Chromaprint）：
+//! - 元数据相同但声纹明确不同（如同名 Live / 录音室）不并组；
+//! - 标签不同但时长接近且声纹一致（同一录音换了标签/专辑名）并组，报告标注「声纹指纹一致」。
 
 use crate::db::Db;
 use crate::error::{AppError, AppResult};
@@ -39,6 +42,9 @@ pub struct TidyReport {
     pub report_path: Option<String>,
     #[serde(default)]
     pub cancelled: bool,
+    /// 本次整理新计算的声纹指纹条数（已有的直接用缓存，不重复解码）
+    #[serde(default)]
+    pub fingerprints_computed: usize,
 }
 
 /// 参与分组的候选：一条库记录（文件可在范围外）或一个范围内未入库文件。
@@ -50,6 +56,28 @@ struct Member {
 /// 路径是否位于任一整理目录内（决定败者文件是否可回收）。
 fn in_scope(path: &Path, dirs: &[PathBuf]) -> bool {
     dirs.iter().any(|d| super::path_starts_with(path, d))
+}
+
+/// 并查集查找（路径压缩）。
+fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+/// 并查集合并；以较小下标为根，保证同组代表稳定。
+fn uf_union(parent: &mut [usize], a: usize, b: usize) {
+    let (ra, rb) = (uf_find(parent, a), uf_find(parent, b));
+    if ra == rb {
+        return;
+    }
+    if ra < rb {
+        parent[rb] = ra;
+    } else {
+        parent[ra] = rb;
+    }
 }
 
 /// 读取解密清单并验证产物：返回已验证的输出文件路径。
@@ -186,7 +214,54 @@ pub fn tidy(
         return Ok(report);
     }
 
-    // 2) 已解密的加密源文件：在任何文件回收之前先验证——清单指向的产物或其同字节副本
+    // 2) 声纹指纹：范围内缺失则现场计算；范围外记录只用已有缓存，不重复解码。
+    //    指纹与 members 下标一一对应；缺失/过短的成员只走元数据分组。
+    let cached_fp = db.all_audio_fingerprints()?;
+    let mut fps: Vec<Option<Vec<u32>>> = vec![None; members.len()];
+    let mut pending_fp: Vec<(String, String)> = Vec::new();
+    for (i, m) in members.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            break;
+        }
+        let track = &m.track;
+        let path = Path::new(&track.path);
+        // CUE 虚拟分轨与缺失文件不参与声纹（分轨需按采样定位，暂不支持）
+        if track.id.starts_with("cue-") || track.cue_start_ms > 0 || !path.is_file() {
+            continue;
+        }
+        if let Some(text) = cached_fp.get(&track.id) {
+            if let Some(fp) = super::acoustic::decode(text) {
+                fps[i] = Some(fp);
+                continue;
+            }
+        }
+        // 范围外的库记录照旧不回收文件，也不为它额外解码
+        if m.is_record && !in_scope(path, dirs) {
+            continue;
+        }
+        on_progress(i + 1, members.len(), &format!("声纹：{}", track.title));
+        let Ok(raw) = super::acoustic::fingerprint_file(path) else {
+            continue;
+        };
+        if raw.len() < super::acoustic::MIN_FP_ITEMS {
+            continue;
+        }
+        if m.is_record {
+            // 声纹缓存表（audio_fp）是可重建的派生数据，dry-run 也落盘，执行阶段无需重复解码
+            pending_fp.push((track.id.clone(), super::acoustic::encode(&raw)));
+        }
+        report.fingerprints_computed += 1;
+        fps[i] = Some(raw);
+    }
+    if !pending_fp.is_empty() {
+        db.set_audio_fingerprints(&pending_fp)?;
+    }
+    if report.cancelled {
+        return Ok(report);
+    }
+
+    // 3) 已解密的加密源文件：在任何文件回收之前先验证——清单指向的产物或其同字节副本
     //    存在即视为解密成功；组处理随后可能收拢冗余副本，不能影响这里的证据。
     let mut hash_index: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for m in &members {
@@ -250,19 +325,129 @@ pub fn tidy(
         report.rows.push(row);
     }
 
-    // 3) 同曲分组
-    let mut groups: HashMap<(String, String, String), Vec<usize>> = HashMap::new();
+    // 4) 同曲分组（并查集）：
+    //    a) 元数据同曲（标题/歌手/专辑归一化相同）：有声纹的成员先做声纹校验，
+    //       明确为不同录音（同名 Live / 录音室）则拆开；一致或无法判断则合并。
+    //    b) 跨标签识别：时长接近且声纹一致的成员并组——同一录音换了标签/专辑名也能认出。
+    let mut parent: Vec<usize> = (0..members.len()).collect();
+    let mut meta_groups: HashMap<(String, String, String), Vec<usize>> = HashMap::new();
     for (i, m) in members.iter().enumerate() {
         if let Some(key) = super::song_key(&m.track) {
-            groups.entry(key).or_default().push(i);
+            meta_groups.entry(key).or_default().push(i);
         }
     }
-    let mut handled_records: HashSet<String> = HashSet::new();
-    let mut group_list: Vec<((String, String, String), Vec<usize>)> =
-        groups.into_iter().collect();
+    for (_, indices) in meta_groups {
+        if indices.len() < 2 {
+            continue;
+        }
+        let with_fp: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| fps[i].is_some())
+            .collect();
+        if with_fp.len() < 2 {
+            // 不足两个有声纹的成员：无从校验，保留原有元数据分组
+            for pair in indices.windows(2) {
+                uf_union(&mut parent, pair[0], pair[1]);
+            }
+            continue;
+        }
+        for a in 0..with_fp.len() {
+            for b in (a + 1)..with_fp.len() {
+                let (i, j) = (with_fp[a], with_fp[b]);
+                let (fa, fb) = (
+                    fps[i].as_deref().unwrap_or(&[]),
+                    fps[j].as_deref().unwrap_or(&[]),
+                );
+                if !super::acoustic::clearly_different(fa, fb) {
+                    uf_union(&mut parent, i, j);
+                }
+            }
+        }
+        // 仅当声纹确认仍为同一簇时把无指纹成员并回；已确认拆成多簇时无指纹成员单独成组，
+        // 避免把无法校验的文件误并进其中一版而被当作冗余清理。
+        let roots: HashSet<usize> = with_fp
+            .iter()
+            .map(|&i| uf_find(&mut parent, i))
+            .collect();
+        if roots.len() == 1 {
+            let first = with_fp[0];
+            for &i in &indices {
+                if fps[i].is_none() {
+                    uf_union(&mut parent, first, i);
+                }
+            }
+        }
+    }
+
+    // b) 跨标签声纹查重：按时长排序，只比对时长接近的成员（同一录音不同编码时长差通常在秒级内）
+    let mut by_dur: Vec<usize> = (0..members.len())
+        .filter(|&i| fps[i].is_some() && members[i].track.duration_ms > 0)
+        .collect();
+    by_dur.sort_by(|&a, &b| {
+        members[a]
+            .track
+            .duration_ms
+            .cmp(&members[b].track.duration_ms)
+            .then_with(|| members[a].track.path.cmp(&members[b].track.path))
+    });
+    let duration_total = by_dur.len();
+    for pos in 0..duration_total {
+        if cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            break;
+        }
+        let i = by_dur[pos];
+        let di = members[i].track.duration_ms;
+        let mut q = pos + 1;
+        while q < duration_total {
+            let j = by_dur[q];
+            let dj = members[j].track.duration_ms;
+            // 容差：时长的 5%，限制在 1.5~6 秒（时长递增，超出后后续更远成员也无需再看）
+            let tol = (dj / 20).clamp(1_500, 6_000);
+            if dj.saturating_sub(di) > tol {
+                break;
+            }
+            if uf_find(&mut parent, i) != uf_find(&mut parent, j) {
+                on_progress(pos + 1, duration_total, "正在做声纹查重…");
+                if let (Some(a), Some(b)) = (fps[i].as_deref(), fps[j].as_deref()) {
+                    if super::acoustic::is_same_recording(a, b) {
+                        uf_union(&mut parent, i, j);
+                    }
+                }
+            }
+            q += 1;
+        }
+    }
+    if report.cancelled {
+        return Ok(report);
+    }
+
+    let mut clustered: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..members.len() {
+        let root = uf_find(&mut parent, i);
+        clustered.entry(root).or_default().push(i);
+    }
+    let mut group_list: Vec<(String, Vec<usize>)> = clustered
+        .into_values()
+        .filter(|indices| indices.len() >= 2)
+        .map(|mut indices| {
+            indices.sort_unstable();
+            let anchor = &members[indices[0]].track;
+            let key = format!(
+                "{}\u{1}{}\u{1}{}\u{1}{}",
+                super::normalize_tag_text(&anchor.title),
+                super::normalize_tag_text(&anchor.artist),
+                super::normalize_tag_text(&anchor.album),
+                anchor.path
+            );
+            (key, indices)
+        })
+        .collect();
     group_list.sort_by(|a, b| a.0.cmp(&b.0));
 
-    // 4) 逐组处理：≥2 个成员且胜者文件在磁盘上才动手
+    // 5) 逐组处理：≥2 个成员且胜者文件在磁盘上才动手
+    let mut handled_records: HashSet<String> = HashSet::new();
     for (group_index, (_, indices)) in group_list.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
@@ -283,6 +468,10 @@ pub fn tidy(
             continue;
         }
         handled_records.extend(indices.iter().map(|&i| members[i].track.id.clone()));
+        let winner_index = indices
+            .iter()
+            .copied()
+            .find(|&i| members[i].track.path == winner.path);
         let winner_path_id = crate::util::path_id(Path::new(&winner.path));
         let winner_record = indices.iter().copied().find(|&i| {
             members[i].is_record
@@ -300,6 +489,21 @@ pub fn tidy(
                 && winner.fingerprint == loser.fingerprint;
             let path = PathBuf::from(&loser.path);
             let scoped = !members[i].is_record || in_scope(&path, dirs);
+            let meta_same = match (super::song_key(&winner), super::song_key(loser)) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            };
+            let acoustic_same = winner_index.is_some_and(|w| {
+                matches!(
+                    (fps[w].as_deref(), fps[i].as_deref()),
+                    (Some(a), Some(b)) if super::acoustic::is_same_recording(a, b)
+                )
+            });
+            let reason = if !same_bytes && !meta_same && acoustic_same {
+                Some("声纹指纹一致：标签（标题/歌手/专辑）不同，但为同一录音".to_string())
+            } else {
+                None
+            };
             let mut row = TidyRow {
                 kind: if same_bytes { "merge" } else { "quality" }.into(),
                 title: title.clone(),
@@ -308,7 +512,7 @@ pub fn tidy(
                 winner_quality: quality_label(&winner),
                 loser_quality: quality_label(loser),
                 status: "pending".into(),
-                reason: None,
+                reason,
             };
             if !execute {
                 report.rows.push(row);
@@ -351,6 +555,10 @@ pub fn tidy(
             None => {
                 let t = super::build_track(Path::new(&winner.path), covers, None)?;
                 db.upsert_track(&t)?;
+                // 新入库的胜者文件补存声纹指纹（按新记录 id）
+                if let Some(fp) = winner_index.and_then(|w| fps[w].as_ref()) {
+                    db.set_audio_fingerprint(&t.id, Some(&super::acoustic::encode(fp)))?;
+                }
                 t
             }
         };
@@ -523,6 +731,49 @@ mod tests {
         tag.save_to_path(path, lofty::config::WriteOptions::new()).unwrap();
     }
 
+    /// 12 秒确定性合成音频（44.1k 单声道 16 位 WAV）：同 seed 内容一致，不同 seed 内容不同。
+    fn write_synth_wav(path: &Path, seconds: usize, seed: u32) {
+        let rate = 44_100u32;
+        let frames = rate as usize * seconds;
+        let mut bytes = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0".to_vec();
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&((frames * 2) as u32).to_le_bytes());
+        let mut state = seed | 1;
+        let base = 160.0 + (seed % 9) as f32 * 43.0;
+        let wobble = 0.4 + (seed % 5) as f32 * 0.37;
+        for i in 0..frames {
+            let t = i as f32 / rate as f32;
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = ((state >> 9) as f32 / 8_388_608.0 - 1.0) * 0.12;
+            let env = 0.55 + 0.45 * (t * wobble).sin();
+            let note = (t * (0.8 + (seed % 4) as f32 * 0.45)).floor();
+            let freq = base * (1.0 + 0.35 * (note * 1.7).sin().abs());
+            let tone = 0.35 * (2.0 * std::f32::consts::PI * freq * t).sin()
+                + 0.25 * (2.0 * std::f32::consts::PI * freq * 2.01 * t).sin()
+                + 0.2 * (2.0 * std::f32::consts::PI * freq * 3.5 * t + (t * 2.3).sin()).sin();
+            let sample = ((tone * env + noise) * 18_000.0).clamp(-32_767.0, 32_767.0) as i16;
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let length = bytes.len() as u32 - 8;
+        bytes[4..8].copy_from_slice(&length.to_le_bytes());
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn tag_wav(path: &Path, title: &str, artist: &str, album: &str) {
+        use lofty::tag::{ItemKey, Tag, TagExt, TagType};
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.insert_text(ItemKey::TrackTitle, title.into());
+        tag.insert_text(ItemKey::TrackArtist, artist.into());
+        tag.insert_text(ItemKey::AlbumTitle, album.into());
+        tag.save_to_path(path, lofty::config::WriteOptions::new()).unwrap();
+    }
+
     #[test]
     fn tidy_dry_run_groups_then_execute_merges_and_recycles_loser() {
         let root = std::env::temp_dir().join(format!("sonora-tidy-{}", crate::util::new_id()));
@@ -629,6 +880,94 @@ mod tests {
         assert!(
             verified_output(&source, &data_dir, &empty).is_none(),
             "没有任何同字节副本时不验证"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn tidy_acoustic_splits_same_tags_but_different_recording() {
+        let root = std::env::temp_dir().join(format!("sonora-tidy-split-{}", crate::util::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let a = root.join("studio.wav");
+        let b = root.join("live.wav");
+        // 标签与时长完全相同，音频内容不同（模拟同名录音室/Live 版）
+        write_synth_wav(&a, 12, 1);
+        tag_wav(&a, "晴天", "周杰伦", "叶惠美");
+        write_synth_wav(&b, 12, 2);
+        tag_wav(&b, "晴天", "周杰伦", "叶惠美");
+        let db = Db::open(&root.join("lib.redb")).unwrap();
+        let covers = root.join("covers");
+        std::fs::create_dir_all(&covers).unwrap();
+        let scan = scan_folder(
+            &db,
+            &root,
+            &covers,
+            ScanOptions::default(),
+            &|_, _, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(scan.added, 2, "errors={:?}", scan.errors);
+        let dirs = vec![root.clone()];
+        let report = tidy(&db, &dirs, &root, &covers, true, &|_, _, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(report.fingerprints_computed, 2, "两条都应有声纹指纹");
+        assert_eq!(report.groups, 0, "元数据相同但声纹明确不同，不应并组");
+        assert!(report.rows.is_empty(), "不应产生清理项");
+        assert!(a.is_file() && b.is_file(), "两个版本都必须保留");
+        assert_eq!(db.all_tracks().unwrap().len(), 2);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn tidy_acoustic_groups_same_recording_with_different_tags() {
+        let root = std::env::temp_dir().join(format!("sonora-tidy-acoustic-{}", crate::util::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let a = root.join("album.wav");
+        let b = root.join("single.wav");
+        // 同一段音频（同 seed），标签里的专辑/标题不同 → 仅靠声纹认出同一录音
+        write_synth_wav(&a, 12, 3);
+        tag_wav(&a, "夜曲", "周杰伦", "十一月的萧邦");
+        write_synth_wav(&b, 12, 3);
+        tag_wav(&b, "夜曲 (Single)", "周杰伦", "夜曲 EP");
+        let db = Db::open(&root.join("lib.redb")).unwrap();
+        let covers = root.join("covers");
+        std::fs::create_dir_all(&covers).unwrap();
+        let scan = scan_folder(
+            &db,
+            &root,
+            &covers,
+            ScanOptions::default(),
+            &|_, _, _| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(scan.added, 2, "errors={:?}", scan.errors);
+        let dirs = vec![root.clone()];
+
+        // dry-run：只报告，不动文件与记录；声纹缓存（派生表）可落盘
+        let report = tidy(&db, &dirs, &root, &covers, false, &|_, _, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(report.fingerprints_computed, 2);
+        assert_eq!(report.groups, 1, "跨标签声纹一致应并为一组");
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].kind, "quality", "标签不同导致字节不同，不是字节相同副本");
+        assert!(report.rows[0].reason.as_deref().unwrap_or("").contains("声纹"));
+        assert!(a.is_file() && b.is_file());
+        assert_eq!(db.all_tracks().unwrap().len(), 2);
+        assert_eq!(db.all_audio_fingerprints().unwrap().len(), 2, "dry-run 落盘声纹缓存供执行阶段复用");
+
+        // execute：复用缓存（无需重算），合并记录，败者文件进回收站，胜者保留声纹指纹
+        let report = tidy(&db, &dirs, &root, &covers, true, &|_, _, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(report.fingerprints_computed, 0, "缓存命中不应重复解码");
+        assert_eq!(report.merged_records, 1);
+        assert_eq!(report.recycled_files, 1);
+        let records = db.all_tracks().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(db.all_audio_fingerprints().unwrap().len(), 1, "被并入库的旧记录声纹应清理");
+        assert!(db.audio_fingerprint(&records[0].id).unwrap().is_some());
+        assert_eq!(
+            [a.is_file(), b.is_file()].iter().filter(|keep| **keep).count(),
+            1,
+            "只保留胜者文件"
         );
         std::fs::remove_dir_all(&root).ok();
     }

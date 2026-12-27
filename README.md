@@ -9,7 +9,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%20x64-blue" alt="平台">
   <img src="https://img.shields.io/badge/stack-Tauri%202%20%2B%20Rust-24b47e" alt="技术栈">
-  <img src="https://img.shields.io/badge/version-0.7.0-blue" alt="版本">
+  <img src="https://img.shields.io/badge/version-0.7.1-blue" alt="版本">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="许可">
   <a href="https://github.com/xueLan-io/sonora-extras"><img src="https://img.shields.io/badge/components-sonora--extras-6f42c1" alt="外置组件"></a>
 </p>

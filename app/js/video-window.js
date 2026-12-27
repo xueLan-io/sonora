@@ -26,6 +26,12 @@ let standby = true;
 let last = { percent: -1, time: "", status: "", paused: null, volume: -1, speed: "" };
 
 initIcons();
+
+// 禁用浏览器默认右键菜单（保存图像/另存为等）；视频详情菜单以后再做。
+document.addEventListener("contextmenu", (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
 $("#vw-speed").replaceChildren(
   ...SPEEDS.map((value) => {
     const option = document.createElement("option");

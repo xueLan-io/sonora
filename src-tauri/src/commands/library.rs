@@ -119,6 +119,18 @@ pub fn copy_path(path: String) -> AppResult<()> {
     }
 }
 
+/// 补齐缺失的声纹指纹（Chromaprint）；只认同一录音，字节一致性仍由 SHA-256 负责。
+#[tauri::command]
+pub async fn backfill_audio_fingerprints(state: State<'_, AppState>) -> AppResult<usize> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        library::backfill_audio_fingerprints(&db, &cancel, &|_, _, _| {})
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?
+}
+
 #[tauri::command]
 pub async fn relocate_track(
     state: State<'_, AppState>,

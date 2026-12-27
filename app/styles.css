@@ -1420,13 +1420,24 @@ button.picker-row {
   margin-top: 10px;
   font-size: 12px;
 }
+/* S148：玻璃底「回到当前句」——半透明底 + 细描边 + 背景模糊，压在歌词上更轻、命中更稳。 */
 .return-current {
   position: absolute;
   bottom: 10px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 2;
+  min-height: 30px;
+  padding: 5px 14px;
+  border-radius: 15px;
+  border-color: color-mix(in srgb, var(--text) 16%, transparent);
+  background: color-mix(in srgb, var(--bg-elevated) 34%, transparent);
+  backdrop-filter: blur(14px);
+  font-size: 12px;
   box-shadow: var(--shadow);
+}
+.return-current:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bg-hover) 52%, transparent);
 }
 .npf-bottom {
   width: 100%;
@@ -1651,6 +1662,9 @@ button.picker-row {
 }
 .toast {
   padding: 12px 18px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
   background: var(--bg-elevated);
   color: var(--text);
   border: 1px solid var(--border);
@@ -1660,12 +1674,16 @@ button.picker-row {
 }
 .toast.error {
   border-color: var(--danger);
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
 }
+/* 长文案限高 3 行，完整内容留在历史面板可查、可复制，避免把屏幕顶满 */
 .toast-text {
+  flex: 1;
   min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
   overflow-wrap: anywhere;
   user-select: text;
 }
@@ -1682,7 +1700,28 @@ button.picker-row {
 .toast-copy:hover {
   color: var(--text);
 }
-/* ---- toast 队列：最多 4 条可见，超出的折成「还有 N 条」入口 ---- */
+/* 活动条与历史行共用的 × 手动关闭 */
+.toast-close {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: -2px -4px -2px 0;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.toast-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+/* ---- toast 队列：最多 3 条可见，超出的折成「还有 N 条」入口 ---- */
 #toast-dock {
   position: fixed;
   right: 20px;
@@ -1692,6 +1731,11 @@ button.picker-row {
   flex-direction: column;
   gap: 8px;
   width: min(440px, calc(100vw - 40px));
+  max-height: min(78vh, 620px);
+}
+#toast-root {
+  max-height: min(34vh, 240px);
+  overflow: hidden;
 }
 #toast-dock #toast-root {
   position: static;
@@ -1751,6 +1795,26 @@ button.picker-row {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
+}
+.toast-panel-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.toast-panel-clear,
+.toast-panel-copy {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.toast-panel-clear:hover,
+.toast-panel-copy:hover {
+  color: var(--text);
 }
 .toast-panel-list {
   overflow: auto;
@@ -2181,8 +2245,12 @@ body.window-maximized { border:0; }
 .lyric-main-line .lyric-text { opacity:.67; transition:opacity .25s,color .25s; }
 .lyric-main-line.active .lyric-text,.lyric-main-line .lyric-text:hover,.lyric-main-line .lyric-text:focus-visible { opacity:1; }
 .lyric-line.active .lyric-translation { font-weight:500; }
-.translation-toggle { font-size:13px; font-weight:500; }
-.translation-toggle[aria-pressed=true] { color:var(--text); background:color-mix(in srgb,var(--text) 12%,transparent); }
+/* 译 / 音：两枚文字钮拉开呼吸感，激活态用柔光圈提示当前副轨。 */
+.translation-toggle { font-size:13px; font-weight:500; border-radius:999px; transition:color .22s ease,background-color .22s ease,box-shadow .3s ease,opacity .22s ease; }
+.translation-toggle[aria-pressed=true] { color:var(--text); background:color-mix(in srgb,var(--text) 12%,transparent); box-shadow:0 0 0 1px color-mix(in srgb,var(--text) 18%,transparent),0 0 12px color-mix(in srgb,var(--accent) 16%,transparent); }
+.translation-toggle.is-unavailable { opacity:.42; }
+.translation-toggle.is-unavailable:hover { opacity:.66; background:var(--bg-hover); }
+#npf-romaji { margin-left:6px; }
 .lyrics-header { gap:5px; }
 .lyrics-header > span:first-child { flex:1; }
 .npf-volume input { width:80px; }
@@ -2317,3 +2385,30 @@ body.window-maximized { border:0; }
 #view-settings .folder-scope-text strong { font-size: 12.5px; }
 #view-settings .folder-scope-hint .btn { flex: none; font-size: 12px; padding: 5px 10px; min-height: 28px; }
 .lyrics-version-row .btn.is-armed { border-color: color-mix(in srgb, var(--danger) 60%, transparent); color: var(--danger); }
+/* 收听排行右上角分段按钮组：累计/本周、次数/时长直接点选，去掉下拉与开关。 */
+#view-ranking .ranking-chips { display: inline-flex; align-items: center; height: 36px; padding: 3px; gap: 2px; border: 1px solid var(--ui-line); border-radius: var(--radius-m); background: var(--ui-surface); }
+#view-ranking .ranking-chip { min-height: 28px; padding: 0 12px; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--text-secondary); font-size: 12px; cursor: pointer; white-space: nowrap; transition: background var(--motion-fast), color var(--motion-fast); }
+#view-ranking .ranking-chip:hover { color: var(--text); }
+#view-ranking .ranking-chip[aria-pressed="true"] { background: color-mix(in srgb, var(--text) 12%, var(--ui-surface)); color: var(--text); font-weight: 600; }
+html[data-theme="light"] #view-ranking .ranking-chip[aria-pressed="true"] { background: var(--ui-accent); color: var(--ui-on-accent); }
+/* S150：间奏三点提示——活跃空行且间隙 ≥5s 才显示，420ms 轮换低对比度亮度，减少动效时静态。 */
+.lyric-line.interlude { pointer-events: none; }
+.lyric-line.interlude .interlude-dots { grid-column: 2; justify-self: start; display: inline-flex; align-items: center; gap: 14px; height: 6px; opacity: 0; transition: opacity 220ms ease; }
+.lyric-line.interlude.active .interlude-dots { opacity: 1; }
+.interlude-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .24; animation: interlude-pulse 1260ms steps(1, end) infinite; }
+.interlude-dot:nth-child(2) { animation-delay: 420ms; }
+.interlude-dot:nth-child(3) { animation-delay: 840ms; }
+@keyframes interlude-pulse { 0%, 33% { opacity: .62; } 34%, 100% { opacity: .24; } }
+.reduce-motion .interlude-dot { animation: none; opacity: .4; }
+/* 听歌页主歌词行为单列网格（.lyric-main-line）：间奏点必须落在第 1 列，
+   沿 grid-column:2 会掉进隐式第 2 列，跑到歌词区最右侧（封面/唱片模式尤甚）。
+   对齐跟随各模式歌词列：左对齐模式靠左；大字/雾屿居中；信笺居中放大；
+   落川改为竖排三点（见下方 river 段），不再参与横排网格。 */
+.lyric-main-line.interlude .interlude-dots { grid-column: 1; }
+#np-full[data-fullscreen-mode="large"] .lyric-line.interlude .interlude-dots,
+#np-full[data-fullscreen-mode="mist"] .lyric-line.interlude .interlude-dots { justify-self: center; }
+#np-full[data-fullscreen-mode="letter"] .lyric-main-line.interlude { text-align: center; }
+#np-full[data-fullscreen-mode="letter"] .lyric-main-line.interlude .interlude-dots { display: inline-flex; gap: 18px; height: 8px; vertical-align: middle; }
+#np-full[data-fullscreen-mode="letter"] .interlude-dot { width: 8px; height: 8px; }
+#np-full[data-fullscreen-mode="river"] .lyric-main-line.interlude { writing-mode: horizontal-tb; }
+#np-full[data-fullscreen-mode="river"] .lyric-main-line.interlude .interlude-dots { flex-direction: column; width: 6px; height: auto; gap: 12px; }

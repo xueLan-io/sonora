@@ -248,6 +248,16 @@
   background: var(--ui-surface); transform: rotate(45deg); border-radius: 2px 0 0 0;
 }
 .mode-pick-list.is-upward::before { top: auto; bottom: -6px; transform: rotate(225deg); border-radius: 0 0 2px 0; }
+/* S195：窄窗下背景模式勾选列表改为卡片内联铺开，不再用绝对定位浮层，
+   避免被窗口边缘或播放条裁切；箭头也一并隐去。 */
+@media (max-width: 720px) {
+  .mode-pick-anchor { display: flex; flex-direction: column; width: 100%; }
+  .mode-pick-list, .mode-pick-list.is-upward {
+    position: static; width: 100%; max-height: none; overflow: visible;
+    grid-template-columns: minmax(0, 1fr); box-shadow: none; margin-top: 8px;
+  }
+  .mode-pick-list::before, .mode-pick-list.is-upward::before { display: none; }
+}
 .mode-pick-row {
   display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 8px;
   min-width: 0; padding: 5px 6px; border-radius: var(--radius-s); cursor: pointer; font-size: 12px;
@@ -836,3 +846,12 @@ body.cover-gallery-open { overflow: hidden; }
 .repair-row-compact .btn { padding: 3px 8px; font-size: 11px; }
 .repair-row-compact > .btn { align-self: center; }
 .repair-row-compact .badge { justify-self: start; }
+
+/* 曲目响度分析（ReplayGain 实测回退）：说明在左，按钮与覆盖状态靠右；窄窗换行 */
+#view-settings .loudness-row { align-items: center; }
+#view-settings .loudness-action { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 46%; text-align: right; flex-shrink: 0; }
+#view-settings .loudness-action small { color: var(--text-secondary); font-size: 11px; line-height: 1.45; }
+@media (max-width: 760px) {
+  #view-settings .loudness-row { flex-wrap: wrap; align-items: flex-start; }
+  #view-settings .loudness-action { align-items: flex-start; max-width: none; text-align: left; }
+}

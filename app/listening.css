@@ -59,8 +59,8 @@ html.has-custom-background .scene-wash { background: color-mix(in srgb, var(--sc
 .npf-seek-row .seek-bar { position: absolute; top: 0; left: 0; right: 0; width: 100%; height: 4px; border-radius: 0; background: color-mix(in srgb, var(--text) 30%, transparent); }
 .npf-seek-row .seek-fill { border-radius: 0; background: var(--scene-lyric); }
 .npf-seek-row .time { position: absolute; top: 29px; font-size: 11px; color: var(--text-secondary); }
-#npf-time-current { left: 136px; }
-#npf-time-total { left: 176px; }
+#npf-time-current { left: 184px; }
+#npf-time-total { left: 226px; }
 #npf-time-total::before { content: '/ '; }
 .npf-controls-row { height: 100%; margin-top: 0; padding: 8px 24px 4px; gap: 12px; }
 .npf-bottom .control-buttons { gap: 26px; }
@@ -70,7 +70,7 @@ html.has-custom-background .scene-wash { background: color-mix(in srgb, var(--sc
 .npf-controls-row .big .icon { width: 25px; height: 25px; fill: currentColor; stroke-width: 1; }
 .npf-side { gap: 8px; }
 .npf-side.right { gap: 8px; }
-#npf-translation { font-size: 13px; }
+#npf-translation, #npf-romaji { font-size: 13px; }
 #npf-return-current { bottom: 20px; }
 /* Sleeve is stationary. The translucent colored record turns independently. */
 #np-full[data-fullscreen-mode="vinyl"] .listening-cover { width: min(18.33vw, calc((100vh - 240px) * .6), 420px); transform: translate(6.25vw, -2.6vh); }
@@ -220,7 +220,7 @@ html.has-custom-background #np-full[data-fullscreen-mode="skin"] .scene-photo { 
 .reduce-motion .cover-halo, .app-in-background .cover-halo { transform: none; opacity: .6; }
 .reduce-motion .listening-scene::before, .reduce-motion .listening-scene::after { animation: none !important; }
 @media(max-height:700px) { .npf-top { height: 52px; padding-top: 6px; } .npf-panes { top: 66px; bottom: 94px; } .listening-lyrics { padding-top: 0; } .listening-song { min-height: 68px; padding-bottom: 14px; } .lyric-drum { height: calc(100% - 68px); } .lyric-main-line { padding: 7px 0; } .lyric-main-line .lyric-text { font-size: 21px; } #np-full[data-fullscreen-mode='letter'] .listening-song { min-height: 68px; padding-bottom: 14px; } #np-full[data-fullscreen-mode='letter'] .lyric-drum { height: calc(100% - 68px); } #np-full[data-fullscreen-mode='letter'] .lyric-text { font-size: clamp(34px, 4.9vw, 65px); } #np-full[data-fullscreen-mode='letter'] .listening-cover { top: 0; } #np-full[data-fullscreen-mode='river'] .lyric-main-line .lyric-text { font-size: clamp(20px, 2vw, 34px); } #np-full[data-fullscreen-mode='river'] .lyric-main-line[data-river='center'] .lyric-text { font-size: clamp(26px, 3vw, 48px); } }
-@media(max-width:1100px) { .npf-top-actions { gap: 4px; } .npf-top { padding-left: 16px; padding-right: 12px; } .npf-window-controls { margin-left: 4px; padding-left: 4px; } .npf-controls-row { padding-left: 16px; padding-right: 16px; } .npf-side.right { gap: 4px; } .npf-bottom .control-buttons { gap: 18px; } .listening-lyrics { padding-right: 3vw; padding-left: 3vw; } .npf-seek-row .time { font-size: 10px; } #npf-time-current { left: 102px; } #npf-time-total { left: 137px; } #np-full[data-fullscreen-mode='letter'] .listening-song { padding-left: 120px; padding-right: 120px; } }
+@media(max-width:1100px) { .npf-top-actions { gap: 4px; } .npf-top { padding-left: 16px; padding-right: 12px; } .npf-window-controls { margin-left: 4px; padding-left: 4px; } .npf-controls-row { padding-left: 16px; padding-right: 16px; } .npf-side.right { gap: 4px; } .npf-bottom .control-buttons { gap: 18px; } .listening-lyrics { padding-right: 3vw; padding-left: 3vw; } .npf-seek-row .time { font-size: 10px; } #npf-time-current { left: 170px; } #npf-time-total { left: 212px; } #np-full[data-fullscreen-mode='letter'] .listening-song { padding-left: 120px; padding-right: 120px; } }
 @media(prefers-reduced-motion:reduce) { .cover-halo { transform: none; } }
 /* 游戏全屏时主窗整体被遮挡（透明窗不参与 Chromium 遮挡检测，动画会照常合成）。
    暂停全部持续动画；退出全屏后 animation-play-state 恢复，动画自动续上。 */

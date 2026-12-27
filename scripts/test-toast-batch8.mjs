@@ -3,13 +3,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ToastQueue, toastGroupKey, toastPrefix } from "../app/js/toast-model.js";
 
-test("eight different toasts keep four visible and fold the rest into one entry point", () => {
+test("eight different toasts keep three visible and fold the rest into one entry point", () => {
   const queue = new ToastQueue();
   for (let i = 1; i <= 8; i++) queue.push({ text: `提示 ${i}`, kind: "info", at: i });
   const snap = queue.snapshot();
-  assert.equal(snap.visible.length, 4);
-  assert.deepEqual(snap.visible.map(entry => entry.text), ["提示 5", "提示 6", "提示 7", "提示 8"]);
-  assert.equal(snap.foldedCount, 4);
+  assert.equal(snap.visible.length, 3);
+  assert.deepEqual(snap.visible.map(entry => entry.text), ["提示 6", "提示 7", "提示 8"]);
+  assert.equal(snap.foldedCount, 5);
   // 展开列表要能看到全部 8 条
   assert.equal(snap.backlog.length, 8);
   assert.equal(snap.backlog[0].text, "提示 8");
@@ -65,9 +65,9 @@ test("expiring one toast promotes the next folded toast instead of leaving a gap
   const newest = queue.snapshot().visible.at(-1);
   queue.expire(newest.seq);
   const snap = queue.snapshot();
-  assert.equal(snap.visible.length, 4);
+  assert.equal(snap.visible.length, 3);
   assert.equal(snap.visible.at(-1).text, "提示 5");
-  assert.equal(snap.foldedCount, 1);
+  assert.equal(snap.foldedCount, 2);
   assert.equal(snap.archiveCount, 1);
   assert.equal(snap.backlog[0].text, "提示 6");
 });
@@ -80,7 +80,21 @@ test("expiry is idempotent and never archives the same record twice", () => {
   assert.equal(queue.snapshot().archiveCount, 1);
 });
 
-// ---- DOM 层：屏幕上最多 4 条，同错只堆一条 ----
+test("remove drops a record from active or archive, and clear empties both", () => {
+  const queue = new ToastQueue();
+  const a = queue.push({ text: "提示 A", kind: "info", at: 1 });
+  const b = queue.push({ text: "提示 B", kind: "info", at: 2 });
+  queue.expire(a.seq);
+  assert.ok(queue.remove(a.seq), "历史条目可移除");
+  assert.ok(queue.remove(b.seq), "活动条目可移除");
+  assert.equal(queue.snapshot().backlog.length, 0);
+  assert.equal(queue.remove(b.seq), null);
+  queue.push({ text: "提示 C", kind: "info", at: 3 });
+  queue.clear();
+  assert.equal(queue.snapshot().backlog.length, 0);
+});
+
+// ---- DOM 层：屏幕上最多 3 条，同错只堆一条，每条带 × 手动关闭 ----
 class FakeNode {
   constructor(tag) {
     this.tagName = tag;
@@ -133,10 +147,15 @@ class FakeNode {
     this.append(Object.assign(new FakeNode("#text"), { _text: String(value) }));
   }
   addEventListener(name, fn) { (this.listeners[name] ??= []).push(fn); }
+  set onclick(fn) { this.listeners.click = fn ? [fn] : []; }
+  get onclick() { return this.listeners.click?.[0] ?? null; }
   querySelector(selector) {
+    const match = node => selector === "button"
+      ? node.tagName === "button"
+      : selector.startsWith(".") && node.className.includes(selector.slice(1));
     const walk = node => {
       for (const child of node.children) {
-        if (selector === "button" && child.tagName === "button") return child;
+        if (match(child)) return child;
         const found = walk(child);
         if (found) return found;
       }
@@ -162,12 +181,12 @@ globalThis.document = {
 const { toast } = await import("../app/js/ui.js");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test("the screen shows at most four toasts plus one folded entry point", async () => {
+test("the screen shows at most three toasts plus one folded entry point", async () => {
   for (let i = 1; i <= 8; i++) toast(`不同提示 ${i}`, "info", 20);
-  assert.equal(toastRoot.children.length, 4);
+  assert.equal(toastRoot.children.length, 3);
   const entry = toastBacklog.querySelector("button");
   assert.ok(entry, "折叠入口必须出现");
-  assert.match(entry.textContent, /还有 4 条，点开查看/u);
+  assert.match(entry.textContent, /还有 5 条，点开查看/u);
   assert.equal(toastBacklog.hidden, false);
   await sleep(420);
   assert.equal(toastRoot.children.length, 0);
@@ -183,5 +202,35 @@ test("five identical errors stack as one row with a counter and the copy button"
   const copy = row.querySelector("button");
   assert.equal(copy.textContent, "复制");
   await sleep(420);
+  assert.equal(toastRoot.children.length, 0);
+});
+
+// 手动关闭与历史清空（补上 mock 的 createElementNS 以覆盖历史面板的关闭图标）
+document.createElementNS = tag => new FakeNode(tag);
+const buttonsOf = node => node.children.flatMap(child =>
+  child.tagName === "button" ? [child] : buttonsOf(child));
+const click = node => (node.listeners.click ?? []).forEach(fn => fn({ stopPropagation() {} }));
+
+test("manual close expires an active toast into history, and history supports copy / remove / clear", async () => {
+  const row = toast("手动关闭：这条可以提前关掉", "info", 60000);
+  const close = buttonsOf(row).find(button => button.textContent === "×");
+  assert.ok(close, "活动条必须带 × 按钮");
+  click(close);
+  await sleep(360);
+  assert.equal(toastRoot.children.length, 0);
+  const backlog = toastBacklog.querySelector("button");
+  assert.ok(backlog, "手动关闭后仍可在折叠入口查看历史");
+  click(backlog);
+  const panel = document.body.children.find(node => node.attributes?.id === "toast-panel");
+  assert.ok(panel, "历史面板应出现");
+  const head = panel.children.find(node => node.className.includes("toast-panel-head"));
+  const clear = buttonsOf(head).find(button => button.textContent === "清空");
+  assert.ok(clear, "历史面板头部应有清空按钮");
+  const list = panel.children.find(node => node.className.includes("toast-panel-list"));
+  assert.ok(buttonsOf(list).some(button => button.textContent === "×"), "历史行应带 ×");
+  assert.ok(buttonsOf(list).some(button => button.textContent === "复制"), "历史行应可复制完整内容");
+  click(clear);
+  assert.equal(toastBacklog.hidden, true);
+  await sleep(360);
   assert.equal(toastRoot.children.length, 0);
 });

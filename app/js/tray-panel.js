@@ -38,19 +38,27 @@ $("tp-show").addEventListener("click", () => act(() => invoke("show_main_window"
 $("tp-lyrics").addEventListener("click", () => act(() => invoke("tray_recover_lyrics")));
 $("tp-exit").addEventListener("click", () => act(() => invoke("exit_app")));
 
-let blurTimer;
-// 失焦收起留 180ms 余量（右键托盘时焦点会先跳走）；定时器可能是上一次打开
-// 残留的，所以到点先复核焦点，重新唤起就不再收——否则面板会"闪一下就没了"。
+let blurTimer, armedUntil = 0;
+// 重新唤起时先撤掉上一轮残留的 blur 定时器：WebView2 挂起会冻结 JS 计时器，
+// 恢复后旧定时器立刻带着过期上下文醒来，而 set_focus 还没落到页面，
+// document.hasFocus() 仍是 false —— 这就是右键偶发"打开后立马闪关"。
+// 焦点落定前给一段免收起窗口，期间连新的 blur 也不排队。
+const arm = () => { clearTimeout(blurTimer); blurTimer = undefined; armedUntil = performance.now() + 400; };
 const scheduleHide = () => {
   clearTimeout(blurTimer);
+  blurTimer = undefined;
+  if (performance.now() < armedUntil) return;
   blurTimer = setTimeout(() => {
     blurTimer = undefined;
-    if (document.hasFocus()) return;
+    if (document.hasFocus() || performance.now() < armedUntil) return;
     hide();
   }, 180);
 };
 window.addEventListener("blur", scheduleHide);
-window.addEventListener("focus", () => { clearTimeout(blurTimer); blurTimer = undefined; });
+window.addEventListener("focus", arm);
+// 面板宿主窗口由隐藏转可见时，visibilitychange 早于焦点事件到达。
+document.addEventListener("visibilitychange", () => { if (!document.hidden) arm(); });
+window.__TAURI__.event.listen("tray-panel-shown", arm).catch(() => {});
 window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") { event.preventDefault(); clearTimeout(blurTimer); blurTimer = undefined; hide(); }
+  if (event.key === "Escape") { event.preventDefault(); clearTimeout(blurTimer); blurTimer = undefined; armedUntil = 0; hide(); }
 });

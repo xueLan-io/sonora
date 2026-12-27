@@ -108,6 +108,12 @@ pub struct Settings {
     pub last_seen_version: String,
     #[serde(default)]
     pub close_to_tray: bool,
+    /// 作为默认应用双击音乐/视频文件时是否进入精简窗（左上角房子图标可回主窗）。
+    #[serde(default = "default_true")]
+    pub default_app_compact: bool,
+    /// 聆听健康设置（存 app_settings 的 listening_health 键，不改 redb 表结构）。
+    #[serde(default)]
+    pub listening_health: ListeningHealthSettings,
     /// 左侧导航可见项；默认全部显示，可在 设置 → 外观 中自由开关
     #[serde(default = "default_sidebar_items")]
     pub sidebar_items: Vec<String>,
@@ -142,6 +148,9 @@ pub struct Settings {
     pub reduce_motion: bool,
     #[serde(default = "default_lyric_mode")]
     pub lyric_mode: String,
+    /// 副轨二选一：translation（译文）| romaji（罗马音）；仅 lyric_mode=bilingual 时生效。
+    #[serde(default = "default_lyric_secondary")]
+    pub lyric_secondary: String,
     #[serde(default = "default_word_mode")]
     pub word_mode: String,
     #[serde(default)]
@@ -247,6 +256,9 @@ fn default_fullscreen() -> String {
 }
 fn default_lyric_mode() -> String {
     "original".into()
+}
+fn default_lyric_secondary() -> String {
+    "translation".into()
 }
 fn default_word_mode() -> String {
     "auto".into()
@@ -404,6 +416,29 @@ fn default_eq() -> [f64; 10] {
 fn default_true() -> bool {
     true
 }
+
+/// 聆听健康：轻量、不打断；具体计时与提醒由前端 app/js/listening-health.js 驱动。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct ListeningHealthSettings {
+    /// 连续聆听提醒间隔（分钟）：0=关闭，可选 30/45/60/90。
+    pub break_minutes: u32,
+    /// >80% 音量连续播放 3 分钟时轻提示一次。
+    pub high_volume_alert: bool,
+    /// 默认关闭：开启后新的音量调节不超过 volume_cap，不擅自改当前音量。
+    pub volume_cap_enabled: bool,
+    pub volume_cap: f64,
+}
+impl Default for ListeningHealthSettings {
+    fn default() -> Self {
+        Self {
+            break_minutes: 60,
+            high_volume_alert: true,
+            volume_cap_enabled: false,
+            volume_cap: 0.85,
+        }
+    }
+}
 fn default_speed() -> f64 {
     1.0
 }
@@ -425,6 +460,8 @@ impl Default for Settings {
             onboarding_done: false,
             last_seen_version: String::new(),
             close_to_tray: false,
+            default_app_compact: true,
+            listening_health: ListeningHealthSettings::default(),
             sidebar_items: default_sidebar_items(),
             background_modes: default_background_modes(),
             global_shortcuts: GlobalShortcuts::default(),
@@ -438,6 +475,7 @@ impl Default for Settings {
             fullscreen_mode: default_fullscreen(),
             reduce_motion: false,
             lyric_mode: default_lyric_mode(),
+            lyric_secondary: default_lyric_secondary(),
             word_mode: default_word_mode(),
             desktop_lyrics: DesktopLyricsSettings::default(),
             theme: default_theme(),

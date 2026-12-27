@@ -152,7 +152,7 @@ function render() {
     const line = lyrics?.lines?.[index];
     if (line) {
       timing = lineTiming(lyrics, index, state?.duration_ms, wordMode());
-      const translation = lyricDisplay(lyrics, line, index, settings?.lyric_mode || "original").secondary || "";
+      const translation = lyricDisplay(lyrics, line, index, settings?.lyric_mode || "original", settings?.lyric_secondary || "translation").secondary || "";
       const key = JSON.stringify([trackId, index, line.text, translation, timing.words]);
       if (key === paintedLine) { words = [...$("desktop-text").querySelectorAll(".desktop-word")]; }
       else {

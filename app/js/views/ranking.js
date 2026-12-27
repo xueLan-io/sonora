@@ -7,14 +7,36 @@ import { icon } from "../icons.js";
 import { contentEntrance } from "../motion.js";
 import { openRankingExport } from "../playlist-export.js";
 
-let version = 0, rankedTracks = [], rankedRows = [], periodLabel = "累计";
+let version = 0, rankedTracks = [], rankedRows = [], periodLabel = "累计榜";
 // 排行指标：count = 播放次数，time = 播放总时长（次数 × 单曲时长估算）。
 const METRIC_KEY = "sonora.rankingMetric";
 let metric = localStorage.getItem(METRIC_KEY) === "time" ? "time" : "count";
+let period = "total";
+
+// 右上角分段按钮组（累计/本周、次数/时长）：按钮态是唯一真源，切完即刷新/重绘。
+const bindChips = (host, attr, get, onPick) => {
+  const buttons = [...host.querySelectorAll(`.ranking-chip[data-${attr}]`)];
+  const paint = () => buttons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset[attr] === get())));
+  buttons.forEach(button => button.addEventListener("click", () => {
+    onPick(button.dataset[attr]);
+    paint();
+  }));
+  paint();
+};
 
 export const rankingView = {
   init() {
-    $("#ranking-period").onchange = () => rankingView.refresh();
+    bindChips($("#ranking-period"), "period", () => period, (value) => {
+      if (period === value) return;
+      period = value;
+      rankingView.refresh();
+    });
+    bindChips($("#ranking-metric"), "metric", () => metric, (value) => {
+      if (metric === value) return;
+      metric = value;
+      localStorage.setItem(METRIC_KEY, metric);
+      paintList();
+    });
     $("#ranking-refresh").onclick = () => rankingView.refresh();
     // 右上角按钮只留图标，用 title 说明用途；分享统一用柱状图图标（与"排行"语义一致）。
     $("#ranking-refresh").replaceChildren(icon("refresh-cw"));
@@ -23,21 +45,11 @@ export const rankingView = {
     $("#ranking-refresh").setAttribute("aria-label", "刷新榜单");
     const playAll = el("button", { id: "ranking-play-all", class: "btn primary icon-only", disabled: true, title: "全部播放", "aria-label": "全部播放", onclick: () => playFrom(rankedTracks, rankedTracks.findIndex(track => track.supported)) }, icon("play"));
     const share = el("button", { id: "ranking-share", class: "btn icon-only", disabled: true, title: "分享排行图片", "aria-label": "分享排行图片", onclick: () => openRankingExport(rankedRows.map(row => ({ ...row, metric })), periodLabel, metric) }, icon("chart-no-axes-column-increasing"));
-    const metricSwitch = el("label", { class: "ranking-metric", title: "切换榜单指标" },
-      el("span", {}, "播放次数"),
-      el("input", { type: "checkbox", id: "ranking-metric-toggle", "aria-label": "切换为播放总时长", checked: metric === "time" }),
-      el("span", {}, "总时长"));
-    $("#ranking-metric-toggle-host").append(metricSwitch);
-    $("#ranking-metric-toggle").onchange = (event) => {
-      metric = event.target.checked ? "time" : "count";
-      localStorage.setItem(METRIC_KEY, metric);
-      paintList();
-    };
     $("#ranking-refresh").before(playAll, share);
   },
   async refresh() {
-    const request = ++version; const period = $("#ranking-period").value;
-    periodLabel = $("#ranking-period").selectedOptions[0]?.textContent || (period === "week" ? "本周榜" : "累计榜");
+    const request = ++version;
+    periodLabel = period === "week" ? "本周榜" : "累计榜";
     $("#ranking-play-all").disabled = true; $("#ranking-share").disabled = true;
     const result = await call(api.getRanking, [period]); if (request !== version) return;
     const rows = result.rows.filter(row => store.trackMap.has(row.id));
@@ -50,7 +62,6 @@ export const rankingView = {
 };
 
 function paintList() {
-  const period = $("#ranking-period").value;
   const root = $("#ranking-list"); root.querySelector(".shared-song-list")?.dispose?.();
   // 总时长是"次数 × 单曲时长"的估算值：统计库只记录次数，没有逐次收听时长。
   const format = (n, track) => metric === "time"

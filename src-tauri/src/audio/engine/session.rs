@@ -451,10 +451,13 @@ impl Engine {
     /// 巡检渲染端点集合，识别新接入的设备并按策略武装自动接管。
     /// 首轮只建立基线；"manual" 策略不接管；smart 只接管记忆中被用户选过的设备。
     pub(super) fn handle_endpoint_changes(&mut self) {
-        let endpoints = output::list_endpoints();
+        // S203：插孔空置的端点仍在系统枚举里，但不算"接进来的设备"：
+        // 既不进基线，也不参与新设备接管，否则拔掉的蓝牙耳机会被反复自动切回去。
+        let endpoints = output::list_endpoints_with_state();
         let ids: std::collections::HashSet<String> = endpoints
             .iter()
-            .filter_map(|(id, _)| id.clone())
+            .filter(|(_, _, live)| *live)
+            .filter_map(|(id, _, _)| id.clone())
             .collect();
         let Some(baseline) = self.known_endpoints.replace(ids) else {
             return;
@@ -466,6 +469,11 @@ impl Engine {
         }
         let current_device = self.device_name.clone();
         let excluded = |id: &str| self.currently_excluded(id);
+        let endpoints: Vec<(Option<String>, String)> = endpoints
+            .into_iter()
+            .filter(|(_, _, live)| *live)
+            .map(|(id, name, _)| (id, name))
+            .collect();
         let added = added_endpoint_names(
             &baseline,
             &endpoints,

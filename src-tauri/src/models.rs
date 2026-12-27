@@ -44,6 +44,29 @@ pub struct Track {
     pub replay_gain_peak: Option<f64>,
 }
 
+/// 曲目实测响度（EBU R128 / ReplayGain 2.0），存独立表 `loudness`。
+/// 仅在曲目缺少 ReplayGain/R128 标签时作为播放增益的回退来源，不修改音频文件与曲目记录。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct LoudnessMeasurement {
+    /// 综合响度（LUFS；EBU R128 绝对门限 -70）
+    pub lufs: f64,
+    /// 真峰值（线性幅度，1.0 = 0 dBTP）
+    pub true_peak: f64,
+    /// 测量时曲目记录的修改时间（毫秒）；文件被替换后据此判定测量过期
+    #[serde(default)]
+    pub file_modified_ms: Option<u64>,
+}
+
+impl LoudnessMeasurement {
+    /// ReplayGain 2.0 / EBU R128 参考目标响度。
+    pub const TARGET_LUFS: f64 = -18.0;
+
+    /// 以 −18 LUFS 为目标的增益（dB）；正数表示提升，负数表示衰减。
+    pub fn replay_gain_db(&self) -> f64 {
+        Self::TARGET_LUFS - self.lufs
+    }
+}
+
 /// 播放统计
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct TrackStats {

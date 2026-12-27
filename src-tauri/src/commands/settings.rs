@@ -358,12 +358,20 @@ fn validate(settings: &Settings) -> AppResult<()> {
         .desktop_lyrics
         .validate()
         .map_err(AppError::Invalid)?;
+    let health = &settings.listening_health;
+    if ![0, 30, 45, 60, 90].contains(&health.break_minutes)
+        || !health.volume_cap.is_finite()
+        || !(0.5..=1.0).contains(&health.volume_cap)
+    {
+        return Err(AppError::Invalid("聆听健康设置无效".into()));
+    }
     if !["dark", "light", "custom", "system"].contains(&settings.theme.as_str())
         || ![
             "cover", "large", "skin", "vinyl", "disc", "halo", "letter", "river", "mist", "star",
         ]
         .contains(&settings.fullscreen_mode.as_str())
         || !["original", "bilingual"].contains(&settings.lyric_mode.as_str())
+        || !["translation", "romaji"].contains(&settings.lyric_secondary.as_str())
         || !["auto", "line"].contains(&settings.word_mode.as_str())
         || !settings.window_opacity.is_finite()
         || !(0.5..=1.0).contains(&settings.window_opacity)
@@ -564,10 +572,17 @@ pub async fn remove_music_folder(
     Ok(s.music_folders)
 }
 
-/// 输出设备列表
+/// 输出设备列表（只含已接入 / 状态未知的端点）
 #[tauri::command]
 pub fn list_audio_devices() -> Vec<String> {
     audio::output::list_devices()
+}
+
+/// 输出设备列表及接入状态：`(名称, 是否接入)`。驱动仍枚举但插孔空置的端点
+/// 第二项为 false（S203），设置页据此置灰并禁止选择，偏好本身仍保留。
+#[tauri::command]
+pub fn list_audio_devices_detailed() -> Vec<(String, bool)> {
+    audio::output::list_devices_detailed()
 }
 
 /// 当前输出设备名

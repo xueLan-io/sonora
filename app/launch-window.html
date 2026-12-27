@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <title>声屿 · 精简播放</title>
+  <link rel="stylesheet" href="./launch-window.css" />
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-house" viewBox="0 0 24 24"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-square" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M17.971 4.285A2 2 0 0 1 21 6v12a2 2 0 0 1-3.029 1.715l-9.997-5.998a2 2 0 0 1-.003-3.432z"/><path d="M3 20V4"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M21 4v16"/><path d="M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z"/></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 4.702a.7.7 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.7.7 0 0 0 11 19.298z"/><path d="m16.5 14.5 5-5"/><path d="m16.5 9.5 5 5"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+</svg>
+
+<section class="launch-window" id="launch-window" aria-label="精简播放窗">
+  <header class="lw-titlebar">
+    <div class="lw-drag" data-tauri-drag-region>
+      <button class="lw-open-full" id="lw-open-main" type="button" title="打开主窗" aria-label="打开主窗"><svg class="icon"><use href="#i-house"/></svg></button>
+      <span class="lw-kind" id="lw-kind">音频</span>
+      <span class="lw-file" id="lw-file">暂无播放</span>
+    </div>
+    <div class="lw-win-btns">
+      <button class="lw-win-btn" id="lw-min" type="button" title="最小化窗口" aria-label="最小化窗口"><svg class="icon sm"><use href="#i-minus"/></svg></button>
+      <button class="lw-win-btn" id="lw-max" type="button" title="最大化窗口" aria-label="最大化窗口"><svg class="icon sm"><use href="#i-square"/></svg></button>
+      <button class="lw-win-btn close" id="lw-close" type="button" title="关闭精简窗" aria-label="关闭精简窗"><svg class="icon sm"><use href="#i-x"/></svg></button>
+    </div>
+  </header>
+
+  <div class="lw-stage">
+    <div class="lw-audio" id="lw-audio">
+      <div class="lw-cover">
+        <img id="lw-cover-img" alt="" hidden />
+        <span id="lw-cover-fallback"><svg class="icon"><use href="#i-music"/></svg></span>
+      </div>
+      <div class="lw-meta">
+        <div class="lw-title" id="lw-title">暂无播放</div>
+        <div class="lw-sub" id="lw-sub">通过文件关联打开音乐或视频</div>
+        <div class="lw-badge"><span class="dot"></span><span id="lw-state">临时播放，不写入音乐库</span></div>
+      </div>
+    </div>
+    <div class="lw-video" id="lw-video">
+      <span class="lw-video-title" id="lw-video-title"></span>
+      <div class="lw-video-frame" id="lw-video-frame">
+        <div class="lw-video-picture">
+          <canvas id="lw-canvas" aria-label="视频画面" role="img"></canvas>
+          <button class="lw-stage-play" id="lw-stage-play" type="button" title="播放" aria-label="播放"><svg class="icon"><use href="#i-play"/></svg></button>
+        </div>
+      </div>
+    </div>
+    <span class="lw-status" id="lw-status" role="status" aria-live="polite"></span>
+  </div>
+
+  <footer class="lw-bar">
+    <div class="lw-seek" id="lw-seek" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+      <div class="lw-seek-track"><div class="lw-seek-fill" id="lw-fill"></div></div>
+    </div>
+    <div class="lw-bar-row">
+      <button class="lw-btn lw-audio-only" id="lw-prev" type="button" title="上一首 (Ctrl+←)" aria-label="上一首"><svg class="icon"><use href="#i-prev"/></svg></button>
+      <button class="lw-btn primary" id="lw-toggle" type="button" title="播放 / 暂停 (Space / K)" aria-label="播放或暂停"><svg class="icon"><use href="#i-pause"/></svg></button>
+      <button class="lw-btn lw-audio-only" id="lw-next" type="button" title="下一首 (Ctrl+→)" aria-label="下一首"><svg class="icon"><use href="#i-next"/></svg></button>
+      <span class="lw-time" id="lw-time">0:00 / 0:00</span>
+      <span class="lw-spacer"></span>
+      <select class="lw-speed lw-video-only" id="lw-speed" aria-label="播放速度" title="播放速度">
+        <option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option>
+        <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+        <option value="3">3×</option><option value="4">4×</option>
+      </select>
+      <div class="lw-vol">
+        <button class="lw-btn" id="lw-mute" type="button" title="静音 (M)" aria-label="静音"><svg class="icon"><use href="#i-vol"/></svg></button>
+        <input type="range" id="lw-vol" min="0" max="100" value="80" aria-label="音量" />
+      </div>
+      <button class="lw-btn lw-video-only" id="lw-fullscreen" type="button" title="全屏 (F)" aria-label="全屏"><svg class="icon"><use href="#i-expand"/></svg></button>
+    </div>
+  </footer>
+</section>
+<script type="module" src="./js/launch-window.js"></script>
+</body>
+</html>

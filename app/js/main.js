@@ -20,6 +20,7 @@ import { Visualizer } from "./visualizer.js";
 import { dynamicTheme } from "./theme.js";
 import { libraryView, initDragDrop, importPaths } from "./views/library.js";
 import { playlistsView } from "./views/playlists.js";
+import { initListeningHealth } from "./listening-health.js";
 import { equalizerView } from "./views/equalizer.js";
 import { eqDevicesView } from "./views/eq-devices.js";
 import { castView } from "./views/cast.js";
@@ -105,17 +106,26 @@ async function main() {
   initMetadataTasks();
   const visualizers = [new Visualizer($("#npf-spectrum"))];
   playerView.init(visualizers);
+  initListeningHealth();
   startRenderLoop(visualizers);
   startPollers();
   await refreshLibrary();
   await playlistsView.refresh();
-  // 版本更新页只在升级后弹一次；新安装静默记录版本。
-  // 老用户首次升到带此逻辑的版本：onboarding_done 已为 true，不会重复看新手引导。
-  if (shouldShowWhatsNew()) startWhatsNew();
-  else {
-    seedVersionIfMissing();
-    if (!store.settings.onboarding_done) startOnboarding();
+  // 冷启动进精简窗时主窗是隐藏的：此时不弹更新页/新手引导（用户根本看不见），
+  // 等下次打开主窗再按正常口径展示。
+  const compactStart = await api.launchWindowActive().catch(() => false);
+  if (!compactStart) {
+    // 版本更新页只在升级后弹一次；新安装静默记录版本。
+    // 老用户首次升到带此逻辑的版本：onboarding_done 已为 true，不会重复看新手引导。
+    if (shouldShowWhatsNew()) startWhatsNew();
+    else {
+      seedVersionIfMissing();
+      if (!store.settings.onboarding_done) startOnboarding();
+    }
   }
+  window.__TAURI__.event.listen("launch-window-open-main", () => {
+    if (store.videoPlayback) navigate("video");
+  }).catch(() => {});
   poll(async () => {
     const paths = await api.takeOpenFiles();
     for (const path of paths) {
@@ -135,8 +145,15 @@ export function syncSidebarItems() {
     if (key === "settings") continue;
     button.hidden = !enabled.includes(key);
   }
+  // 只处理"当前页恰好是刚被关掉的侧栏项"。详情页（album/artist/playlist/video）、
+  // 设置族与修复页并不由 sidebar_items 控制，任何一次 settings-changed（例如视频
+  // 里切倍速会写 video 偏好）都不该把它们当成"分页被关掉"而跳回音乐库——
+  // 那会派发 view-changed，正在播放的视频被判定为离开分页并缩成小窗。
   const active = store.activeView;
-  if (active && ![...enabled, "settings", "equalizer", "eq-devices", "cast", "playlist", "repair"].includes(active)) navigate("library");
+  const hiddenActive = $$("#sidebar [data-view], #sidebar [data-collection]").some(
+    (b) => (b.dataset.view || b.dataset.collection) === active && b.hidden,
+  );
+  if (active && hiddenActive) navigate("library");
 }
 document.addEventListener("settings-changed", syncSidebarItems);
 
@@ -514,7 +531,7 @@ function showScanProgress(p) {
     document.body.append(node);
   }
   // F18 修复扫描与导入共用进度通道，按 kind 区分文案
-  const verb = p.kind === "repair" ? "正在修复扫描" : "正在导入";
+  const verb = p.kind === "repair" ? "正在修复扫描" : p.kind === "loudness" ? "正在分析响度" : "正在导入";
   node.firstElementChild.textContent = p.cancelling
     ? `正在取消 ${p.done}/${p.total}…`
     : `${verb} ${p.done}/${p.total}`;

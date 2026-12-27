@@ -118,6 +118,65 @@ pub async fn play_tracks(
     Ok(())
 }
 
+/// 默认应用直开音频：按标签临时构造曲目送引擎，不写库、不提取封面、不计收听统计。
+#[tauri::command]
+pub fn play_path(state: State<'_, AppState>, path: String) -> AppResult<()> {
+    let file = std::path::PathBuf::from(&path);
+    if !file.is_file() {
+        return Err(AppError::NotFound(format!("文件不存在：{path}")));
+    }
+    if !crate::util::is_supported_format(&file) {
+        return Err(AppError::Invalid(format!("不支持的音频格式：{path}")));
+    }
+    let parsed = crate::library::tags::parse_file(&file).map_err(AppError::Invalid)?;
+    let title = if parsed.title.is_empty() {
+        file.file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_else(|| "未知曲目".into())
+    } else {
+        parsed.title
+    };
+    let artist = parsed.artist;
+    let album_artist = if parsed.album_artist.is_empty() {
+        artist.clone()
+    } else {
+        parsed.album_artist
+    };
+    let track = crate::models::Track {
+        id: format!("__tmp_{}", crate::util::new_id()),
+        path,
+        fingerprint: None,
+        file_modified_ms: None,
+        title,
+        artist,
+        album: parsed.album,
+        album_artist,
+        genre: parsed.genre,
+        year: parsed.year,
+        track_no: parsed.track_no,
+        disc_no: parsed.disc_no,
+        duration_ms: parsed.duration_ms,
+        sample_rate: parsed.sample_rate,
+        channels: parsed.channels.max(1),
+        bit_depth: parsed.bit_depth,
+        bitrate_kbps: parsed.bitrate_kbps,
+        format: crate::util::format_name(&file),
+        cover_path: None,
+        file_size: std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0),
+        date_added: crate::util::now_unix(),
+        supported: true,
+        cue_start_ms: 0,
+        replay_gain_db: parsed.replay_gain_db,
+        replay_gain_peak: parsed.replay_gain_peak,
+    };
+    state
+        .engine
+        .send(EngineCommand::PlayEphemeral {
+            track: Box::new(track),
+        });
+    Ok(())
+}
+
 /// 追加到当前队列末尾
 #[tauri::command]
 pub fn enqueue(state: State<'_, AppState>, ids: Vec<String>) -> AppResult<()> {

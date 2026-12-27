@@ -10,7 +10,14 @@ use tauri::{Emitter, Manager, State};
 /// process already running on the same user data folder (0x8007139F), so every
 /// dynamically created window must carry the exact string from
 /// `additionalBrowserArgs` in tauri.conf.json.
-pub(crate) const BROWSER_ARGS: &str = "--enable-gpu-rasterization --enable-zero-copy";
+///
+/// `--disable-features=HideCursorWhileTyping`: WebView2 Runtime 152+ (observed
+/// on 159.0.4402.x) has a cursor regression where the pointer hidden by the
+/// Windows "hide pointer while typing" setting never becomes visible again
+/// inside the app window; WebView2Feedback #5687 documents this exact switch
+/// as the workaround.
+pub(crate) const BROWSER_ARGS: &str =
+    "--enable-gpu-rasterization --enable-zero-copy --disable-features=HideCursorWhileTyping";
 
 fn window_error(error: tauri::Error) -> AppError {
     AppError::Other(error.to_string())

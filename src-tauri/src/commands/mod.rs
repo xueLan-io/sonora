@@ -11,6 +11,7 @@ pub mod exports;
 pub mod fir;
 pub mod library;
 pub mod lyrics;
+pub mod loudness;
 pub mod media;
 pub mod metadata;
 pub mod metadata_batch;

@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "launch-window",
+  "description": "默认应用精简窗：订阅 player-state / video-snapshot 等事件、自绘标题栏拖动与窗口控制。漏登记事件权限会导致界面冻结。",
+  "windows": [
+    "launch-window"
+  ],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-close",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-set-focus"
+  ]
+}

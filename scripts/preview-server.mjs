@@ -265,6 +265,8 @@ const fixture = String.raw`
       case 'get_tags':return {...tracks.find(t=>t.id===args.id),lyrics:''};
       case 'write_tags':{Object.assign(tracks.find(t=>t.id===args.id),args.edit);return clone(tracks.find(t=>t.id===args.id));}
       case 'get_scan_progress':return clone(scanState.progress.active?scanState.progress:{active:false});
+      case 'get_loudness_status':return {total:tracks.length,tagged:0,measured:Math.min(2,tracks.length),missing:Math.max(0,tracks.length-2)};
+      case 'scan_loudness':return {measured:0,tagged:0,cached:tracks.length,failed:0,cancelled:false,errors:[]};
       case 'get_native_drop':return {active:false,paths:[]};
       case 'list_audio_devices':return ['Fixture speaker'];
       case 'current_output_device':return 'Fixture speaker';

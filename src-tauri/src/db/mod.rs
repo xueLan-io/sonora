@@ -2,7 +2,7 @@
 //! 值统一以 JSON 字节存储，键为稳定曲目 ID 或列表 ID。
 
 use crate::error::{AppError, AppResult};
-use crate::models::{Playlist, Track, TrackStats};
+use crate::models::{LoudnessMeasurement, Playlist, Track, TrackStats};
 use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -18,6 +18,10 @@ const STATS: TableDefinition<&str, &[u8]> = TableDefinition::new("stats");
 const SETTINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("settings");
 /// 歌手附加资料（简介等），键为小写歌手名；歌手本身从曲目标签推导，无实体表。
 const ARTIST_META: TableDefinition<&str, &[u8]> = TableDefinition::new("artist_meta");
+/// 声纹指纹（Chromaprint，zlib+base64 字符串），键为曲目 id；与曲目记录解耦，可随时重建。
+const AUDIO_FP: TableDefinition<&str, &str> = TableDefinition::new("audio_fp");
+/// 实测响度（EBU R128，JSON `{lufs,true_peak}`），键为曲目 id；派生缓存，可随时重算。
+const LOUDNESS: TableDefinition<&str, &str> = TableDefinition::new("loudness");
 
 pub struct Db {
     db: Database,
@@ -41,6 +45,8 @@ impl Db {
             let _ = tx.open_table(STATS);
             let _ = tx.open_table(SETTINGS);
             let _ = tx.open_table(ARTIST_META);
+            let _ = tx.open_table(AUDIO_FP);
+            let _ = tx.open_table(LOUDNESS);
         }
         tx.commit()
             .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
@@ -72,6 +78,25 @@ impl Db {
                     continue;
                 };
                 let mut destination = write.open_table(definition).map_err(|e| err(e.to_string()))?;
+                for entry in source.iter().map_err(|e| err(e.to_string()))? {
+                    let (key, value) = entry.map_err(|e| err(e.to_string()))?;
+                    destination
+                        .insert(key.value(), value.value())
+                        .map_err(|e| err(e.to_string()))?;
+                }
+            }
+            if let Ok(source) = read.open_table(AUDIO_FP) {
+                let mut destination = write.open_table(AUDIO_FP).map_err(|e| err(e.to_string()))?;
+                for entry in source.iter().map_err(|e| err(e.to_string()))? {
+                    let (key, value) = entry.map_err(|e| err(e.to_string()))?;
+                    destination
+                        .insert(key.value(), value.value())
+                        .map_err(|e| err(e.to_string()))?;
+                }
+            }
+            if let Ok(source) = read.open_table(LOUDNESS) {
+                let mut destination: redb::Table<'_, &str, &str> =
+                    write.open_table(LOUDNESS).map_err(|e| err(e.to_string()))?;
                 for entry in source.iter().map_err(|e| err(e.to_string()))? {
                     let (key, value) = entry.map_err(|e| err(e.to_string()))?;
                     destination
@@ -168,6 +193,20 @@ impl Db {
             for id in &victims {
                 tracks.remove(*id).map_err(|e| db_error(e.to_string()))?;
             }
+            {
+                // 被并入库的旧记录不再保留声纹指纹（胜者保留自己的）
+                let mut audio_fp = tx.open_table(AUDIO_FP).map_err(|e| db_error(e.to_string()))?;
+                for id in &victims {
+                    audio_fp.remove(*id).map_err(|e| db_error(e.to_string()))?;
+                }
+            }
+            {
+                // 实测响度同理：旧记录移除，胜者保留自己的测量值
+                let mut loudness = tx.open_table(LOUDNESS).map_err(|e| db_error(e.to_string()))?;
+                for id in &victims {
+                    loudness.remove(*id).map_err(|e| db_error(e.to_string()))?;
+                }
+            }
             Self::queue_reference(
                 &tx,
                 &ReferenceOperation::Merge {
@@ -251,6 +290,20 @@ impl Db {
                     .is_some()
                 {
                     removed += 1;
+                }
+            }
+            {
+                // 记录移除后声纹指纹一并清理，避免孤儿缓存
+                let mut audio_fp = tx.open_table(AUDIO_FP).map_err(|e| db_error(e.to_string()))?;
+                for id in &victims {
+                    audio_fp.remove(*id).map_err(|e| db_error(e.to_string()))?;
+                }
+            }
+            {
+                // 记录移除后实测响度一并清理，避免孤儿缓存
+                let mut loudness = tx.open_table(LOUDNESS).map_err(|e| db_error(e.to_string()))?;
+                for id in &victims {
+                    loudness.remove(*id).map_err(|e| db_error(e.to_string()))?;
                 }
             }
             Self::queue_reference(&tx, &ReferenceOperation::Remove { ids: ids.to_vec() })?;
@@ -688,6 +741,176 @@ impl Db {
                 .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
             t.insert(key, value.as_bytes())
                 .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+        }
+        tx.commit()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+        Ok(())
+    }
+
+    // ---------- 声纹指纹 ----------
+
+    pub fn audio_fingerprint(&self, track_id: &str) -> AppResult<Option<String>> {
+        let tx = self
+            .db
+            .begin_read()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+        let table = match tx.open_table(AUDIO_FP) {
+            Ok(table) => table,
+            Err(_) => return Ok(None),
+        };
+        Ok(table
+            .get(track_id)
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?
+            .map(|value| value.value().to_string()))
+    }
+
+    /// 写入或清除某条曲目的声纹指纹。
+    pub fn set_audio_fingerprint(&self, track_id: &str, value: Option<&str>) -> AppResult<()> {
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+        {
+            let mut table = tx
+                .open_table(AUDIO_FP)
+                .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+            match value {
+                Some(text) => {
+                    table
+                        .insert(track_id, text)
+                        .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+                }
+                None => {
+                    table
+                        .remove(track_id)
+                        .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+                }
+            }
+        }
+        tx.commit()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+        Ok(())
+    }
+
+    /// 一次读事务取回全部声纹指纹（track_id → zlib+base64）。
+    pub fn all_audio_fingerprints(&self) -> AppResult<std::collections::HashMap<String, String>> {
+        let mut out = std::collections::HashMap::new();
+        let tx = self
+            .db
+            .begin_read()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+        let table = match tx.open_table(AUDIO_FP) {
+            Ok(table) => table,
+            Err(_) => return Ok(out),
+        };
+        for item in table
+            .iter()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?
+        {
+            let (key, value) = item.map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+            out.insert(key.value().to_string(), value.value().to_string());
+        }
+        Ok(out)
+    }
+
+    /// 批量写入声纹指纹（单次提交；供整理/补算阶段集中落盘）。
+    pub fn set_audio_fingerprints(&self, entries: &[(String, String)]) -> AppResult<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+        {
+            let mut table = tx
+                .open_table(AUDIO_FP)
+                .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+            for (id, text) in entries {
+                table
+                    .insert(id.as_str(), text.as_str())
+                    .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+        Ok(())
+    }
+
+    // ---------- 实测响度（ReplayGain 回退） ----------
+
+    /// 读取某条曲目的实测响度；无记录或数据损坏返回 None。
+    pub fn loudness_measurement(&self, track_id: &str) -> AppResult<Option<LoudnessMeasurement>> {
+        let tx = self
+            .db
+            .begin_read()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+        let table = match tx.open_table(LOUDNESS) {
+            Ok(table) => table,
+            Err(_) => return Ok(None),
+        };
+        let Some(raw) = table
+            .get(track_id)
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        Ok(serde_json::from_str::<LoudnessMeasurement>(raw.value())
+            .ok()
+            .filter(|m| m.lufs.is_finite() && m.true_peak.is_finite() && m.true_peak >= 0.0))
+    }
+
+    /// 一次读事务取回全部实测响度（track_id → 测量值）；损坏条目忽略。
+    pub fn all_loudness(&self) -> AppResult<HashMap<String, LoudnessMeasurement>> {
+        let mut out = HashMap::new();
+        let tx = self
+            .db
+            .begin_read()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+        let table = match tx.open_table(LOUDNESS) {
+            Ok(table) => table,
+            Err(_) => return Ok(out),
+        };
+        for item in table
+            .iter()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?
+        {
+            let (key, value) = item.map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+            if let Ok(measurement) = serde_json::from_str::<LoudnessMeasurement>(value.value()) {
+                if measurement.lufs.is_finite()
+                    && measurement.true_peak.is_finite()
+                    && measurement.true_peak >= 0.0
+                {
+                    out.insert(key.value().to_string(), measurement);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// 批量写入实测响度（单次提交；供批量补算阶段集中落盘）。
+    pub fn set_loudness_measurements(
+        &self,
+        entries: &[(String, LoudnessMeasurement)],
+    ) -> AppResult<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .db
+            .begin_write()
+            .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+        {
+            let mut table = tx
+                .open_table(LOUDNESS)
+                .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+            for (id, measurement) in entries {
+                let json = serde_json::to_string(measurement)
+                    .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+                table
+                    .insert(id.as_str(), json.as_str())
+                    .map_err(|e| crate::error::AppError::Db(e.to_string()))?;
+            }
         }
         tx.commit()
             .map_err(|e| crate::error::AppError::Db(e.to_string()))?;

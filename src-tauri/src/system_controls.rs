@@ -10,6 +10,10 @@ use tauri::{Emitter, Manager};
 mod tests;
 
 pub fn show(app: &tauri::AppHandle) {
+    // 从托盘/全局快捷键唤出主窗时收起精简窗，避免两个窗口同时显示与抢视频 surface。
+    if crate::launch_window::is_visible(app) {
+        crate::launch_window::hide_launch_window(app.clone());
+    }
     if let Some(window) = app.get_webview_window("main") {
         // 从托盘唤起：先恢复 WebView2（关闭到托盘时已挂起）再显示，并补发全屏状态；
         // 恢复先于事件进事件循环队列，挂起期间错过的游戏模式翻转在这里对齐。
@@ -166,6 +170,9 @@ fn show_tray_panel(app: &tauri::AppHandle, rect: &tauri::Rect) {
     let _ = window.set_position(tauri::PhysicalPosition { x, y });
     crate::webview_suspend::show_resumed(&window);
     let _ = window.set_focus();
+    // 从挂起恢复后让面板自己撤掉上一轮冻结的 blur 定时器；缺了这一步，
+    // 旧定时器会在焦点落定前把刚打开的面板收掉（右键偶发闪关）。
+    let _ = app.emit_to("tray-panel", "tray-panel-shown", ());
 }
 
 fn tray_transport(action: &str) -> Option<EngineCommand> {

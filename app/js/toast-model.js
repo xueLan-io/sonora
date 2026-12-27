@@ -1,7 +1,7 @@
 // toast 的队列策略（不碰 DOM）：可见上限、同类合并、超出折叠与历史保留。
 // 定时器归 ui.js 管——这里只回答“现在该显示哪几条、还有几条被折叠”。
 
-export const TOAST_VISIBLE_LIMIT = 4;
+export const TOAST_VISIBLE_LIMIT = 3;
 export const TOAST_RETAIN_LIMIT = 20;
 
 /** 供分组的文本前缀：取第一个分隔符之前的部分，太短就退回前 8 个字。
@@ -86,6 +86,21 @@ export class ToastQueue {
       backlog,
       archiveCount: this.archive.length,
     };
+  }
+
+  /** 历史面板里点 ×：彻底移除该条（活动条目则先按 expire 语义归档，再清掉）。
+   *  与 expire 的区别：expire 是"到期"，仍留在历史里可查；remove 是用户主动抹掉。 */
+  remove(seq) {
+    const activeIndex = this.entries.findIndex(entry => entry.seq === seq);
+    if (activeIndex >= 0) {
+      const [entry] = this.entries.splice(activeIndex, 1);
+      entry.expired = true;
+      this.prune();
+      return entry;
+    }
+    const archiveIndex = this.archive.findIndex(entry => entry.seq === seq);
+    if (archiveIndex >= 0) return this.archive.splice(archiveIndex, 1)[0];
+    return null;
   }
 
   clear() {

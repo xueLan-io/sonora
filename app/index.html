@@ -182,7 +182,7 @@
 
         <section class="view entity-page" id="view-artist" aria-label="歌手详情"></section>
         <section class="view entity-page" id="view-album" aria-label="专辑详情"></section>
-        <section class="view" id="view-ranking" aria-label="收听排行榜"><div class="view-header"><h1>收听排行</h1><div class="view-actions"><select id="ranking-period" aria-label="榜单范围"><option value="total">累计榜</option><option value="week">本周榜</option></select><span id="ranking-metric-toggle-host"></span><button class="btn" id="ranking-refresh">刷新</button></div></div><div id="ranking-list"></div></section>
+        <section class="view" id="view-ranking" aria-label="收听排行榜"><div class="view-header"><h1>收听排行</h1><div class="view-actions"><div class="ranking-chips" id="ranking-period" role="group" aria-label="榜单范围"><button type="button" class="ranking-chip" data-period="total" aria-pressed="true">累计</button><button type="button" class="ranking-chip" data-period="week" aria-pressed="false">本周</button></div><div class="ranking-chips" id="ranking-metric" role="group" aria-label="榜单指标"><button type="button" class="ranking-chip" data-metric="count" aria-pressed="true">次数</button><button type="button" class="ranking-chip" data-metric="time" aria-pressed="false">时长</button></div><button class="btn" id="ranking-refresh">刷新</button></div></div><div id="ranking-list"></div></section>
         <section class="view" id="view-mv" aria-label="MV">
           <div class="view-header"><div><h1>MV</h1></div><div class="view-actions"><button class="btn" popovertarget="mv-import-menu"><span data-icon="folder-open"></span>整理<span data-icon="chevron-down"></span></button><div id="mv-import-menu" class="import-popover" popover="auto"><button class="floating-action" id="mv-scan"><span data-icon="folder-plus"></span>扫描视频文件夹</button><button class="floating-action" id="mv-refresh"><span data-icon="refresh-cw"></span>刷新列表</button></div><button class="btn primary" id="mv-add-files"><span data-icon="file-plus-2"></span>添加视频</button></div></div>
           <div class="collection-toolbar"><span id="mv-count" class="muted small"></span><label class="inline-search"><span data-icon="search"></span><input id="mv-search" type="search" placeholder="搜索视频或绑定歌曲" aria-label="搜索 MV" /></label></div>
@@ -200,7 +200,7 @@
             </section>
             <section class="settings-card" id="tidy-panel" aria-label="库整理与清理">
               <h2><span data-icon="sparkles"></span>库整理与清理</h2>
-              <div class="card-note"><span data-icon="circle-help"></span><span>按标题、歌手、专辑和时长识别同一首歌。只保留音质最高的一版，重复文件与已验证的加密源移入回收站，可恢复。先看报告，再执行。</span></div>
+              <div class="card-note"><span data-icon="circle-help"></span><span>按标题、歌手、专辑、时长与声纹指纹识别同一首歌：同名但内容不同的版本不会合并，标签不同但为同一录音的版本也能认出。只保留音质最高的一版，重复文件与已验证的加密源移入回收站，可恢复。先看报告，再执行。</span></div>
               <div class="control-cluster"><span class="control-cluster-head"><span data-icon="list-checks"></span>整理步骤</span><button class="btn" id="tidy-start">生成报告</button><button class="btn primary" id="tidy-execute" disabled>执行合并与清理</button><button class="btn" id="tidy-cancel" disabled>取消</button></div>
               <div id="tidy-summary" class="repair-summary" role="status" aria-live="polite"></div>
               <div id="tidy-report" class="repair-report"></div>
@@ -229,6 +229,14 @@
             <div class="eq-labels" id="eq-labels"></div>
           </div>
           <p id="eq-description" class="eq-description"></p>
+          <div class="eq-autoeq glass" id="eq-autoeq">
+            <div class="eq-autoeq-head">
+              <label for="eq-autoeq-query">AutoEq 型号曲线</label>
+              <span id="eq-autoeq-status" class="muted small">输入型号、品牌或测量来源搜索（数据来自 AutoEq）</span>
+            </div>
+            <input id="eq-autoeq-query" type="search" placeholder="搜索型号，例如 HD 600、AirPods、Blessing 3" autocomplete="off" spellcheck="false" />
+            <div id="eq-autoeq-results" class="eq-autoeq-results" hidden></div>
+          </div>
           <div class="playback-options glass">
             <h2>播放选项</h2>
             <div class="option-row">
@@ -617,7 +625,7 @@
             <div class="npf-side">
               <button class="icon-btn" id="btn-npf-close-bottom" title="收起播放详情（底部）" aria-label="收起播放详情（底部）" data-icon="chevron-down" ></button>
 
-              <button class="icon-btn translation-toggle" id="npf-translation" title="显示翻译" aria-label="显示翻译" aria-pressed="false">译</button>
+              <button class="icon-btn translation-toggle" id="npf-translation" title="显示翻译" aria-label="显示翻译" aria-pressed="false">译</button><button class="icon-btn translation-toggle" id="npf-romaji" title="显示罗马音" aria-label="显示罗马音" aria-pressed="false">音</button>
               <button class="icon-btn" id="npf-download-lyrics" title="快速下载歌词" aria-label="快速下载歌词" data-icon="download" hidden></button>
             </div>
             <div class="control-buttons" aria-label="全屏播放控制">
@@ -641,7 +649,7 @@
     <div id="lyrics-panel" class="glass" hidden>
       <div class="lyrics-header">
         <span>歌词</span>
-        <select id="panel-lyric-mode" aria-label="歌词显示方式"><option value="original">原文</option><option value="bilingual">原文 + 翻译</option></select>
+        <select id="panel-lyric-mode" aria-label="歌词显示方式"><option value="original">原文</option><option value="bilingual">原文 + 翻译</option><option value="romaji">原文 + 罗马音</option></select>
         <button class="icon-btn" id="panel-lyric-settings" title="歌词设置" aria-label="歌词设置" data-icon="sliders-horizontal"></button>
         <button class="icon-btn" id="panel-download-lyrics" title="快速下载歌词" aria-label="快速下载歌词" data-icon="download"></button>
         <button

@@ -94,22 +94,50 @@ export function fmtRating(rating) {
 }
 
 // ---------- Toast ----------
-// 队列策略（同类合并、最多 4 条可见、超出折叠、留最近 20 条）在 toast-model.js；
-// 这里只管 DOM 与计时，并保留既有语义：错误可复制、动作按钮、错误驻留 8 秒、悬停暂停。
+// 队列策略（同类合并、最多 3 条可见、超出折叠、留最近 20 条）在 toast-model.js；
+// 这里只管 DOM 与计时，并保留既有语义：错误可复制、动作按钮、错误驻留 8 秒、悬停暂停；
+// 另支持每条 × 手动关闭（活动条走 expire 仍可查，历史行走 remove 彻底抹掉）与历史一键清空。
 const toastQueue = new ToastQueue();
 /** seq -> { node, textNode, countNode } */
 const toastNodes = new Map();
 const toastTimers = new Map();
 let toastPanel = null;
 let toastPanelOpen = false;
+// 只有用户主动 × 关过提示才保留「查看最近提示」入口；自动到期仍保持右下角干净。
+let toastHistoryHint = false;
 
 /** 错误提示停留更久；带动作的提示延长以便点击；普通提示维持轻量短驻留。 */
 const toastDwell = (kind, actions) => (kind === "error" || actions?.length ? 8000 : 3200);
 
+/** 复制完整提示文案（活动条与历史行共用），长文案被限高时也能拿到全文。 */
+async function copyToastText(text, button) {
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = "已复制";
+  } catch {
+    button.textContent = "复制失败";
+  }
+  button.disabled = true;
+  setTimeout(() => { button.textContent = "复制"; button.disabled = false; }, 1500);
+}
+
+function toastCloseButton(seq) {
+  return el("button", {
+    class: "toast-close",
+    type: "button",
+    title: "关闭提示",
+    "aria-label": "关闭提示",
+    onclick: (event) => {
+      event.stopPropagation();
+      expireToast(seq, true);
+    },
+  }, "×");
+}
+
 function toastNodeFor(entry) {
   const existing = toastNodes.get(entry.seq);
   if (existing) return existing;
-  const textNode = el("span", { class: "toast-text" }, entry.text);
+  const textNode = el("span", { class: "toast-text", title: entry.text }, entry.text);
   const countNode = el("span", { class: "toast-count", hidden: entry.count < 2 }, `×${entry.count}`);
   const node = el("div", { class: `toast ${entry.kind}`, dataset: { toastSeq: String(entry.seq) } }, textNode, countNode);
   if (entry.kind === "error" && !entry.actions?.length) {
@@ -120,14 +148,7 @@ function toastNodeFor(entry) {
       onclick: async (event) => {
         event.stopPropagation();
         const live = toastQueue.entries.find(item => item.seq === entry.seq) || entry;
-        try {
-          await navigator.clipboard.writeText(live.text);
-          copy.textContent = "已复制";
-        } catch {
-          copy.textContent = "复制失败";
-        }
-        copy.disabled = true;
-        setTimeout(() => { copy.textContent = "复制"; copy.disabled = false; }, 1500);
+        await copyToastText(live.text, copy);
       },
     }, "复制");
     node.append(copy);
@@ -144,6 +165,7 @@ function toastNodeFor(entry) {
       },
     }, action.label));
   }
+  node.append(toastCloseButton(entry.seq));
   if (entry.kind === "error" || entry.actions?.length) {
     node.addEventListener("mouseenter", () => clearToastTimer(entry.seq));
     node.addEventListener("mouseleave", () => scheduleToastExpiry(entry.seq, 4000));
@@ -154,7 +176,10 @@ function toastNodeFor(entry) {
 }
 
 function updateToastNode(state, entry) {
-  if (state.textNode.textContent !== entry.text) state.textNode.textContent = entry.text;
+  if (state.textNode.textContent !== entry.text) {
+    state.textNode.textContent = entry.text;
+    state.textNode.title = entry.text;
+  }
   state.countNode.textContent = `×${entry.count}`;
   state.countNode.hidden = entry.count < 2;
   state.node.classList.toggle("is-grouped", entry.count > 1);
@@ -180,8 +205,9 @@ function dropToastNode(seq) {
   setTimeout(() => state.node.remove(), 300);
 }
 
-function expireToast(seq) {
+function expireToast(seq, manual = false) {
   if (!toastQueue.expire(seq)) return;
+  if (manual) toastHistoryHint = true;
   dropToastNode(seq);
   renderToasts();
 }
@@ -209,7 +235,8 @@ function renderToasts() {
 function renderToastBacklog(snap) {
   const holder = $("#toast-backlog");
   if (!holder) return;
-  if (!snap.foldedCount) {
+  const showHistory = toastHistoryHint && snap.backlog.length > 0;
+  if (!snap.foldedCount && !showHistory) {
     holder.hidden = true;
     holder.replaceChildren();
     if (toastPanelOpen) closeToastPanel();
@@ -222,7 +249,9 @@ function renderToastBacklog(snap) {
     button = el("button", { class: "toast-backlog-button", type: "button" });
     holder.append(button);
   }
-  button.textContent = expanded ? "收起提示列表" : `还有 ${snap.foldedCount} 条，点开查看`;
+  button.textContent = expanded ? "收起提示列表"
+    : snap.foldedCount ? `还有 ${snap.foldedCount} 条，点开查看`
+    : `查看最近提示（${snap.backlog.length}）`;
   button.setAttribute("aria-expanded", String(expanded));
   button.onclick = () => (expanded ? closeToastPanel() : openToastPanel());
 }
@@ -232,24 +261,53 @@ function toastTime(at) {
   return [date.getHours(), date.getMinutes(), date.getSeconds()].map(value => String(value).padStart(2, "0")).join(":");
 }
 
+/** 历史面板里点 ×：从队列中彻底抹掉，不再留在历史里。 */
+function removeToastFromHistory(seq) {
+  if (!toastQueue.remove(seq)) return;
+  dropToastNode(seq);
+  renderToasts();
+}
+
+/** 历史面板的「清空」：活动与历史一并清掉，同时清掉所有 DOM 与计时器。 */
+function clearToasts() {
+  toastHistoryHint = false;
+  toastQueue.clear();
+  for (const seq of [...toastNodes.keys()]) dropToastNode(seq);
+  renderToasts();
+}
+
 function renderToastPanel(snap = toastQueue.snapshot()) {
   if (!toastPanel) return;
   const list = toastPanel.querySelector(".toast-panel-list");
   const title = toastPanel.querySelector(".toast-panel-title");
   if (title) title.textContent = `最近的提示（${snap.backlog.length}）`;
   if (!list) return;
-  list.replaceChildren(...snap.backlog.map(entry => el("div", { class: `toast-panel-row ${entry.kind}` },
-    el("span", { class: "toast-panel-time" }, toastTime(entry.at)),
-    el("span", { class: "toast-panel-text" }, entry.text),
-    entry.count > 1 ? el("span", { class: "toast-panel-count" }, `×${entry.count}`) : null)));
+  list.replaceChildren(...snap.backlog.map(entry => {
+    const copy = el("button", {
+      class: "toast-panel-copy", type: "button", title: "复制完整信息", "aria-label": "复制完整信息",
+      onclick: (event) => { event.stopPropagation(); copyToastText(entry.text, copy); },
+    }, "复制");
+    return el("div", { class: `toast-panel-row ${entry.kind}`, title: entry.text },
+      el("span", { class: "toast-panel-time" }, toastTime(entry.at)),
+      el("span", { class: "toast-panel-text" }, entry.text),
+      entry.count > 1 ? el("span", { class: "toast-panel-count" }, `×${entry.count}`) : null,
+      copy,
+      el("button", {
+        class: "toast-close", type: "button", title: "移除这条提示", "aria-label": "移除这条提示",
+        onclick: (event) => { event.stopPropagation(); removeToastFromHistory(entry.seq); },
+      }, "×"));
+  }));
   if (!snap.backlog.length) list.append(el("p", { class: "muted small" }, "暂时没有更多提示。"));
 }
 
 function openToastPanel() {
   if (!toastPanel) {
     const close = el("button", { class: "icon-btn", type: "button", "aria-label": "关闭提示列表", onclick: () => closeToastPanel() }, icon("x"));
+    const clear = el("button", { class: "toast-panel-clear", type: "button", onclick: () => clearToasts() }, "清空");
     toastPanel = el("aside", { id: "toast-panel", class: "glass", "aria-label": "最近的提示" },
-      el("div", { class: "toast-panel-head" }, el("strong", { class: "toast-panel-title" }, "最近的提示"), close),
+      el("div", { class: "toast-panel-head" },
+        el("strong", { class: "toast-panel-title" }, "最近的提示"),
+        el("div", { class: "toast-panel-head-actions" }, clear, close)),
       el("div", { class: "toast-panel-list" }));
     // 挂在 toast 停靠区里，自然叠在提示条上方，不会和展开后的条数打架。
     ($("#toast-dock") ?? document.body).append(toastPanel);

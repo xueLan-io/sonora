@@ -31,6 +31,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn endpoint_availability_probe_is_safe() {
+        let _apartment = OutputApartment::enter();
+        // 不断言真假：驱动支持插孔状态时给布尔，不支持时按可用，且绝不 panic。
+        for (id, name, live) in list_endpoints_with_state() {
+            let _ = (name, live);
+            if let Some(id) = id.as_deref() {
+                let _ = endpoint_jack_connected(id);
+                let _ = endpoint_available(id);
+            }
+        }
+        let _ = list_devices_detailed();
+    }
+
+    #[test]
     fn bluetooth_names_detected_by_keywords_only() {
         assert!(name_is_bluetooth("蓝牙音箱"));
         assert!(name_is_bluetooth("WH-1000XM5 Bluetooth Headset"));
@@ -292,6 +306,88 @@ pub fn endpoint_present(id: &str) -> bool {
         .is_some_and(|mut devices| devices.any(|device| device_id(&device).as_deref() == Some(id)))
 }
 
+/// 端点的插孔是否接着设备（S203）：`Some(true)` 已接入、`Some(false)` 驱动明确
+/// 报告插孔空置、`None` 驱动不提供插孔状态（蓝牙 / USB / 虚拟声卡等）。
+///
+/// Windows 会把没插耳机的板载「耳机」端点和已关闭的蓝牙端点一直保留在
+/// `DEVICE_STATE_ACTIVE` 枚举里，只靠 cpal 枚举分不出是否真的接了东西；这里读
+/// 端点连接器的 `IKsJackDescription`（`KSJACK_DESCRIPTION::IsConnected`）。
+/// 自己初始化 COM（MTA 优先，已是 STA 也能继续查），可在任意线程调用。
+/// 多数消费级驱动不实现 `IKsJackDescription`（查询 E_NOINTERFACE）；失败结果按
+/// 端点 ID 记入负缓存，巡检/解析设备时不再反复进 COM。
+pub fn endpoint_jack_connected(id: &str) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use std::sync::OnceLock;
+        static UNSUPPORTED: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+            OnceLock::new();
+        let unsupported = UNSUPPORTED.get_or_init(Default::default);
+        if unsupported
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+        {
+            return None;
+        }
+        let probe = id.to_owned();
+        let result = std::thread::spawn(move || {
+            let _apartment = OutputApartment::enter();
+            jack_connected_inner(&probe)
+        })
+        .join()
+        .ok()
+        .flatten();
+        if result.is_none() {
+            unsupported
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_owned());
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        None
+    }
+}
+
+#[cfg(windows)]
+fn jack_connected_inner(id: &str) -> Option<bool> {
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::{IConnector, IDeviceTopology};
+    use windows::Win32::Media::KernelStreaming::{IKsJackDescription, KSJACK_DESCRIPTION};
+    // SAFETY: 调用线程已进入 COM；接口在本函数返回前释放。
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        // cpal 的 DeviceId 是 `wasapi:<端点 ID>`；MMDeviceEnumerator 只认裸端点 ID。
+        let id = id.strip_prefix("wasapi:").unwrap_or(id);
+        let wide: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+        let device = enumerator.GetDevice(PCWSTR(wide.as_ptr())).ok()?;
+        let topology: IDeviceTopology = device.Activate(CLSCTX_ALL, None).ok()?;
+        // 端点连接器是设备拓扑里的第 0 个连接器。
+        let connector: IConnector = topology.GetConnector(0).ok()?;
+        let jack: IKsJackDescription = connector.cast().ok()?;
+        let count = jack.GetJackCount().ok()?;
+        if count == 0 {
+            return None;
+        }
+        let mut connected = false;
+        for index in 0..count {
+            let mut desc = KSJACK_DESCRIPTION::default();
+            jack.GetJackDescription(index, &mut desc).ok()?;
+            connected |= desc.IsConnected.as_bool();
+        }
+        Some(connected)
+    }
+}
+
+/// 端点当前是否真的可用：插孔探测明确报告空置才算断开，取不到插孔状态按可用。
+pub fn endpoint_available(id: &str) -> bool {
+    endpoint_jack_connected(id) != Some(false)
+}
+
 /// Enter MTA before CPAL's default STA initialization. Some Windows headset drivers
 /// initialize their audio client as MTA and otherwise fail with RPC_E_CHANGED_MODE.
 /// Keep this guard on the output thread until its streams and devices are dropped.
@@ -326,8 +422,18 @@ impl Drop for OutputApartment {
     }
 }
 
-/// 列出所有输出设备名（设置页下拉框）
+/// 列出所有输出设备名（设置页下拉框）；只返回插孔接有设备或状态未知的端点。
 pub fn list_devices() -> Vec<String> {
+    list_devices_detailed()
+        .into_iter()
+        .filter(|(_, live)| *live)
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// 列出所有输出设备名及接入状态 `(名称, 是否接入)`（S203）。包括驱动仍枚举、
+/// 但插孔空置的端点（第二项为 false），界面据此置灰并禁止选择。
+pub fn list_devices_detailed() -> Vec<(String, bool)> {
     // Tauri requests can run on STA. Enumerate WASAPI devices on MTA as well.
     std::thread::spawn(|| {
         let _apartment = OutputApartment::enter();
@@ -340,20 +446,39 @@ pub fn list_devices() -> Vec<String> {
 /// 列出所有渲染端点的 (端点 ID, 设备名)。引擎巡检据此做端点 diff，
 /// 识别新接入的设备。调用线程需已进入 COM MTA。
 pub fn list_endpoints() -> Vec<(Option<String>, String)> {
+    list_endpoints_with_state()
+        .into_iter()
+        .map(|(id, name, _)| (id, name))
+        .collect()
+}
+
+/// 同 [`list_endpoints`]，附带接入状态：`false` 表示驱动仍枚举该端点但插孔
+/// 明确报告空置（S203：这类端点不参与新设备接管，也不应当被解析为输出）。
+pub fn list_endpoints_with_state() -> Vec<(Option<String>, String, bool)> {
     cpal::default_host()
         .output_devices()
         .ok()
         .map(|devices| {
             devices
-                .map(|device| (device_id(&device), device_name(&device)))
+                .map(|device| {
+                    let id = device_id(&device);
+                    let live = id.as_deref().is_none_or(endpoint_available);
+                    (id, device_name(&device), live)
+                })
                 .collect()
         })
         .unwrap_or_default()
 }
-fn list_devices_inner() -> Vec<String> {
+
+fn list_devices_inner() -> Vec<(String, bool)> {
     let host = cpal::default_host();
     match host.output_devices() {
-        Ok(devs) => devs.map(|d| device_name(&d)).collect(),
+        Ok(devs) => devs
+            .map(|device| {
+                let live = device_id(&device).as_deref().is_none_or(endpoint_available);
+                (device_name(&device), live)
+            })
+            .collect(),
         Err(_) => Vec::new(),
     }
 }
@@ -376,6 +501,9 @@ pub fn resolve_device_excluding(
     let entries: Vec<(Option<String>, String, String, Device)> = host
         .output_devices()
         .ok()?
+        // S203：插孔空置的端点（板载耳机未插、蓝牙已断开但仍被枚举）不参与解析，
+        // 否则「拔出回退可用输出」会重新落回这个死端点；偏好本身仍原样保留。
+        .filter(|device| device_id(device).as_deref().is_none_or(endpoint_available))
         .map(|device| {
             let name = device_name(&device);
             let id = device_id(&device);

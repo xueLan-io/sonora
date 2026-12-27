@@ -56,28 +56,36 @@ export const settingsView = {
 
     // 输出设备
     const deviceSel = $("#set-device");
-    const devices = await call(api.listAudioDevices, [], () => []);
+    const devices = await call(api.listAudioDevicesDetailed, [], () => []);
     const current = await call(api.currentOutputDevice, [], () => null);
-    deviceSel.innerHTML = "";
-    deviceSel.append(el("option", { value: "" }, "系统默认"));
-    (devices ?? []).forEach((d) => {
-      deviceSel.append(el("option", { value: d }, d));
-    });
+    // S203：插孔空置 / 已断开但仍被系统枚举的端点照旧列出，但置灰不可选；
+    // 用户的设备偏好若已不在枚举里也补一行置灰项，偏好本身不丢。
+    const deviceEntries = (list) => {
+      const entries = (list ?? []).map(([name, live]) => [name, !!live]);
+      const preferred = store.settings.output_device || "";
+      if (preferred && !entries.some(([name]) => name === preferred)) entries.push([preferred, false]);
+      return entries;
+    };
+    const paintDeviceOptions = (entries) => {
+      deviceSel.replaceChildren(el("option", { value: "" }, "跟随系统默认"),
+        ...entries.map(([name, live]) => el("option", { value: name, disabled: !live }, live ? name : `${name}（未连接）`)));
+    };
+    paintDeviceOptions(deviceEntries(devices));
     deviceSel.value = store.settings.output_device || "";
     $("#device-status").textContent = `当前输出：${current || "正在连接…"}`;
     let deviceRefresh = 0;
     const refreshDevices = async () => {
       if (!$("#view-settings").classList.contains("active") || document.hidden) return;
       const request = ++deviceRefresh;
-      const [available, output] = await Promise.all([api.listAudioDevices(), api.audioOutputStatus()]);
+      const [detailed, output] = await Promise.all([api.listAudioDevicesDetailed(), api.audioOutputStatus()]);
       if (request !== deviceRefresh || deviceSel.disabled || $("#set-wasapi-exclusive")?.disabled) return;
       const actual = output.state === "connected" ? output.device : null;
       const preferred = store.settings.output_device || "";
-      const names = preferred && !available.includes(preferred) ? [...available, preferred] : available;
+      const entries = deviceEntries(detailed);
       if (document.activeElement !== deviceSel) {
-        if (JSON.stringify([...deviceSel.options].map(o => o.value)) !== JSON.stringify(["", ...names])) {
-          deviceSel.replaceChildren(el("option", { value: "" }, "跟随系统默认"), ...names.map(name => el("option", { value: name }, available.includes(name) ? name : `${name}（未连接）`)));
-        }
+        // 签名带上 disabled：设备从"接入"变"空置"时选项内容没变，也必须重画才能置灰。
+        const signature = JSON.stringify([...deviceSel.options].map(o => [o.value, o.disabled]));
+        if (signature !== JSON.stringify([["", false], ...entries.map(([name, live]) => [name, !live])])) paintDeviceOptions(entries);
         deviceSel.value = preferred;
       }
       const stateLabel = output.state === "suspended" ? "MV 正在使用音频设备" : output.state === "opening" ? "正在连接…" : actual || "暂未连接，可重新连接";
@@ -239,17 +247,22 @@ function initAppearanceControls() {
   };
   const blur = $("#set-wallpaper-blur");
   const blurValue = $("#set-wallpaper-blur-value");
+  // S197：毛玻璃滑杆无级控制内容区玻璃与全屏暗幕/栏底透明度，默认更透；拖动即时生效。
+  const applyBlur = value => {
+    document.documentElement.style.setProperty("--wallpaper-glass-alpha", `${value}%`);
+    document.documentElement.style.setProperty("--wallpaper-veil-alpha", (Number(value) / 100).toFixed(3));
+  };
   const syncBlur = () => {
     const value = Number(store.settings.wallpaper_blur ?? 55);
     blur.value = value;
     blurValue.textContent = `${value}%`;
-    document.documentElement.style.setProperty("--wallpaper-glass-alpha", `${value}%`);
+    applyBlur(value);
   };
   syncBlur();
   document.addEventListener("settings-restored", syncBlur);
   blur.oninput = () => {
     blurValue.textContent = `${blur.value}%`;
-    document.documentElement.style.setProperty("--wallpaper-glass-alpha", `${blur.value}%`);
+    applyBlur(blur.value);
   };
   blur.onchange = async () => {
     try { await updateSettings({ wallpaper_blur: Number(blur.value) }); }
@@ -323,7 +336,7 @@ const folderName = path => String(path).replace(/\\/g, "/").replace(/\/+$/, "").
 
 // 文件管理器式音乐库：左侧竖排文件夹卡，右侧滚动曲目列表。选中项跨刷新保留。
 let selectedFolder = null;
-const MAX_FOLDER_TRACKS = 60; // 列表只渲染前若干首，避免长目录把面板拉得过长。
+// S218：文件夹预览列出全部曲目（不截断前 60 首），让大目录也能在预览里核对完整内容。
 
 function trackCover(track) {
   const box = el("span", { class: "ft-cover" }, el("span", { class: "cover-fallback" }, icon("disc-3")));
@@ -381,16 +394,13 @@ function renderFolderTracks(folder) {
     return;
   }
   const list = el("div", { class: "folder-track-list" });
-  songs.slice(0, MAX_FOLDER_TRACKS).forEach((track) => list.append(
+  songs.forEach((track) => list.append(
     el("div", { class: "folder-track" },
       trackCover(track),
       el("span", { class: "ft-info" },
         el("strong", { title: track.title || track.path }, track.title || folderName(track.path || "")),
         el("small", {}, track.artist || "")),
       el("span", { class: "ft-time" }, fmtTime(track.duration_ms)))));
-  if (songs.length > MAX_FOLDER_TRACKS) {
-    list.append(el("div", { class: "folder-track-more" }, `仅显示前 ${MAX_FOLDER_TRACKS} 首，共 ${songs.length} 首`));
-  }
   panel.append(list);
 }
 

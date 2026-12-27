@@ -206,6 +206,7 @@ pub fn resolve(id: &str, user_profiles: &[EqProfile]) -> Option<EqProfile> {
         .into_iter()
         .chain(catalog.device)
         .find(|p| p.id == id)
+        .or_else(|| crate::eq_autoeq::resolve(id))
         .or_else(|| user_profiles.iter().find(|p| p.id == id).cloned())
 }
 

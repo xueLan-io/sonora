@@ -76,6 +76,10 @@ pub enum EngineCommand {
         index: usize,
         start_ms: u64,
     },
+    /// 默认应用直开的临时曲目：只在引擎内存里，不写库、不进收听统计。
+    PlayEphemeral {
+        track: Box<Track>,
+    },
     Pause,
     Resume,
     Toggle,

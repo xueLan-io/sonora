@@ -56,6 +56,10 @@ pub struct Lyrics {
     /// Translation has its own timeline; original text is never concatenated with it.
     #[serde(default)]
     pub translations: Vec<LyricLine>,
+    /// Romanization lane, independent of translation. The UI picks one secondary lane
+    /// (translation XOR romaji); keeping both lets the user switch without reloading.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub romaji: Vec<LyricLine>,
     #[serde(default)]
     pub source: Option<String>,
     /// `[offset:±xxx]`，毫秒；正数表示歌词整体延后，负数表示提前
@@ -78,6 +82,24 @@ pub struct Lyrics {
 /// - 一行多个时间戳展开为多行；无时间戳的纯文本行以 `time_ms = 0` 保留
 /// - 元数据 `[ti:] [ar:] [al:] [by:] [offset:]`（键大小写不敏感）
 /// - 时间戳无序时稳定排序；坏行跳过；处理 BOM 与 CRLF
+/// 行首角色标记 `[role:romaji]` / `[lang:romaji]` 等归入独立罗马音轨，与 `tag_tools::source` 口径一致。
+fn row_role_tag(content: &str) -> Option<&'static str> {
+    let lower = content.trim().to_ascii_lowercase();
+    let value = lower
+        .strip_prefix("role:")
+        .or_else(|| lower.strip_prefix("lang:"))
+        .or_else(|| lower.strip_prefix("language:"))
+        .unwrap_or(&lower);
+    match value {
+        "romaji" | "romanized" | "romanised" | "romanization" | "romanisation" => Some("romaji"),
+        "translation" | "translated" | "trans" | "zh" | "zh-cn" | "zh-tw" | "zh-hans"
+        | "zh-hant" | "zh-hans-cn" | "zh-hant-tw" | "chs" | "cht" | "cn" => Some("translation"),
+        "original" | "orig" | "ja" | "ja-jp" | "jp" | "jpn" | "en" | "en-us" | "en-gb"
+        | "ko" | "ko-kr" | "kor" => Some("original"),
+        _ => None,
+    }
+}
+
 pub fn parse_lrc(text: &str) -> Lyrics {
     // 统一换行符并去掉 BOM
     let text = text
@@ -87,13 +109,15 @@ pub fn parse_lrc(text: &str) -> Lyrics {
 
     let mut lyrics = Lyrics::default();
     let mut saw_timestamp = false;
+    let mut romaji_rows: Vec<LyricLine> = Vec::new();
 
     for raw in text.split('\n') {
         let mut rest = raw;
         let mut times: Vec<u64> = Vec::new();
         let mut has_tag = false;
+        let mut row_role: Option<&'static str> = None;
 
-        // 逐组解析行首方括号：时间戳收集、元数据记录，遇无法识别的内容停止
+        // 逐组解析行首方括号：时间戳收集、元数据与角色标记记录，遇无法识别的内容停止
         while let Some(after_open) = rest.strip_prefix('[') {
             let Some(close) = after_open.find(']') else {
                 break;
@@ -106,6 +130,9 @@ pub fn parse_lrc(text: &str) -> Lyrics {
             } else if let Some((key, value)) = parse_meta_tag(content) {
                 apply_meta_tag(&mut lyrics, key, value);
                 has_tag = true;
+            } else if let Some(role) = row_role_tag(content) {
+                row_role = Some(role);
+                has_tag = true;
             } else {
                 break;
             }
@@ -115,10 +142,15 @@ pub fn parse_lrc(text: &str) -> Lyrics {
         if !times.is_empty() {
             // 每个时间戳展开成独立行
             for ms in times {
-                lyrics.lines.push(LyricLine {
+                let line = LyricLine {
                     time_ms: ms,
                     text: rest.trim().to_string(),
-                });
+                };
+                match row_role {
+                    Some("translation") => lyrics.translations.push(line),
+                    Some("romaji") => romaji_rows.push(line),
+                    _ => lyrics.lines.push(line),
+                }
             }
         } else if has_tag {
             // 纯元数据行，不产生歌词行
@@ -131,6 +163,12 @@ pub fn parse_lrc(text: &str) -> Lyrics {
                 text: rest.trim().to_string(),
             });
         }
+    }
+
+    // 罗马音独立成轨，与译文并存；UI 二选一显示，互不覆盖。
+    if !romaji_rows.is_empty() {
+        lyrics.romaji = romaji_rows;
+        lyrics.romaji.sort_by_key(|line| line.time_ms);
     }
 
     lyrics.is_synced = saw_timestamp;
@@ -157,58 +195,92 @@ pub fn find_external(audio_path: &Path) -> Option<PathBuf> {
     find_lrc_in_dir(dir, stem).or_else(|| find_lrc_in_dir(&dir.join("lyrics"), stem))
 }
 
+/// 罗马音旁车文件名：与 `tag_tools::source::sidecar_role` 的罗马音后缀一致。
+const ROMAJI_SUFFIXES: [&str; 5] =
+    ["romaji", "romanized", "romanised", "romanization", "romanisation"];
+
+/// 补副轨：译文 `.translated.lrc` 填 `translations`，罗马音旁车填 `romaji`，
+/// 两条轨独立并存，UI 二选一显示。已有内容的轨不再覆盖（内嵌 role 标记优先）。
+fn with_secondary_sidecar(audio_path: &Path, mut lyrics: Lyrics) -> Lyrics {
+    if lyrics.translations.is_empty() {
+        if let Some(text) = read_lrc_file(&audio_path.with_extension("translated.lrc")) {
+            let translated = parse_lrc(&text);
+            if !translated.lines.is_empty() {
+                lyrics = with_translation(lyrics, translated);
+            }
+        }
+    }
+    if lyrics.romaji.is_empty() {
+        let stem = audio_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        for suffix in ROMAJI_SUFFIXES {
+            // `.romaji.lrc` 是复合扩展名：with_extension 只换最后一段，需显式拼主名。
+            let path = audio_path.with_file_name(format!("{stem}.{suffix}.lrc"));
+            if let Some(text) = read_lrc_file(&path) {
+                let romaji = parse_lrc(&text);
+                if !romaji.lines.is_empty() {
+                    lyrics = with_romaji(lyrics, romaji);
+                    break;
+                }
+            }
+        }
+    }
+    lyrics
+}
+
+/// 把罗马音文本的时间轴对齐后写入 `romaji` 轨（与 [`with_translation`] 同口径）。
+pub fn with_romaji(mut original: Lyrics, romaji: Lyrics) -> Lyrics {
+    let delta = original.offset_ms.saturating_sub(romaji.offset_ms);
+    original.romaji = romaji
+        .lines
+        .into_iter()
+        .map(|mut line| {
+            line.time_ms = (line.time_ms as i64).saturating_add(delta).max(0) as u64;
+            line
+        })
+        .collect();
+    original
+}
+
 /// 综合加载：优先内嵌歌词文本（含时间戳时），否则外挂 `.lrc`；都没有返回 `None`。
 pub fn load_for_track(audio_path: &Path, embedded_text: Option<&str>) -> Option<Lyrics> {
     for format in ["ttml", "qrc"] {
         if let Some(text) = read_lrc_file(&audio_path.with_extension(format)) {
-            if let Ok(mut lyrics) = parse_format(&text, format) {
+            if let Ok(lyrics) = parse_format(&text, format) {
                 if lyrics.is_synced {
-                    if let Some(translated) =
-                        read_lrc_file(&audio_path.with_extension("translated.lrc"))
-                    {
-                        lyrics = with_translation(lyrics, parse_lrc(&translated));
-                    }
-                    return Some(lyrics);
+                    return Some(with_secondary_sidecar(audio_path, lyrics));
                 }
             }
         }
     }
     // KRC（酷狗逐字歌词）：二进制加密格式，按字节读入解密解析。
     if let Ok(bytes) = std::fs::read(&audio_path.with_extension("krc")) {
-        if let Some(mut lyrics) = krc::parse_krc_bytes(&bytes) {
+        if let Some(lyrics) = krc::parse_krc_bytes(&bytes) {
             if lyrics.is_synced {
-                // krc 自带翻译时保留，否则沿用外挂 translated.lrc
-                if lyrics.translations.is_empty() {
-                    if let Some(text) = read_lrc_file(&audio_path.with_extension("translated.lrc")) {
-                        lyrics = with_translation(lyrics, parse_lrc(&text));
-                    }
-                }
-                return Some(lyrics);
+                // krc 自带翻译时保留，否则沿用外挂 translated/romaji
+                return Some(with_secondary_sidecar(audio_path, lyrics));
             }
         }
     }
     if let Some(text) = read_lrc_file(&audio_path.with_extension("yrc")) {
-        let mut lyrics = word::parse_yrc(&text);
+        let lyrics = word::parse_yrc(&text);
         if lyrics.is_synced {
-            if let Some(text) = read_lrc_file(&audio_path.with_extension("translated.lrc")) {
-                lyrics = with_translation(lyrics, parse_lrc(&text));
-            }
-            return Some(lyrics);
+            return Some(with_secondary_sidecar(audio_path, lyrics));
         }
     }
     if let Some(text) = embedded_text {
         let lyrics = parse_lrc(text);
         if lyrics.is_synced {
-            return Some(split_bilingual(lyrics));
+            // 内嵌歌词也要补副轨旁车（同目录 translated/romaji），不能只走 split_bilingual。
+            return Some(with_secondary_sidecar(audio_path, split_bilingual(lyrics)));
         }
     }
     let path = find_external(audio_path)?;
     let text = read_lrc_file(&path)?;
-    let mut lyrics = split_bilingual(parse_lrc(&text));
-    if let Some(text) = read_lrc_file(&audio_path.with_extension("translated.lrc")) {
-        lyrics = with_translation(lyrics, parse_lrc(&text));
-    }
-    Some(lyrics)
+    let lyrics = split_bilingual(parse_lrc(&text));
+    Some(with_secondary_sidecar(audio_path, lyrics))
 }
 
 pub fn with_translation(mut original: Lyrics, translated: Lyrics) -> Lyrics {
@@ -253,6 +325,113 @@ pub fn split_bilingual(mut lyrics: Lyrics) -> Lyrics {
     lyrics.lines = original;
     lyrics.translations = translations;
     lyrics
+}
+
+/// 一行的副轨配对容差：不超过自身时长的一半（最多 2s，最少 0.3s）。
+fn pair_tolerance(lines: &[LyricLine], index: usize) -> u64 {
+    let start = lines[index].time_ms;
+    let end = lines
+        .get(index + 1)
+        .map(|line| line.time_ms)
+        .unwrap_or(start.saturating_add(4000));
+    (end.saturating_sub(start) / 2).clamp(300, 2000)
+}
+
+/// 原文行 → 罗马音行下标的配对；不按行号，按时间轴保序加权对齐，缺行留空。
+pub fn romaji_pairs(lyrics: &Lyrics) -> Vec<Option<usize>> {
+    lane_pairs(&lyrics.lines, &lyrics.romaji, lyrics.is_synced)
+}
+
+fn lane_pairs(lines: &[LyricLine], lane: &[LyricLine], synced: bool) -> Vec<Option<usize>> {
+    let mut pairs = vec![None; lines.len()];
+    if lines.is_empty() || lane.is_empty() {
+        return pairs;
+    }
+    if !synced {
+        for (index, slot) in pairs.iter_mut().enumerate() {
+            if index < lane.len() {
+                *slot = Some(index);
+            }
+        }
+        return pairs;
+    }
+
+    // 保序加权对齐：得分 = 容差 - 偏差 + 1（跳过任一侧得 0 分，只跳过不罚分）。
+    let (rows, cols) = (lines.len(), lane.len());
+    let stride = cols + 1;
+    // back[i * stride + j]：0 跳过原文行 / 1 跳过副轨行 / 2 配对
+    let mut back = vec![0u8; (rows + 1) * stride];
+    let mut prev = vec![0u64; stride];
+    let mut cur = vec![0u64; stride];
+    for i in 1..=rows {
+        cur[0] = 0;
+        let line_ms = lines[i - 1].time_ms;
+        let tolerance = pair_tolerance(lines, i - 1);
+        for j in 1..=cols {
+            let mut best = prev[j];
+            let mut step = 0u8;
+            if cur[j - 1] > best {
+                best = cur[j - 1];
+                step = 1;
+            }
+            let delta = line_ms.abs_diff(lane[j - 1].time_ms);
+            if delta <= tolerance {
+                let score = prev[j - 1] + (tolerance - delta) + 1;
+                if score > best {
+                    best = score;
+                    step = 2;
+                }
+            }
+            cur[j] = best;
+            back[i * stride + j] = step;
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    let (mut i, mut j) = (rows, cols);
+    while i > 0 && j > 0 {
+        match back[i * stride + j] {
+            2 => {
+                pairs[i - 1] = Some(j - 1);
+                i -= 1;
+                j -= 1;
+            }
+            1 => j -= 1,
+            _ => i -= 1,
+        }
+    }
+    pairs
+}
+
+/// 取某一句的罗马音；没有对应行（或与原文相同）时返回空串。
+pub fn romaji_for<'a>(lyrics: &'a Lyrics, pairs: &[Option<usize>], index: usize) -> &'a str {
+    lane_for(lyrics, &lyrics.romaji, pairs, index)
+}
+
+fn lane_for<'a>(
+    lyrics: &'a Lyrics,
+    lane: &'a [LyricLine],
+    pairs: &[Option<usize>],
+    index: usize,
+) -> &'a str {
+    let Some(text) = pairs
+        .get(index)
+        .copied()
+        .flatten()
+        .and_then(|slot| lane.get(slot))
+        .map(|line| line.text.trim())
+    else {
+        return "";
+    };
+    let original = lyrics
+        .lines
+        .get(index)
+        .map(|line| line.text.trim())
+        .unwrap_or("");
+    if text.is_empty() || text == original {
+        ""
+    } else {
+        text
+    }
 }
 
 pub fn translation_lrc(lyrics: &Lyrics) -> String {
@@ -540,6 +719,25 @@ mod tests {
         assert!(fallback.word_lines.is_empty());
         assert_eq!(fallback.lines[0].text, "原文");
         assert_eq!(fallback.translations[0].text, "Hello");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn embedded_text_also_picks_up_romaji_sidecar() {
+        let dir = temp_dir("v6-embedded-romaji");
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("song.flac");
+        std::fs::write(
+            audio.with_file_name("song.romaji.lrc"),
+            "[00:01.000]kanji kana\n",
+        )
+        .unwrap();
+        let loaded = load_for_track(&audio, Some("[00:01.000]漢字かな")).unwrap();
+        assert_eq!(loaded.lines[0].text, "漢字かな");
+        assert_eq!(loaded.romaji.len(), 1);
+        assert_eq!(loaded.romaji[0].text, "kanji kana");
+        let pairs = romaji_pairs(&loaded);
+        assert_eq!(romaji_for(&loaded, &pairs, 0), "kanji kana");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1050,5 +1248,76 @@ mod tests {
         // offset 为负的往返
         let neg = parse_lrc("[offset:-750][00:01.00]a");
         assert_eq!(parse_lrc(&to_lrc(&neg)), neg);
+    }
+
+    // 罗马音：行内角色标记归入独立 romaji 轨，不污染原文、不挤占译文轨
+    #[test]
+    fn inline_role_romaji_lands_in_own_lane_without_polluting_original() {
+        let lrc = "[00:01.00]漢字かな\n[00:01.00][role:romaji]kanji kana\n[00:02.00]ありがとう\n[00:02.00][romaji]arigatou\n";
+        let parsed = parse_lrc(lrc);
+        assert_eq!(parsed.lines.len(), 2, "原文行不应被角色标记行污染");
+        assert_eq!(parsed.lines[0].text, "漢字かな");
+        assert_eq!(parsed.lines[1].text, "ありがとう");
+        assert_eq!(parsed.romaji.len(), 2);
+        assert_eq!(parsed.romaji[0].text, "kanji kana");
+        assert_eq!(parsed.romaji[1].text, "arigatou");
+        assert!(parsed.translations.is_empty(), "罗马音不应挤占译文轨");
+    }
+
+    // 同一时间戳译文与罗马音并存，互不覆盖
+    #[test]
+    fn translation_and_romaji_coexist_at_same_timestamp() {
+        let lrc = "[00:01.00]漢字\n[00:01.00][role:translation]汉字\n[00:01.00][role:romaji]kanji\n";
+        let parsed = parse_lrc(lrc);
+        assert_eq!(parsed.lines.len(), 1);
+        assert_eq!(parsed.translations.len(), 1);
+        assert_eq!(parsed.translations[0].text, "汉字");
+        assert_eq!(parsed.romaji.len(), 1);
+        assert_eq!(parsed.romaji[0].text, "kanji");
+        let rp = romaji_pairs(&parsed);
+        assert_eq!(romaji_for(&parsed, &rp, 0), "kanji");
+    }
+
+    // 罗马音旁车填进独立 romaji 轨
+    #[test]
+    fn romaji_sidecar_fills_romaji_lane() {
+        let dir = temp_dir("romaji-sidecar");
+        let audio = dir.join("song.wav");
+        std::fs::write(audio.with_extension("lrc"), "[00:01.00]日本語\n").unwrap();
+        std::fs::write(audio.with_file_name("song.romaji.lrc"), "[00:01.00]nihongo\n").unwrap();
+        let loaded = load_for_track(&audio, None).unwrap();
+        assert_eq!(loaded.lines[0].text, "日本語");
+        assert_eq!(loaded.romaji.len(), 1);
+        assert_eq!(loaded.romaji[0].text, "nihongo");
+        assert!(loaded.translations.is_empty());
+    }
+
+    // 译文旁车与罗马音旁车并存，两条轨都填上
+    #[test]
+    fn translation_and_romaji_sidecars_both_fill_own_lanes() {
+        let dir = temp_dir("romaji-priority");
+        let audio = dir.join("song.wav");
+        std::fs::write(audio.with_extension("lrc"), "[00:01.00]日本語\n").unwrap();
+        std::fs::write(audio.with_file_name("song.romaji.lrc"), "[00:01.00]nihongo\n").unwrap();
+        std::fs::write(audio.with_file_name("song.translated.lrc"), "[00:01.00]中文\n").unwrap();
+        let loaded = load_for_track(&audio, None).unwrap();
+        assert_eq!(loaded.translations.len(), 1);
+        assert_eq!(loaded.translations[0].text, "中文");
+        assert_eq!(loaded.romaji.len(), 1);
+        assert_eq!(loaded.romaji[0].text, "nihongo");
+    }
+
+    // 罗马音按时间轴配对：制作人员信息在前不错位，缺行留空
+    #[test]
+    fn romaji_pairs_follow_timestamps_not_row_index() {
+        let mut lyrics = parse_lrc(
+            "[00:00.000]作词: 某某\n[00:00.966]第一句\n[00:03.516]第二句\n[00:07.049]第三句",
+        );
+        lyrics.romaji = parse_lrc("[00:00.966]ichi\n[00:07.049]san").lines;
+        let pairs = romaji_pairs(&lyrics);
+        assert_eq!(pairs, [None, Some(0), None, Some(1)]);
+        assert_eq!(romaji_for(&lyrics, &pairs, 1), "ichi");
+        assert_eq!(romaji_for(&lyrics, &pairs, 2), "");
+        assert_eq!(romaji_for(&lyrics, &pairs, 3), "san");
     }
 }

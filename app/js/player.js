@@ -14,7 +14,7 @@ import { store, trackById, pluginsUsable } from "./store.js";
 import { dynamicTheme } from "./theme.js";
 import { updateSettings } from "./settings-state.js";
 import { toggleFavorite } from "./views/library-browser.js";
-import { lyricDisplay } from "./lyric-data.js";
+import { isInterlude, lyricDisplay } from "./lyric-data.js";
 import { openLyricsDownload } from "./lyrics-download.js";
 import { openCoverEditor } from "./covers.js";
 import { openRelocation } from "./relocation.js";
@@ -30,6 +30,8 @@ import { createPlaybackClock } from "./playback-clock.js";
 import { createLyricScroller } from "./lyric-scroll.js";
 
 let lyricMode = "original";
+let lyricSecondary = "translation";
+let romajiAvailable = false;
 let timingMode = "auto";
 try { if (localStorage.getItem("sonora.wordMode") === "line") timingMode = "line"; } catch {}
 try { const saved = localStorage.getItem("sonora.lyricMode"); if (["original","bilingual"].includes(saved)) lyricMode = saved; else if (saved === "translation") lyricMode = "bilingual"; } catch {}
@@ -119,6 +121,7 @@ export const playerView = {
     }}catch{}
 
     lyricMode = store.settings.lyric_mode || lyricMode;
+    lyricSecondary = store.settings.lyric_secondary || "translation";
     timingMode = store.settings.word_mode || timingMode;
     initPlayerExtras();
     document.addEventListener("fullscreen-mode-changed", () => {
@@ -149,13 +152,13 @@ export const playerView = {
     }).observe($("#lyric-drum"));
     document.addEventListener("video-state-changed", () => { if (store.audioPlayer) playerView.onState(store.audioPlayer); });
     document.addEventListener("lyrics-display-changed", () => {
-      const changed = lyricMode !== store.settings.lyric_mode || timingMode !== store.settings.word_mode;
-      lyricMode = store.settings.lyric_mode; timingMode = store.settings.word_mode;
+      const changed = lyricMode !== store.settings.lyric_mode || lyricSecondary !== store.settings.lyric_secondary || timingMode !== store.settings.word_mode;
+      lyricMode = store.settings.lyric_mode; lyricSecondary = store.settings.lyric_secondary || "translation"; timingMode = store.settings.word_mode;
       if (changed) { renderLyrics(); updateLyrics(); }
       syncWordAnimation();
     });
     document.addEventListener("close-listening", () => toggleFull(false));
-    document.addEventListener("settings-restored", () => { lyricMode = store.settings.lyric_mode; timingMode = store.settings.word_mode; renderLyrics(); syncWordAnimation(); });
+    document.addEventListener("settings-restored", () => { lyricMode = store.settings.lyric_mode; lyricSecondary = store.settings.lyric_secondary || "translation"; timingMode = store.settings.word_mode; renderLyrics(); syncWordAnimation(); });
     window.__TAURI__.event.listen("open-current-lyrics", () => toggleFull(true));
     window.__TAURI__.event.listen("lyrics-changed", event => document.dispatchEvent(new CustomEvent("lyrics-changed", { detail: event.payload })));
     // 歌手名按 credit 逐段渲染为链接（artist-credits.js），点击由 collections 全局委托处理；
@@ -219,9 +222,26 @@ export const playerView = {
     bindSeek("#npf-seek-bar", "#npf-seek-fill", "#npf-seek-thumb");
     bindLyrics("#lyrics-body", "#lyrics-return-current");
     bindLyrics("#lyric-drum", "#npf-return-current");
-    $("#panel-lyric-mode").addEventListener("change", event => setLyricMode(event.target.value));
+    $("#panel-lyric-mode").addEventListener("change", event => {
+      const value = event.target.value;
+      if (value === "romaji") setLyricMode("bilingual", "romaji");
+      else setLyricMode(value, "translation");
+    });
     ["#npf-lyric-settings", "#panel-lyric-settings"].forEach(id => $(id).addEventListener("click", openLyricSettings));
-    $("#npf-translation").addEventListener("click", () => setLyricMode(lyricMode === "original" ? "bilingual" : "original"));
+    $("#npf-translation").addEventListener("click", () => {
+      const on = lyricMode === "bilingual" && lyricSecondary === "translation";
+      setLyricMode(on ? "original" : "bilingual", "translation");
+    });
+    // 「音」与「译」共用副轨总开关，二选一（同时点亮会互相清掉）。
+    // 没有罗马音轨时不禁用：点击给出明确原因，避免看起来像功能失效。
+    $("#npf-romaji").addEventListener("click", () => {
+      if (!romajiAvailable) {
+        toast("当前歌词没有罗马音副轨：需要歌词内嵌罗马音标记，或同目录放 .romaji.lrc 文件。", "info", 5000);
+        return;
+      }
+      const on = lyricMode === "bilingual" && lyricSecondary === "romaji";
+      setLyricMode(on ? "original" : "bilingual", "romaji");
+    });
     ["#npf-download-lyrics", "#panel-download-lyrics"].forEach(id => $(id).addEventListener("click", () => openLyricsDownload(store.player?.track)));
     // 插件停用/缺席时同步置灰播放页的快速下载入口（与菜单、右键入口保持一致）
     const syncOnlineLyricsButtons = () => {
@@ -601,6 +621,29 @@ function keyboard(e) {
   } else if (e.ctrlKey && e.code === "ArrowLeft") {
     e.preventDefault();
     if (store.videoPlayback) videoAction("prev"); else call(api.prev);
+  } else if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
+    // 视频页的 ←/→ 已在 video-controls.js 捕获阶段处理并 stopPropagation，这里只管音频。
+    if (store.videoPlayback) return;
+    e.preventDefault();
+    const delta = (e.code === "ArrowRight" ? 5 : -5) * 1000;
+    const duration = Number(store.player?.duration_ms || 0);
+    const target = Math.max(0, Math.min(duration || Infinity, Number(store.player?.position_ms || 0) + delta));
+    call(api.seek, [Math.round(target)]);
+  } else if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.code === "ArrowUp" || e.code === "ArrowDown")) {
+    if (store.videoPlayback) return; // 视频页已由 videoShortcut 处理
+    e.preventDefault();
+    const step = e.code === "ArrowUp" ? 0.05 : -0.05;
+    const next = Math.max(0, Math.min(1, Math.round((Number(store.settings?.volume ?? 0.8) + step) * 100) / 100));
+    call(api.setVolume, [next]);
+    updateSettings({ volume: next, ...(next > 0 ? { muted: false } : {}) });
+  } else if (!e.ctrlKey && !e.altKey && !e.metaKey && e.code === "KeyM" && !store.videoPlayback) {
+    e.preventDefault();
+    const muted = !store.settings?.muted;
+    call(api.setMuted, [muted]);
+    updateSettings({ muted });
+  } else if (!e.ctrlKey && !e.altKey && !e.metaKey && e.code === "KeyF" && !store.videoPlayback) {
+    e.preventDefault();
+    toggleFull(!full);
   } else if (e.ctrlKey && e.code === "KeyL" && !full) {
     e.preventDefault();
     $(".library-search-control").classList.add("search-open");
@@ -891,10 +934,11 @@ async function ensureLyrics() {
     renderLyrics("歌词读取失败，请切换页面后重试");
   }
 }
-function setLyricMode(mode) {
+function setLyricMode(mode, secondary = lyricSecondary) {
   lyricMode = mode;
+  lyricSecondary = secondary;
   try { localStorage.setItem("sonora.lyricMode", lyricMode); } catch {}
-  updateSettings({lyric_mode:lyricMode});
+  updateSettings({lyric_mode:lyricMode, lyric_secondary:lyricSecondary});
   renderLyrics();
   updateLyrics();
   syncWordAnimation();
@@ -909,14 +953,31 @@ function renderLyrics(message) {
   const time = lyricPosition(lyrics, lyricClockPosition());
   lyricTimings = rows.map((_, i) => lineTiming(lyrics, i, store.player?.duration_ms, timingMode));
   wordRows.clear();
-  $("#panel-lyric-mode").value = lyricMode;
+  const hasTranslation = !!lyrics?.translations?.length;
+  const hasRomaji = !!lyrics?.romaji?.length;
+  romajiAvailable = hasRomaji;
+  const showTranslation = lyricMode === "bilingual" && lyricSecondary === "translation";
+  const showRomaji = lyricMode === "bilingual" && lyricSecondary === "romaji" && hasRomaji;
+  const modeSelect = $("#panel-lyric-mode");
+  // 切歌后原曲没有罗马音时不把下拉框标成「原文 + 罗马音」，实际渲染的就是原文。
+  const missingRomajiMode = lyricMode === "bilingual" && lyricSecondary === "romaji" && !hasRomaji;
+  modeSelect.value = showRomaji ? "romaji" : missingRomajiMode ? "original" : lyricMode;
   const translationButton = $("#npf-translation");
-  const showTranslation = lyricMode === "bilingual";
-  translationButton.disabled = !lyrics?.translations?.length;
+  translationButton.disabled = !hasTranslation;
   translationButton.setAttribute("aria-pressed", String(showTranslation));
   translationButton.setAttribute("aria-label", showTranslation ? "隐藏翻译" : "显示翻译");
   translationButton.title = translationButton.disabled ? "当前歌词没有译文，可下载其他版本" : showTranslation ? "隐藏翻译" : "显示翻译";
-  $("#panel-lyric-mode").disabled = !lyrics?.translations?.length;
+  const romajiButton = $("#npf-romaji");
+  // 不 disabled：无罗马音时仍可点击并给出原因（见 click 处理）。
+  romajiButton.disabled = false;
+  romajiButton.classList.toggle("is-unavailable", !hasRomaji);
+  romajiButton.setAttribute("aria-disabled", String(!hasRomaji));
+  romajiButton.setAttribute("aria-pressed", String(showRomaji));
+  romajiButton.setAttribute("aria-label", hasRomaji ? (showRomaji ? "隐藏罗马音" : "显示罗马音") : "当前歌词没有罗马音");
+  romajiButton.title = hasRomaji ? (showRomaji ? "隐藏罗马音" : "显示罗马音") : "当前歌词没有罗马音（需内嵌罗马音标记或同名 .romaji.lrc）";
+  modeSelect.disabled = !hasTranslation && !hasRomaji;
+  modeSelect.querySelector('option[value="bilingual"]').disabled = !hasTranslation;
+  modeSelect.querySelector('option[value="romaji"]').disabled = !hasRomaji;
   [
     ["#lyrics-body", false],
     ["#lyric-drum-inner", true],
@@ -940,7 +1001,16 @@ function renderLyrics(message) {
     }
     body.replaceChildren(
       ...rows.map((line, i) => {
-        const display = lyricDisplay(lyrics, line, i, lyricMode);
+        const display = lyricDisplay(lyrics, line, i, lyricMode, lyricSecondary);
+        // S150：间奏以三颗低对比度跳动圆点代替「间奏」文字，点击不触发 seek。
+        if (isInterlude(lyrics, i)) return el(
+          "div",
+          { class: `lyric-line interlude${large ? " lyric-main-line" : ""}`, dataset: { index: i } },
+          el("span", { class: "interlude-dots", "aria-label": "间奏" },
+            el("i", { class: "interlude-dot" }),
+            el("i", { class: "interlude-dot" }),
+            el("i", { class: "interlude-dot" })),
+        );
         const textNode = () => {
           const timing = lyricTimings[i];
           // 落川保持整句单容器：均衡断列（river-col）要按列容量跨句均分，
@@ -1157,10 +1227,13 @@ function syncRiverLayout(active, rows = [...$("#lyric-drum-inner").children]) {
   for (const [slot, row] of [["center", center], ["right", rows[active - 1]], ["left", rows[active + 1]]]) {
     if (row) balanceRiverColumns(row, slot, availH);
   }
-  const stride = riverStride(
-    center.getBoundingClientRect().width,
-    neighbor.getBoundingClientRect().width,
-  );
+  // 间奏主列只有三个点，宽度远小于文本行；直接拿它算列距会把左右邻列挤到中间。
+  // 量测时回退到最近的非间奏文本行，保证整段间奏期间构图不跳。
+  const rowWidth = (row) =>
+    row && !row.classList.contains("interlude") ? row.getBoundingClientRect().width : 0;
+  const centerWidth = rowWidth(center) || rowWidth(neighbor);
+  const neighborWidth = rowWidth(neighbor) || centerWidth;
+  const stride = riverStride(centerWidth, neighborWidth);
   $("#np-full").style.setProperty("--river-stride", `${Math.round(stride)}px`);
   if (riverCenter !== active) {
     riverCenter = active;
@@ -1239,7 +1312,7 @@ function paintWords(position) {
   if (fullRoot.dataset.wordReveal !== String(reveal)) fullRoot.dataset.wordReveal = String(reveal);
   if (store.settings.fullscreen_mode === "letter") {
     const line = lyrics?.lines[active];
-    const display = line ? lyricDisplay(lyrics, line, active, lyricMode) : null;
+    const display = line ? lyricDisplay(lyrics, line, active, lyricMode, lyricSecondary) : null;
     const density = display ? letterDensity(display.primary, display.secondary) : "normal";
     if (fullRoot.dataset.lyricDensity !== density) fullRoot.dataset.lyricDensity = density;
   }
@@ -1263,7 +1336,9 @@ function paintWords(position) {
         if (store.settings.fullscreen_mode === "river") syncRiverLayout(active);
         let translation = $("#letter-translation");
         if (!translation) { translation = el("div", { id: "letter-translation", "aria-live": "off" }); $("#lyric-drum").append(translation); }
-        const text = lyrics?.lines[active] ? lyricDisplay(lyrics, lyrics.lines[active], active, lyricMode).secondary : "";
+        const text = lyrics?.lines[active] && !isInterlude(lyrics, active)
+          ? lyricDisplay(lyrics, lyrics.lines[active], active, lyricMode, lyricSecondary).secondary
+          : "";
         if (translation.textContent !== text) {
           translation.textContent = text;
           if (!store.settings.reduce_motion && !matchMedia("(prefers-reduced-motion: reduce)").matches) translation.animate([{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }], { duration: 250 });

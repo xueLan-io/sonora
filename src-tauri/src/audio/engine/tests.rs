@@ -938,6 +938,74 @@ use crate::util;
         std::fs::remove_file(track.path).unwrap();
     }
 
+    #[test]
+    fn replay_gain_falls_back_to_measured_loudness_and_tag_wins() {
+        let mut engine = engine();
+        let track = playable_wav("rg-measured");
+        let measured = |lufs: f64, true_peak: f64| crate::models::LoudnessMeasurement {
+            lufs,
+            true_peak,
+            file_modified_ms: track.file_modified_ms,
+        };
+        engine
+            .db
+            .set_loudness_measurements(&[(track.id.clone(), measured(-12.0, 0.5))])
+            .unwrap();
+
+        // 无标签：回退实测 −12 LUFS → 目标 −18 LUFS = −6 dB；真峰值 0.5 的上限 +6.02 dB 不收紧
+        let untagged = track.clone();
+        assert!(untagged.replay_gain_db.is_none());
+        engine.load_track(untagged, 0);
+        let factor = f32::from_bits(engine.shared.replay_gain.load(Ordering::Relaxed));
+        let expected = 10f64.powf(-6.0 / 20.0) as f32;
+        assert!((factor - expected).abs() < 1e-4, "实测回退增益：{factor} vs {expected}");
+
+        // 实测 −26 LUFS → +8 dB，真峰值 0.5（上限 ≈ +6.02 dB）：取峰值上限
+        engine
+            .db
+            .set_loudness_measurements(&[(track.id.clone(), measured(-26.0, 0.5))])
+            .unwrap();
+        engine.load_track(track.clone(), 0);
+        let factor = f32::from_bits(engine.shared.replay_gain.load(Ordering::Relaxed));
+        assert!((factor - 2.0).abs() < 1e-3, "实测峰值上限应生效：{factor}");
+
+        // 标签优先：标签 −3 dB 覆盖实测 +8 dB，缺失的峰值仍回退实测值（上限 +6.02 不收紧）
+        let mut tagged = track.clone();
+        tagged.replay_gain_db = Some(-3.0);
+        engine.load_track(tagged, 0);
+        let factor = f32::from_bits(engine.shared.replay_gain.load(Ordering::Relaxed));
+        let expected = 10f64.powf(-3.0 / 20.0) as f32;
+        assert!((factor - expected).abs() < 1e-4, "标签应优先于实测：{factor} vs {expected}");
+
+        // 测量按旧修改时间记录：文件被替换后不再套用过期的实测增益
+        let mut stale_track = track.clone();
+        stale_track.file_modified_ms = Some(123);
+        engine
+            .db
+            .set_loudness_measurements(&[(track.id.clone(), measured(-12.0, 0.5))])
+            .unwrap();
+        engine.load_track(stale_track.clone(), 0);
+        assert_eq!(
+            f32::from_bits(engine.shared.replay_gain.load(Ordering::Relaxed)),
+            1.0
+        );
+        // 但标签自身仍生效
+        let mut stale_tagged = stale_track;
+        stale_tagged.replay_gain_db = Some(-6.0);
+        engine.load_track(stale_tagged, 0);
+        let factor = f32::from_bits(engine.shared.replay_gain.load(Ordering::Relaxed));
+        assert!((factor - 10f64.powf(-6.0 / 20.0) as f32).abs() < 1e-4);
+
+        // 未测且无标签：不调整
+        let unknown = playable_wav("rg-unknown");
+        engine.load_track(unknown, 0);
+        assert_eq!(
+            f32::from_bits(engine.shared.replay_gain.load(Ordering::Relaxed)),
+            1.0
+        );
+        std::fs::remove_file(track.path).unwrap();
+    }
+
     pub(super) fn engine() -> Engine {
         let db = Db::open(
             &std::env::temp_dir().join(format!("sonora-engine-{}.redb", util::new_id())),

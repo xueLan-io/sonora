@@ -219,6 +219,13 @@ fn build_window(app: &tauri::AppHandle) -> AppResult<tauri::WebviewWindow> {
     Ok(window)
 }
 
+/// 精简窗接管视频画面前用它判断 MV 小窗是否正显示，避免两窗同时拉帧。
+pub fn is_open(app: &tauri::AppHandle) -> bool {
+    app.get_webview_window(LABEL)
+        .map(|window| window.is_visible().unwrap_or(false))
+        .unwrap_or(false)
+}
+
 /// `.setup()` 里调一次：建好隐藏小窗，之后打开只是 show。
 /// 失败不阻断启动——真到用户点"独立小窗"时 build 路径还在，只是会退回惰性创建。
 pub fn precreate(app: &tauri::AppHandle) {

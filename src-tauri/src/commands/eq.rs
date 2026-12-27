@@ -112,6 +112,54 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
+/// AutoEq 搜索命中：一次搜索只回名称/来源/类型/十段增益，不把全量型号塞进目录。
+#[derive(Serialize)]
+pub struct AutoEqHit {
+    pub id: String,
+    /// 展示名（型号 · 来源），与套用后的曲线名称一致。
+    pub name: String,
+    pub model: String,
+    pub source: String,
+    pub kind: crate::eq_profiles::DeviceKind,
+    pub gains: [f64; 10],
+    pub note: String,
+}
+
+#[derive(Serialize)]
+pub struct AutoEqSearchResult {
+    /// 命中总数（不受 limit 截断）。
+    pub total: usize,
+    pub items: Vec<AutoEqHit>,
+}
+
+/// 搜索内置 AutoEq 十段曲线；空查询返回按来源优先级的起始列表。
+#[tauri::command]
+pub fn eq_autoeq_search(query: Option<String>, limit: Option<usize>) -> AutoEqSearchResult {
+    let result = crate::eq_autoeq::search(query.as_deref().unwrap_or_default(), limit);
+    AutoEqSearchResult {
+        total: result.total,
+        items: result
+            .items
+            .into_iter()
+            .map(|entry| AutoEqHit {
+                id: entry.id.clone(),
+                name: crate::eq_autoeq::display_name(entry),
+                model: entry.model.clone(),
+                source: entry.source.clone(),
+                kind: entry.kind,
+                gains: entry.gains,
+                note: crate::eq_autoeq::note(entry),
+            })
+            .collect(),
+    }
+}
+
+/// 按 id 取内置 AutoEq 曲线（用于下拉里显示当前生效的 AutoEq 曲线）。
+#[tauri::command]
+pub fn eq_autoeq_profile(id: String) -> Option<EqProfile> {
+    crate::eq_autoeq::resolve(&id)
+}
+
 #[tauri::command]
 pub async fn export_eq_presets(
     state: State<'_, crate::state::AppState>,

@@ -7,10 +7,12 @@ pub mod data_package;
 pub mod db;
 pub mod decrypt;
 mod dlnacast;
+mod eq_autoeq;
 mod eq_profiles;
 mod error;
 mod foreground_watch;
 mod game_mode;
+mod launch_window;
 pub mod library;
 pub mod local_update;
 mod lyrics;
@@ -171,6 +173,65 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             app.state::<commands::video_shell::OpenFiles>()
                 .push(args.into_iter().skip(1), &cwd);
+            // 精简窗正显示时，新关联的媒体文件继续交给它，不把主窗顶到前台。
+            if launch_window::is_visible(app) {
+                let files = std::mem::take(
+                    &mut *app
+                        .state::<commands::video_shell::OpenFiles>()
+                        .0
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()),
+                );
+                if !files.is_empty() {
+                    let _ = tauri::Emitter::emit_to(
+                        app,
+                        launch_window::LABEL,
+                        launch_window::EVENT_FILES,
+                        files,
+                    );
+                    return;
+                }
+            }
+            // 后台常驻（托盘 / 隐藏）时再次双击媒体文件：同样走默认应用精简窗，
+            // 否则这里会把主窗直接顶到前台，用户看不到精简模式。仅当开关开启且
+            // 本次参数确实是媒体文件（不是纯字幕 / 无参数唤起）时接管。
+            let media_files = {
+                let state = app.state::<crate::state::AppState>();
+                let compact = crate::state::Settings::load(&state.db).default_app_compact;
+                let open_files = app.state::<commands::video_shell::OpenFiles>();
+                let mut guard = open_files.0.lock().unwrap_or_else(|e| e.into_inner());
+                let has_media = compact
+                    && guard.iter().any(|path| {
+                        let lower = path.to_ascii_lowercase();
+                        !lower.ends_with(".srt") && !lower.ends_with(".ass")
+                    });
+                if has_media {
+                    std::mem::take(&mut *guard)
+                } else {
+                    Vec::new()
+                }
+            };
+            if !media_files.is_empty() {
+                let kind = if media_files.iter().any(|path| {
+                    commands::media::is_video(std::path::Path::new(path))
+                }) {
+                    Some("video")
+                } else {
+                    Some("audio")
+                };
+                launch_window::push_pending(media_files);
+                if launch_window::show(app, kind).is_ok() {
+                    if let Some(main) = app.get_webview_window("main") {
+                        let _ = main.hide();
+                    }
+                    launch_window::settle_compact_launch(app);
+                    return;
+                }
+                // 精简窗拉起失败：把文件还给主窗的既有队列，不丢用户的打开请求。
+                let files = launch_window::take_pending();
+                app.state::<commands::video_shell::OpenFiles>()
+                    .push(files.into_iter(), "");
+            }
             if let Some(window) = app.get_webview_window("main") {
                 // 从托盘/二次启动唤起：先恢复 WebView2（关闭到托盘时已挂起）再显示，
                 // 并补发一次全屏状态，避免挂起期间错过的游戏模式翻转。
@@ -288,6 +349,19 @@ pub fn run() {
                     .map_err(|e| format!("无法打开数据库: {e}"))?,
             );
             db.relocate_cached_covers(&covers_dir)?;
+            // 便携目录改名/升级/搬迁后的音乐文件重定位：只认指纹一致的候选，
+            // 曲目 ID 与关联数据不变，避免"库只剩 8 首、导入后重启才恢复"。
+            match crate::library::repair::relocate_portable_music(&db, &data_dir, &covers_dir) {
+                Ok(0) => {}
+                Ok(count) => eprintln!("便携音乐重定位：{count} 首已指向当前目录"),
+                Err(error) => eprintln!("便携音乐重定位失败：{error}"),
+            }
+            // S234：指纹字段缺失时按文件内容补回，保留曲目 id 与所有关联数据。
+            match crate::library::backfill_fingerprints(&db) {
+                Ok(0) => {}
+                Ok(count) => eprintln!("指纹回填：{count} 首"),
+                Err(error) => eprintln!("指纹回填失败：{error}"),
+            }
             if let Some(restored) = &restored {
                 // 换目录恢复：把包里记录的旧绝对路径映射到当前 data 根。
                 data_package::relocate_after_restore(&db, &data_dir, restored);
@@ -356,6 +430,48 @@ pub fn run() {
             // 整个应用（同类事故见 video_window 模块注释）。这里只建一个隐藏窗，
             // 首次打开退化成 show()，不再有运行时创建。失败不阻断启动。
             video_window::precreate(&handle);
+            launch_window::precreate(&handle);
+            // 冷启动带文件路径（默认应用双击）：把 OpenFiles 转存给精简窗并暂隐主窗，
+            // 避免主窗的 take_open_files 轮询抢走文件。关掉开关则完全走原主窗流程。
+            if settings.default_app_compact {
+                let files = std::mem::take(
+                    &mut *handle
+                        .state::<commands::video_shell::OpenFiles>()
+                        .0
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()),
+                );
+                let has_media = files.iter().any(|path| {
+                    let lower = path.to_ascii_lowercase();
+                    !lower.ends_with(".srt") && !lower.ends_with(".ass")
+                });
+                if has_media {
+                    let kind = if files.iter().any(|path| {
+                        commands::media::is_video(std::path::Path::new(path))
+                    }) {
+                        Some("video")
+                    } else {
+                        Some("audio")
+                    };
+                    launch_window::push_pending(files);
+                    if let Some(main) = handle.get_webview_window("main") {
+                        let _ = main.hide();
+                    }
+                    if let Err(error) = launch_window::show(&handle, kind) {
+                        eprintln!("精简窗显示失败，回退主窗：{error}");
+                        if let Some(main) = handle.get_webview_window("main") {
+                            let _ = main.show();
+                        }
+                    } else {
+                        launch_window::settle_compact_launch(&handle);
+                    }
+                } else {
+                    // 只关联了字幕文件：仍交给主窗既有链路。
+                    handle
+                        .state::<commands::video_shell::OpenFiles>()
+                        .push(files.iter().cloned(), "");
+                }
+            }
             if let Err(error) = commands::desktop_lyrics::apply(&handle, &settings.desktop_lyrics) {
                 eprintln!("桌面歌词恢复失败：{error}");
             }
@@ -489,6 +605,31 @@ pub fn run() {
                     _ => {}
                 }
             }
+            if window.label() == launch_window::LABEL {
+                match event {
+                    // 全屏切换的 Resized 期间不能在事件回调里同步调窗口 getter
+                    // （会重入事件循环/窗口状态锁，表现为全屏后鼠标与界面卡住），
+                    // 这里只用事件负载 + 缓存缩放更新内存几何。
+                    tauri::WindowEvent::Moved(position) => {
+                        launch_window::note_moved(*position)
+                    }
+                    tauri::WindowEvent::Resized(size) => {
+                        launch_window::note_resized(*size)
+                    }
+                    tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                        launch_window::note_scale(*scale_factor)
+                    }
+                    // Alt+F4 / 系统关闭同样按「关窗即退出后台」处理，避免留下只有声音的进程。
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        launch_window::request_close(window.app_handle());
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        launch_window::on_destroyed(window.app_handle())
+                    }
+                    _ => {}
+                }
+            }
             if window.label() == "desktop-lyrics" {
                 match event {
                     tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
@@ -557,6 +698,14 @@ pub fn run() {
             video_window::return_video_window,
             video_window::video_window_ready,
             video_window::video_window_open,
+            launch_window::show_launch_window,
+            launch_window::hide_launch_window,
+            launch_window::close_launch_window,
+            launch_window::launch_window_open_main,
+            launch_window::launch_window_take_files,
+            launch_window::launch_window_active,
+            launch_window::launch_window_video_ready,
+            launch_window::launch_window_set_fullscreen,
             system_controls::show_main,
             system_controls::show_main_window,
             system_controls::exit_app,
@@ -644,8 +793,12 @@ pub fn run() {
             commands::library::get_native_drop,
             commands::library::classify_paths,
             commands::library::relocate_track,
+            commands::library::backfill_audio_fingerprints,
+            commands::loudness::get_loudness_status,
+            commands::loudness::scan_loudness,
             // 播放
             commands::playback::play_tracks,
+            commands::playback::play_path,
             commands::playback::enqueue,
             commands::playback::play_next,
             commands::playback::queue_jump,
@@ -703,6 +856,8 @@ pub fn run() {
             commands::exports::cover_data_url,
             commands::eq::export_eq_presets,
             commands::eq::import_eq_presets,
+            commands::eq::eq_autoeq_search,
+            commands::eq::eq_autoeq_profile,
             commands::wallpaper::scan_wallpapers,
             commands::wallpaper::import_wallpaper,
             commands::wallpaper::remove_wallpaper_file,
@@ -759,6 +914,7 @@ pub fn run() {
             commands::settings::add_music_folder,
             commands::settings::remove_music_folder,
             commands::settings::list_audio_devices,
+            commands::settings::list_audio_devices_detailed,
             commands::settings::current_output_device,
             commands::settings::plugins_available,
             commands::settings::plugins_has_capability,

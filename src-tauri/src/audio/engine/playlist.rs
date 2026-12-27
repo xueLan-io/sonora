@@ -5,7 +5,7 @@ use super::{RING_SECONDS, FILL_CHUNK, STATE_INTERVAL, FADE_MS, BLUETOOTH_SHARED_
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use rtrb::{Producer, RingBuffer};
 use tauri::{AppHandle, Emitter};
@@ -48,10 +48,26 @@ impl Engine {
             return;
         }
         let start = start_ms.min(track.duration_ms.saturating_sub(500));
-        // ReplayGain：标签增益换算线性系数；已知峰值时收紧上限防削波
+        // ReplayGain：标签增益优先；缺少标签（或缺少峰值）时回退到实测响度（EBU R128）
+        let mut gain_db = track.replay_gain_db;
+        let mut peak = track.replay_gain_peak;
+        if gain_db.is_none() || peak.is_none() {
+            if let Ok(Some(measured)) = self.db.loudness_measurement(&track.id) {
+                // 文件被替换过（修改时间对不上）的测量过期，不参与增益计算
+                if measured.file_modified_ms == track.file_modified_ms {
+                    if gain_db.is_none() {
+                        gain_db = Some(measured.replay_gain_db());
+                    }
+                    if peak.is_none() {
+                        peak = Some(measured.true_peak);
+                    }
+                }
+            }
+        }
+        // 已知峰值时收紧上限防削波
         let replay_factor = if self.shared.replay_gain_enabled.load(Ordering::Acquire) {
-            let mut db = track.replay_gain_db.unwrap_or(0.0);
-            if let Some(peak) = track.replay_gain_peak.filter(|p| *p > 0.0) {
+            let mut db = gain_db.unwrap_or(0.0);
+            if let Some(peak) = peak.filter(|p| *p > 0.0) {
                 db = db.min(-20.0 * (peak as f64).log10());
             }
             10f64.powf(db / 20.0).clamp(0.0, 4.0) as f32
@@ -104,6 +120,9 @@ impl Engine {
 
 
     pub(super) fn record_play(&mut self, id: &str) {
+        if is_ephemeral(id) {
+            return;
+        }
         let event = util::new_id();
         let at = util::now_unix();
         if let Some(writer) = &self.listening {
@@ -133,6 +152,11 @@ impl Engine {
 
 
     pub(super) fn track_by_id(&self, id: &str) -> Option<Track> {
+        if let Ok(map) = ephemeral_tracks().lock() {
+            if let Some(track) = map.get(id) {
+                return Some(track.clone());
+            }
+        }
         self.db.track(id).ok().flatten()
     }
 
@@ -343,4 +367,14 @@ impl Engine {
         }
     }
 
+}
+
+/// 默认应用直开的临时曲目缓存（只存当前一首，切到库内曲目即清掉）。
+pub(super) fn ephemeral_tracks() -> &'static Mutex<std::collections::HashMap<String, Track>> {
+    static MAP: OnceLock<Mutex<std::collections::HashMap<String, Track>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(super) fn is_ephemeral(id: &str) -> bool {
+    id.starts_with("__tmp_")
 }

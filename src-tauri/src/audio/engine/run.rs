@@ -83,7 +83,8 @@ impl Engine {
                         .output_session
                         .as_ref()
                         .and_then(|session| session.endpoint_id.as_deref())
-                        .map(output::endpoint_present)
+                        // S203：仍被枚举但插孔已空置（耳机拔掉）也算设备不存在，触发兜底。
+                        .map(|id| output::endpoint_present(id) && output::endpoint_available(id))
                         .unwrap_or_else(|| {
                             self.device_name
                                 .as_ref()
@@ -305,6 +306,22 @@ impl Engine {
                 {
                     self.pending_output = None;
                 }
+            }
+            EngineCommand::PlayEphemeral { track } => {
+                let id = track.id.clone();
+                {
+                    let mut map = super::playlist::ephemeral_tracks()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    map.clear();
+                    map.insert(id.clone(), *track.clone());
+                }
+                self.handle_command(EngineCommand::Play {
+                    track,
+                    queue: vec![id],
+                    index: 0,
+                    start_ms: 0,
+                });
             }
             EngineCommand::Play {
                 track,

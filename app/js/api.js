@@ -3,7 +3,8 @@
 const tauriObj = window.__TAURI__;
 const core = tauriObj?.core;
 if (!core) {
-  document.getElementById("app").innerHTML =
+  const appRoot = document.getElementById("app");
+  if (appRoot) appRoot.innerHTML =
     '<div style="padding:40px;font-size:16px">未检测到 Tauri 运行时，请在应用中运行。</div>';
   throw new Error("tauri runtime missing");
 }
@@ -23,6 +24,12 @@ export async function call(fn, args = [], onError) {
     error.reported = true;
     throw error;
   }
+}
+
+/** 聆听健康的音量上限（1 = 不限制）；由 listening-health.js 随设置同步，不擅自改当前音量。 */
+let volumeLimit = 1;
+export function setVolumeLimit(limit) {
+  volumeLimit = Number.isFinite(limit) ? Math.min(1, Math.max(0.5, limit)) : 1;
 }
 
 async function audioAction(command, args = {}) {
@@ -146,11 +153,19 @@ export const api = {
 
   playbackAction: (action, keys = [], before = null, number = null) => invoke("playback_action", { action, keys, before, number }),
   showMain: () => invoke("show_main"),
+  showLaunchWindow: (kind = null) => invoke("show_launch_window", { kind }),
+  hideLaunchWindow: () => invoke("hide_launch_window"),
+  closeLaunchWindow: () => invoke("close_launch_window"),
+  openMainFromLaunch: () => invoke("launch_window_open_main"),
+  takeLaunchFiles: () => invoke("launch_window_take_files"),
+  launchWindowActive: () => invoke("launch_window_active"),
+  launchWindowVideoReady: () => invoke("launch_window_video_ready"),
   exitApp: () => invoke("exit_app"),
   setShortcutCapture: active => invoke("set_shortcut_capture", { active }),
   adjustLyricsDelay: (id, delta) => invoke("adjust_lyrics_delay", { id, delta }),
   // 播放
   playTracks: (ids, index, startMs = 0) => audioAction("play_tracks", { ids, index, startMs }),
+  playPath: (path) => audioAction("play_path", { path }),
   enqueue: (ids) => invoke("enqueue", { ids }),
   playNext: (ids) => invoke("play_next", { ids }),
   queueJump: index => audioAction("queue_jump", {index}),
@@ -163,7 +178,7 @@ export const api = {
   next: () => audioAction("next"),
   prev: () => audioAction("prev"),
   seek: (ms) => invoke("seek", { ms }),
-  setVolume: (volume) => invoke("set_volume", { volume }),
+  setVolume: (volume) => invoke("set_volume", { volume: Math.min(volume, volumeLimit) }),
   setMuted: (muted) => invoke("set_muted", { muted }),
   setMode: (mode) => invoke("set_mode", { mode }),
   setSpeed: (speed) => invoke("set_speed", { speed }),
@@ -246,6 +261,7 @@ export const api = {
   addMusicFolder: (path) => invoke("add_music_folder", { path }),
   removeMusicFolder: (path) => invoke("remove_music_folder", { path }),
   listAudioDevices: () => invoke("list_audio_devices"),
+  listAudioDevicesDetailed: () => invoke("list_audio_devices_detailed"),
   currentOutputDevice: () => invoke("current_output_device"),
   pluginsAvailable: () => invoke("plugins_available"),
   pluginsHasCapability: (capability) => invoke("plugins_has_capability", { capability }),
@@ -265,6 +281,11 @@ export const api = {
   eqCatalog: () => invoke("eq_catalog"),
   newUuid: () => invoke("new_uuid"),
   eqFrequencies: () => invoke("eq_frequencies"),
+  eqAutoeqSearch: (query = "", limit = 30) => invoke("eq_autoeq_search", { query, limit }),
+  eqAutoeqProfile: (id) => invoke("eq_autoeq_profile", { id }),
+  backfillAudioFingerprints: () => invoke("backfill_audio_fingerprints"),
+  scanLoudness: () => invoke("scan_loudness"),
+  getLoudnessStatus: () => invoke("get_loudness_status"),
   pickFirCorrection: (purpose = "fir-correction") => invoke("pick_fir_correction", { purpose }),
   applyFirCorrection: (path) => invoke("apply_fir_correction", { path }),
   clearFirCorrection: () => invoke("clear_fir_correction"),

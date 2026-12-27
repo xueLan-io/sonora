@@ -7,8 +7,9 @@ import { updateSettings } from "../settings-state.js";
 import { navigate } from "../main.js";
 import { DEVICE_LABELS } from "../eq-device-visual.js";
 import {
-  CUSTOM_ID, NAME_LIMIT, byName, findProfile, isDeviceProfile, mergeProfiles, newProfile,
-  normalizeGains, profileKind, selectionState, uniqueName, userProfileId, userProfiles,
+  CUSTOM_ID, KEYWORD_LIMIT, NAME_LIMIT, byName, findProfile, isDeviceProfile, mergeProfiles,
+  newProfile, normalizeGains, parseKeywords, profileKind, selectionState, uniqueName,
+  userProfileId, userProfiles,
 } from "../eq-profiles.js";
 
 /** 会让本页重新同步的设置键。 */
@@ -35,12 +36,51 @@ let eqEnabled = true;
 let optionsSig = "";
 /** 上次与设置对齐过的 (eq, eq_enabled, active_eq)；不同即外部改动（自动匹配、设备页应用、回滚）。 */
 let syncedSig = "";
+/** 当前生效的 AutoEq 型号曲线（不随 eq_catalog 全量下发，按 active_eq 单独取回缓存）。 */
+const AUTOEq_ID_PREFIX = "builtin:d:ae-";
+const autoeqCache = new Map();
+let autoeqActive = null;
+let autoeqPending = "";
+let ready = false;
+/** 目录 + 当前 AutoEq 曲线合成视图，供下拉选中态与查找使用。 */
+const viewCatalog = () => ({
+  universal: catalog.universal,
+  device: autoeqActive ? [...catalog.device, autoeqActive] : catalog.device,
+});
+/** active_eq 指向 AutoEq 型号时取回并纳入下拉；切走后移出。 */
+function syncAutoeq() {
+  const id = store.settings?.active_eq ?? null;
+  const want = typeof id === "string" && id.startsWith(AUTOEq_ID_PREFIX) ? id : null;
+  if (!want) {
+    if (autoeqActive) { autoeqActive = null; optionsSig = ""; }
+    return;
+  }
+  if (autoeqActive?.id === want) return;
+  if (autoeqCache.has(want)) {
+    autoeqActive = autoeqCache.get(want);
+    optionsSig = "";
+    return;
+  }
+  if (autoeqPending === want) return;
+  autoeqPending = want;
+  api.eqAutoeqProfile(want).then((profile) => {
+    if (!profile) return;
+    autoeqCache.set(want, profile);
+    if ((store.settings?.active_eq ?? null) === want) {
+      autoeqActive = profile;
+      optionsSig = "";
+      if (ready && profileListSig() !== optionsSig) buildPresets();
+    }
+  }).catch(() => {}).finally(() => {
+    if (autoeqPending === want) autoeqPending = "";
+  });
+}
 
 const settingsSig = () => {
   const settings = store.settings ?? {};
   return `${normalizeGains(settings.eq).join(",")}\u0000${settings.eq_enabled ?? true}\u0000${settings.active_eq ?? ""}`;
 };
-const profileListSig = () => JSON.stringify([catalog, userProfiles(store.settings)]);
+const profileListSig = () => JSON.stringify([catalog, autoeqActive, userProfiles(store.settings)]);
 /** 对话框里的动作按钮：执行期间禁用，成功后关闭；失败时保持打开。 */
 function actionButton(label, primary, run) {
   return el("button", {
@@ -64,8 +104,11 @@ export const equalizerView = {
     [freqs, catalog] = await Promise.all([api.eqFrequencies(), api.eqCatalog()]);
     // 先建滑杆和下拉，再采用设置里的值：同步选中态时要改写下拉里的“自定义”一项。
     buildSliders();
+    syncAutoeq();
     buildPresets();
     adoptFromStore();
+    ready = true;
+    initAutoEqSearch();
     $("#eq-preset").addEventListener("change", onPresetChange);
     $("#eq-save-preset-btn").addEventListener("click", savePreset);
     $("#eq-delete-preset-btn").addEventListener("click", deletePreset);
@@ -211,6 +254,7 @@ function adoptFromStore() {
 
 /** 曲线清单变了就重建下拉；(eq, active_eq) 被外部改动就采用设置里的值。 */
 function syncFromStore(resync) {
+  syncAutoeq();
   if (profileListSig() !== optionsSig) buildPresets();
   if (settingsSig() === syncedSig) return;
   adoptFromStore();
@@ -222,10 +266,11 @@ function syncFromStore(resync) {
 function buildPresets() {
   const sel = $("#eq-preset");
   const users = userProfiles(store.settings);
+  const view = viewCatalog();
   const groups = [
-    ["内置", catalog.universal],
+    ["内置", view.universal],
     ["我的预设", users.filter((profile) => !isDeviceProfile(profile)).sort(byName)],
-    ["设备曲线", [...catalog.device, ...users.filter(isDeviceProfile).sort(byName)]],
+    ["设备曲线", [...view.device, ...users.filter(isDeviceProfile).sort(byName)]],
   ];
   sel.innerHTML = "";
   sel.append(el("option", { value: CUSTOM_ID }, "自定义"));
@@ -242,7 +287,7 @@ function buildPresets() {
 /** 下拉选中项、删除按钮与说明文字都由 active_eq 与当前增益推导，不反查“像哪条曲线”。 */
 function syncSelection() {
   const sel = $("#eq-preset");
-  const state = selectionState(store.settings, catalog);
+  const state = selectionState(store.settings, viewCatalog());
   const custom = sel.querySelector(`option[value="${CUSTOM_ID}"]`);
   if (custom) custom.textContent = state.customLabel;
   sel.value = state.kind === "profile" ? state.profile.id : CUSTOM_ID;
@@ -264,7 +309,7 @@ function onPresetChange(event) {
     syncSelection();
     return;
   }
-  const profile = findProfile(id, store.settings, catalog);
+  const profile = findProfile(id, store.settings, viewCatalog());
   if (!profile) { syncSelection(); return; }
   gains = normalizeGains(profile.gains);
   // 滑杆必须跟着曲线走：之后的按键与拖动都以滑杆当前值为起点。
@@ -283,7 +328,7 @@ function buildSliders() {
       type: "range",
       min: "-12",
       max: "12",
-      step: "0.5",
+      step: "0.1",
       value: String(gains[i] ?? 0),
       "aria-label": `${f} Hz 增益（dB）`,
     });
@@ -313,6 +358,7 @@ function updateDescription({ kind, profile }) {
   let text;
   if (kind === "custom") text = "自定义：拖动十个频段，调整范围为 −12 至 +12 dB。";
   else if (kind === "modified") text = `在「${profile.name}」的基础上手动调整过。`;
+  else if (profile.source === "builtin" && profile.id.startsWith(AUTOEq_ID_PREFIX)) text = profile.note;
   else if (profile.source === "builtin") text = BUILTIN_DESCRIPTIONS[profile.id] ?? "";
   else if (isDeviceProfile(profile)) text = `设备曲线「${profile.name}」：为${DEVICE_LABELS[profileKind(profile)]}调校的十段增益。`;
   else text = `我的预设「${profile.name}」：十段自定义增益。`;
@@ -357,21 +403,163 @@ function persistSettings(patch) {
 }
 
 async function savePreset() {
-  const presets = () => userProfiles(store.settings).filter((profile) => !isDeviceProfile(profile));
-  const current = presets();
-  promptDialog("保存预设", "预设名称", "", async (name) => {
-    if ([...name].length > NAME_LIMIT) rejectDialog(`预设名称不能超过 ${NAME_LIMIT} 个字符`);
-    if (current.some((profile) => profile.name === name)) rejectDialog("已存在同名预设，请换一个名称");
-    const profile = newProfile({
-      id: userProfileId("universal", await newUuid()), name, scope: "universal", gains,
-    });
-    await updateSettings({ eq_profiles: [...userProfiles(store.settings), profile], active_eq: profile.id });
-    toast(`已保存预设「${name}」`);
-  }, "例如：夜间人声");
+  const users = () => userProfiles(store.settings);
+  const nameInput = el("input", {
+    id: "eq-save-name", type: "text", placeholder: "例如：夜间人声 / AirPods Pro",
+    maxlength: String(NAME_LIMIT), autocomplete: "off",
+  });
+  const scopeSel = el("select", { id: "eq-save-scope" },
+    el("option", { value: "universal" }, "通用预设（所有设备共用）"),
+    el("option", { value: "device" }, "设备曲线（按输出设备匹配）"),
+  );
+  const kindSel = el("select", { id: "eq-save-kind" },
+    ...Object.entries(DEVICE_LABELS).map(([value, label]) => el("option", { value }, label)),
+  );
+  const kwInput = el("input", {
+    id: "eq-save-keywords", type: "text", autocomplete: "off",
+    placeholder: "输出设备名包含这些词时自动套用，逗号分隔",
+  });
+  const deviceRow = el("div", { class: "form-row" }, el("label", { for: "eq-save-kind" }, "设备外形"), kindSel);
+  const kwRow = el("div", { class: "form-row" }, el("label", { for: "eq-save-keywords" }, "匹配关键词"), kwInput);
+  const hint = el("p", { class: "muted", style: "font-size:12px;line-height:1.6" },
+    "通用预设不参与设备自动匹配；设备曲线按匹配关键词命中输出设备名时自动套用，可在「设备 EQ」页继续精调。");
+  const syncScope = () => {
+    const device = scopeSel.value === "device";
+    deviceRow.hidden = !device;
+    kwRow.hidden = !device;
+  };
+  scopeSel.addEventListener("change", syncScope);
+  // 当前生效的已是设备曲线时默认存成设备曲线
+  if (isDeviceProfile(selectionState(store.settings, viewCatalog()).profile)) scopeSel.value = "device";
+  syncScope();
+  const submit = async (button) => {
+    const name = nameInput.value.trim();
+    const existing = users().filter((item) => (item.scope === "device") === (scopeSel.value === "device"));
+    const fail = (message, focus) => { toast(message, "error"); focus?.focus(); button.disabled = false; };
+    if (!name) return fail("请先填写曲线名称", nameInput);
+    if ([...name].length > NAME_LIMIT) return fail(`曲线名称不能超过 ${NAME_LIMIT} 个字符`, nameInput);
+    if (existing.some((item) => item.name === name)) return fail("已存在同名曲线，请换一个名称", nameInput);
+    const scope = scopeSel.value;
+    const keywords = scope === "device" ? parseKeywords(kwInput.value) : [];
+    if (keywords.length > KEYWORD_LIMIT) return fail(`匹配关键词最多 ${KEYWORD_LIMIT} 个`, kwInput);
+    button.disabled = true;
+    try {
+      const profile = newProfile({
+        id: userProfileId(scope, await newUuid()), name, scope, gains,
+        kind: scope === "device" ? kindSel.value : undefined, matchNames: keywords,
+      });
+      await updateSettings({ eq_profiles: [...users(), profile], active_eq: profile.id });
+      closeModal();
+      toast(scope === "device" ? `已保存设备曲线「${name}」` : `已保存预设「${name}」`);
+    } catch (error) {
+      if (!error.reported) toast(String(error), "error");
+      button.disabled = false;
+    }
+  };
+  const saveButton = el("button", { class: "btn primary", type: "button", onclick: (event) => submit(event.currentTarget) }, "保存");
+  const body = el("div", {},
+    el("div", { class: "form-row" }, el("label", { for: "eq-save-name" }, "曲线名称"), nameInput),
+    el("div", { class: "form-row" }, el("label", { for: "eq-save-scope" }, "曲线类型"), scopeSel),
+    deviceRow, kwRow, hint,
+    el("div", { class: "modal-actions" },
+      el("button", { class: "btn", type: "button", onclick: closeModal }, "取消"),
+      saveButton,
+    ),
+  );
+  openModal("保存预设", body);
+  nameInput.focus();
+}
+
+/** AutoEq 型号搜索：输入防抖查询，点击结果直接套用并记为当前曲线。 */
+let autoeqHits = new Map();
+function initAutoEqSearch() {
+  const input = $("#eq-autoeq-query");
+  const box = $("#eq-autoeq-results");
+  if (!input || !box) return;
+  let seq = 0;
+  const run = async () => {
+    const token = ++seq;
+    let result;
+    try {
+      result = await api.eqAutoeqSearch(input.value.trim(), 24);
+    } catch (error) {
+      if (!error?.reported) toast(String(error), "error");
+      return;
+    }
+    if (token !== seq) return;
+    renderAutoEqResults(result, input.value.trim());
+  };
+  let timer = null;
+  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 180); });
+  input.addEventListener("focus", () => { if (!box.childElementCount) run(); });
+  box.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-autoeq-id]");
+    if (!button) return;
+    const hit = autoeqHits.get(button.dataset.autoeqId);
+    if (hit) applyAutoEqHit(hit);
+  });
+  const status = $("#eq-autoeq-status");
+  if (status) status.textContent = "内置 AutoEq 十段曲线，输入型号、品牌或测量来源搜索";
+}
+
+function renderAutoEqResults(result, query) {
+  const box = $("#eq-autoeq-results");
+  const status = $("#eq-autoeq-status");
+  const items = Array.isArray(result?.items) ? result.items : [];
+  const total = Number(result?.total ?? 0);
+  autoeqHits = new Map(items.map((hit) => [hit.id, hit]));
+  box.replaceChildren();
+  if (status) {
+    status.textContent = total > items.length
+      ? `共 ${total} 条匹配，显示前 ${items.length} 条`
+      : `共 ${total} 条匹配`;
+  }
+  if (!items.length) {
+    box.hidden = false;
+    box.append(el("div", { class: "eq-autoeq-empty muted" },
+      query ? `没有找到「${query}」；试试更短的型号词或品牌` : "请先在右上角输入型号"));
+    return;
+  }
+  for (const hit of items) {
+    const active = store.settings?.active_eq === hit.id;
+    const button = el("button", {
+      class: `eq-autoeq-item${active ? " active" : ""}`, type: "button",
+      "data-autoeq-id": hit.id, title: hit.note || null, "aria-pressed": String(active),
+    },
+      el("span", { class: "eq-autoeq-name" }, hit.model),
+      el("span", { class: "eq-autoeq-tags" },
+        el("span", { class: "eq-autoeq-tag" }, hit.source),
+        el("span", { class: "eq-autoeq-tag eq-autoeq-kind" }, DEVICE_LABELS[hit.kind] ?? ""),
+        active ? el("span", { class: "eq-autoeq-tag eq-autoeq-active" }, "当前") : null,
+      ),
+    );
+    box.append(button);
+  }
+  box.hidden = false;
+}
+
+function applyAutoEqHit(hit) {
+  const profile = {
+    id: hit.id, name: hit.name, scope: "device", source: "builtin",
+    gains: normalizeGains(hit.gains), device_kind: hit.kind, match_names: [], note: hit.note,
+  };
+  autoeqCache.set(profile.id, profile);
+  autoeqActive = profile;
+  optionsSig = "";
+  gains = normalizeGains(profile.gains);
+  buildPresets();
+  syncSliders();
+  applyEq({ active_eq: profile.id });
+  for (const node of $("#eq-autoeq-results").querySelectorAll(".eq-autoeq-item")) {
+    const active = node.dataset.autoeqId === profile.id;
+    node.classList.toggle("active", active);
+    node.setAttribute("aria-pressed", String(active));
+  }
+  toast(`已套用 AutoEq「${hit.model}」（${hit.source}）`);
 }
 
 function deletePreset() {
-  const { profile } = selectionState(store.settings, catalog);
+  const { profile } = selectionState(store.settings, viewCatalog());
   if (profile?.source !== "user") return;
   const noun = isDeviceProfile(profile) ? "设备曲线" : "预设";
   confirmDialog(`删除${noun}`, `删除「${profile.name}」？当前正在播放的增益保持不变。`, async () => {

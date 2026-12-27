@@ -94,6 +94,7 @@ function initTidy() {
         report.cancelled ? "已取消：本次未应用任何操作。" : execute ? "整理完成，结果见下方列表。" : "报告已生成，请核对下列操作后再执行。",
         report.cancelled ? [] : [
           ["音频", report.scanned], ["同曲组", report.groups],
+          ...(report.fingerprints_computed ? [["新算声纹", report.fingerprints_computed]] : []),
           ["合并记录", report.merged_records, "good"],
           ["移入回收站", report.recycled_files + report.recycled_sources],
           ...(report.failed ? [["失败", report.failed, "bad"]] : []),

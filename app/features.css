@@ -50,18 +50,20 @@ html.has-custom-background body{background-image:linear-gradient(rgba(8,9,11,.58
 html.has-custom-background::before{content:"";position:fixed;inset:-5vw;z-index:-4;pointer-events:none;background-image:var(--custom-background);background-size:cover;background-position:center;filter:blur(42px) brightness(.62);opacity:.55}
 html.has-custom-background #app,html.has-custom-background #main{background:transparent}html.has-custom-background #sidebar{background:#17191ee8}html.has-custom-background #player-bar,html.has-custom-background .app-titlebar{background:#15171ceb}html.has-custom-background .library-toolbar,html.has-custom-background .view-header{background:transparent}html.has-custom-background .track-table thead{background:#202329f5}html.has-custom-background .track-table tbody{background:#171a20cf}
 /* 动态壁纸：视频层固定在最底层静音循环，等比缩小完整显示；主界面透明化并保留可读面板。 */
-#wallpaper-video.wallpaper-video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;object-position:center;z-index:-3;pointer-events:none;background:transparent}
+#wallpaper-video.wallpaper-video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;z-index:-3;pointer-events:none;background:transparent}
 .wallpaper-video[hidden]{display:none}
 /* scene 壁纸：WebGL2 画布与视频层同级，铺满窗口、不接收指针事件（视差由脚本读全局坐标）。 */
 #wallpaper-scene.wallpaper-scene{position:fixed;inset:0;width:100%;height:100%;z-index:-3;pointer-events:none;background:#08090b}
 .wallpaper-scene[hidden]{display:none}
-/* 壁纸留在应用后面：用一层轻暗幕 + 内容表面适配保证可读性，不把背景做成不透明。 */
-html.has-video-background #app::before{content:'';position:fixed;inset:0;z-index:-2;pointer-events:none;background:linear-gradient(120deg,rgba(6,6,9,.42),rgba(6,6,9,.30) 46%,rgba(6,6,9,.46))}
+/* 壁纸留在应用后面：用一层轻暗幕 + 内容表面适配保证可读性，不把背景做成不透明。
+   S197：暗幕与栏底透明度随「壁纸毛玻璃」滑杆（--wallpaper-veil-alpha）无级联动，默认更透。 */
+html.has-video-background{--wallpaper-veil-alpha:.55}
+html.has-video-background #app::before{content:'';position:fixed;inset:0;z-index:-2;pointer-events:none;background:linear-gradient(120deg,color-mix(in srgb,#060609 calc(var(--wallpaper-veil-alpha) * 62%),transparent),color-mix(in srgb,#060609 calc(var(--wallpaper-veil-alpha) * 42%),transparent) 46%,color-mix(in srgb,#060609 calc(var(--wallpaper-veil-alpha) * 66%),transparent))}
 html.has-video-background{background:#08090b}
 html.has-video-background body{background:transparent}
 html.has-video-background #app,html.has-video-background #main{background:transparent}
-html.has-video-background #sidebar{background:#17191ee8}
-html.has-video-background #player-bar,html.has-video-background .app-titlebar{background:#15171ceb}
+html.has-video-background #sidebar{background:color-mix(in srgb,#17191e calc(48% + var(--wallpaper-veil-alpha) * 62%),transparent)}
+html.has-video-background #player-bar,html.has-video-background .app-titlebar{background:color-mix(in srgb,#15171c calc(48% + var(--wallpaper-veil-alpha) * 62%),transparent)}
 /* 只铺一整块连续的内容表面：各元素不再自带底色，避免页头/工具栏/表格一条条色带。 */
 html.has-video-background #main { position: relative; }
 html.has-video-background #main::before {
@@ -91,10 +93,10 @@ html.has-video-background .track-table tbody tr:hover { background: color-mix(in
 html.has-video-background #np-full[data-fullscreen-mode="skin"]{background:transparent}
 /* 浅色主题：暗色幕布、黑字阴影、深色栏底全部换成浅色对应，壁纸透出但不发灰脏。 */
 html[data-theme="light"].has-video-background { background: #f6f7fa; }
-html[data-theme="light"].has-video-background #app::before { background: linear-gradient(120deg,rgba(248,249,252,.58),rgba(248,249,252,.44) 46%,rgba(248,249,252,.60)); }
-html[data-theme="light"].has-video-background #sidebar { background: color-mix(in srgb,#fff 86%,transparent); }
+html[data-theme="light"].has-video-background #app::before { background: linear-gradient(120deg,color-mix(in srgb,#f8f9fc calc(var(--wallpaper-veil-alpha) * 96%),transparent),color-mix(in srgb,#f8f9fc calc(var(--wallpaper-veil-alpha) * 74%),transparent) 46%,color-mix(in srgb,#f8f9fc calc(var(--wallpaper-veil-alpha) * 100%),transparent)); }
+html[data-theme="light"].has-video-background #sidebar { background: color-mix(in srgb,#fff calc(48% + var(--wallpaper-veil-alpha) * 62%),transparent); }
 html[data-theme="light"].has-video-background #player-bar,
-html[data-theme="light"].has-video-background .app-titlebar { background: color-mix(in srgb,#fff 88%,transparent); }
+html[data-theme="light"].has-video-background .app-titlebar { background: color-mix(in srgb,#fff calc(50% + var(--wallpaper-veil-alpha) * 62%),transparent); }
 html[data-theme="light"].has-video-background #main::before { background: color-mix(in srgb,var(--bg) var(--wallpaper-glass-alpha),transparent); }
 html[data-theme="light"].has-video-background .view-header h1,
 html[data-theme="light"].has-video-background .view-header h2,

@@ -1,8 +1,10 @@
 //! 资料库扫描：遍历目录 -> 解析标签 -> 提取封面缓存 -> 写入数据库。
 
+pub mod acoustic;
 pub mod artists;
 pub mod covers;
 pub mod cue;
+pub mod loudness;
 pub mod matching;
 pub mod repair;
 pub mod tags;
@@ -40,6 +42,70 @@ fn modified_ms(path: &Path) -> Option<u64> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .map(|d| d.as_millis() as u64)
+}
+
+/// S234：启动时补齐丢失的指纹（文件还在就按内容 SHA-256 重算）。
+/// 只改记录里的指纹与文件元信息，不动曲目 ID、不动路径，收藏/歌单/历史全部保留。
+/// 扫描时的回填在 `scan_inner` 里；这里补的是"还没走到扫描就发现指纹丢了"的启动路径。
+pub fn backfill_fingerprints(db: &crate::db::Db) -> AppResult<usize> {
+    let mut done = 0usize;
+    for mut track in db.all_tracks()? {
+        if track.fingerprint.is_some() {
+            continue;
+        }
+        let path = Path::new(&track.path);
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(hash) = fingerprint(path) else { continue };
+        track.fingerprint = Some(hash);
+        track.file_modified_ms = modified_ms(path);
+        track.file_size = std::fs::metadata(path)
+            .map(|m| m.len())
+            .unwrap_or(track.file_size);
+        db.upsert_track(&track)?;
+        done += 1;
+    }
+    Ok(done)
+}
+
+/// 为缺少声纹指纹的整轨曲目补算（Chromaprint）；返回新计算条数。
+/// 声纹存独立表（`audio_fp`），不改曲目记录，不触碰收藏/歌单/历史。CUE 虚拟分轨不在此计算。
+pub fn backfill_audio_fingerprints(
+    db: &crate::db::Db,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &dyn Fn(usize, usize, &str),
+) -> AppResult<usize> {
+    let existing = db.all_audio_fingerprints()?;
+    let tracks: Vec<Track> = db
+        .all_tracks()?
+        .into_iter()
+        .filter(|track| {
+            !track.id.starts_with("cue-")
+                && track.cue_start_ms == 0
+                && Path::new(&track.path).is_file()
+        })
+        .collect();
+    let mut pending: Vec<(String, String)> = Vec::new();
+    for (index, track) in tracks.iter().enumerate() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        on_progress(index + 1, tracks.len(), &track.title);
+        if existing.get(&track.id).is_some_and(|text| acoustic::decode(text).is_some()) {
+            continue;
+        }
+        let Ok(raw) = acoustic::fingerprint_file(Path::new(&track.path)) else {
+            continue;
+        };
+        if raw.len() < acoustic::MIN_FP_ITEMS {
+            continue;
+        }
+        pending.push((track.id.clone(), acoustic::encode(&raw)));
+    }
+    let computed = pending.len();
+    db.set_audio_fingerprints(&pending)?;
+    Ok(computed)
 }
 
 #[derive(serde::Serialize, Clone, Debug, Default)]

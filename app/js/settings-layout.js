@@ -8,6 +8,7 @@ import { applyFullscreenMode } from "./player-extras.js";
 import { configureDesktop } from "./desktop-controls.js";
 import { navigate, returnFromSettings } from "./main.js";
 import { listeningModes } from "./listening-modes.js";
+import { DEFAULT_HEALTH, healthSettings } from "./listening-health.js";
 import { arrive } from "./motion.js";
 
 // 缩略图用图符化的简化画面：每种模式给一个一眼可辨的主体，避免十张都是紫底方块。
@@ -276,11 +277,47 @@ export function initSettingsLayout() {
   compare.append(el("div", { class: "option-row compare-actions" }, ...soundButtons));
 
   const playback = section("playback", "播放偏好", "改完自动存，不用点保存。");
+  const loudnessStatus = el("small", { id: "loudness-status" }, "正在读取响度分析状态…");
+  const loudnessButton = el("button", { id: "scan-loudness", type: "button", class: "btn" }, icon("audio-lines"), "分析缺失响度");
+  const loudnessRow = el("div", { class: "setting-row loudness-row" },
+    el("span", { class: "setting-label" }, "曲目响度分析", el("small", {}, "为没有 ReplayGain/R128 标签的曲目实测响度（EBU R128，目标 −18 LUFS）；结果只存入资料库，不改动音乐文件")),
+    el("div", { class: "loudness-action" }, loudnessButton, loudnessStatus));
+  let loudnessBusy = false;
+  const refreshLoudnessStatus = async () => {
+    if (loudnessBusy) return;
+    try {
+      const s = await api.getLoudnessStatus();
+      if (!s) return;
+      loudnessStatus.textContent = s.missing > 0
+        ? `待分析 ${s.missing} 首 · 已有标签 ${s.tagged} 首${s.measured ? ` · 已实测 ${s.measured} 首` : ""}`
+        : (s.total ? `已齐全 · 标签 ${s.tagged} 首 / 实测 ${s.measured} 首` : "资料库暂无曲目");
+      loudnessButton.disabled = s.missing === 0;
+    } catch { loudnessStatus.textContent = "读取响度状态失败"; }
+  };
+  loudnessButton.addEventListener("click", async () => {
+    if (loudnessBusy) return;
+    loudnessBusy = true;
+    loudnessButton.disabled = true;
+    try {
+      const r = await api.scanLoudness();
+      if (r.cancelled) toast(`已取消响度分析：本次新增 ${r.measured} 首`);
+      else if (r.failed) toast(`响度分析完成：新增 ${r.measured} 首，${r.failed} 首无法测量（损坏、过短或近乎静音）`, "error");
+      else toast(r.measured ? `响度分析完成：新增 ${r.measured} 首` : "没有需要分析的曲目");
+    } catch (error) {
+      toast(String(error), "error");
+    } finally {
+      loudnessBusy = false;
+      await refreshLoudnessStatus();
+    }
+  });
+  void refreshLoudnessStatus();
+  document.addEventListener("library-refreshed", refreshLoudnessStatus);
   playback.append(
     row("播放顺序", bind("mode", selectInput("默认播放顺序", [["sequential", "顺序播放"], ["repeat-list", "列表循环"], ["repeat-one", "单曲循环"], ["shuffle", "随机播放"]]), undefined, value => api.setMode(value))),
     row("播放速度", bind("speed", selectInput("默认播放速度", [[.75, ".75×"], [1, "1× 标准"], [1.25, "1.25×"], [1.5, "1.5×"], [2, "2×"]]), Number, value => api.setSpeed(value))),
     row("无缝衔接", bind("gapless", el("input", { type: "checkbox", "aria-label": "无缝衔接" }), undefined, value => api.setGapless(value))),
-    row("响度均衡（ReplayGain）", bind("replay_gain", el("input", { type: "checkbox", "aria-label": "响度均衡" })), "播放时按标签中的 ReplayGain/R128 增益拉平响度，并以曲目峰值收紧增益防止削波；无标签的曲目不受影响"),
+    row("响度均衡（ReplayGain）", bind("replay_gain", el("input", { type: "checkbox", "aria-label": "响度均衡" })), "播放时按标签中的 ReplayGain/R128 增益拉平响度，并以曲目峰值收紧增益防止削波；无标签的曲目会回退到下方的实测响度"),
+    loudnessRow,
     row("交叉淡入（毫秒）", bind("crossfade_ms", el("input", { type: "number", min: 0, max: 12000, step: 500, "aria-label": "交叉淡入毫秒" }), Number, value => { if (!Number.isFinite(value) || value < 0 || value > 12000) throw Error("请输入 0–12000 毫秒"); return api.setCrossfade(value); }), "0 为关闭；1000 毫秒等于 1 秒"),
     row("硬件加速", bind("hardware_acceleration", el("input", { type: "checkbox", "aria-label": "硬件加速" })), "用显卡渲染界面，通常更顺；花屏或透明窗异常时关掉试试。改完要从托盘彻底退出再开，收进托盘不算重启")
   );
@@ -289,6 +326,7 @@ export function initSettingsLayout() {
   pages.lyrics.prepend(lyrics);
   lyrics.append(
     row("显示语言", bind("lyric_mode", selectInput("默认歌词语言", [["original", "原文"], ["bilingual", "原文 + 翻译"]]))),
+    row("双语副轨", bind("lyric_secondary", selectInput("双语模式的副轨", [["translation", "译文"], ["romaji", "罗马音"]]))),
     row("高亮方式", bind("word_mode", selectInput("默认歌词高亮", [["auto", "逐字优先"], ["line", "整行高亮"]])), "逐字优先使用原时间点；普通 LRC 自动模拟，无时间点时整行显示")
   );
   const desktop = $("#set-desktop-toggle").closest("section");
@@ -324,6 +362,37 @@ export function initSettingsLayout() {
   background.querySelector("h2").prepend(icon("keyboard"));
   const form = createBackgroundForm();
   background.append(form.root);
+  // 聆听健康：轻量护耳提醒，不打断播放、不擅自改音量。
+  const healthCard = section("playback", "聆听健康", "不打断播放的轻量护耳提醒，设置自动保存。");
+  healthCard.querySelector("h2").prepend(icon("heart"));
+  const breakSelect = selectInput("连续聆听提醒", [
+    [0, "关闭"], [30, "30 分钟"], [45, "45 分钟"], [60, "60 分钟"], [90, "90 分钟"],
+  ]);
+  const highVolume = el("input", { type: "checkbox", "aria-label": "高音量保护" });
+  const volumeCap = el("input", { type: "checkbox", "aria-label": "音量上限 85%" });
+  const syncHealth = () => {
+    const value = { ...DEFAULT_HEALTH, ...healthSettings(store.settings) };
+    breakSelect.value = String(value.break_minutes);
+    highVolume.checked = value.high_volume_alert;
+    volumeCap.checked = value.volume_cap_enabled;
+  };
+  syncHealth();
+  document.addEventListener("settings-changed", syncHealth);
+  document.addEventListener("settings-restored", syncHealth);
+  const patchHealth = async (patch) => {
+    try {
+      await updateSettings({ listening_health: { ...healthSettings(store.settings), ...patch } });
+      document.dispatchEvent(new CustomEvent("listening-health-changed"));
+    } catch { syncHealth(); }
+  };
+  breakSelect.onchange = () => patchHealth({ break_minutes: Number(breakSelect.value) });
+  highVolume.onchange = () => patchHealth({ high_volume_alert: highVolume.checked });
+  volumeCap.onchange = () => patchHealth({ volume_cap_enabled: volumeCap.checked });
+  healthCard.append(
+    row("连续聆听提醒", breakSelect, "播放中累计，暂停超 2 分钟重置；到点后等当前歌播完或暂停时轻提示，不掐歌"),
+    row("高音量保护", highVolume, "音量高于 80% 连续播放 3 分钟，只轻提示一次"),
+    row("音量上限 85%", volumeCap, "默认关闭；开启后不擅自改当前音量，仅限制之后的调节"),
+  );
   const libraryCard = pages.library.firstElementChild;
   libraryCard.querySelector("h2").prepend(icon("music"));
   libraryCard.querySelector("h2").after(el("div", { class: "card-note" }, icon("circle-help"),
@@ -356,7 +425,7 @@ export function initSettingsLayout() {
         el("div", { class: "about-badges" },
           badge("platform", "Windows x64", "#0078d4"),
           badge("stack", "Tauri 2 + Rust", "#24b47e"),
-          badge("version", "0.7.0", "#0976a6"),
+          badge("version", "0.7.1", "#0976a6"),
           badge("license", "MIT", "#4c1"))),
       aboutInfo,
       el("div", { class: "about-links" },

@@ -2,7 +2,7 @@
 // 曲线统一存在 settings.eq_profiles（scope = device），内置曲线来自 eq_catalog（只读）。
 // 拖动曲线实时试听但不落盘；「连接并应用」把曲线设为当前生效的 EQ（active_eq）。
 
-import { $, el, toast, promptDialog, confirmDialog, rejectDialog } from "../ui.js";
+import { $, el, toast, promptDialog, confirmDialog, rejectDialog, openModal, closeModal } from "../ui.js";
 import { api, call, newUuid } from "../api.js";
 import { store } from "../store.js";
 import { updateSettings } from "../settings-state.js";
@@ -285,7 +285,7 @@ function buildBands() {
   box.replaceChildren(...Array.from({ length: 10 }, (_, i) => {
     const value = el("span", { class: "eq-editor-gain" }, formatGain(state.draft[i]));
     const slider = el("input", {
-      type: "range", min: "-12", max: "12", step: "0.5", value: String(state.draft[i]),
+      type: "range", min: "-12", max: "12", step: "0.1", value: String(state.draft[i]),
       "aria-label": `${bandLabel(state.freqs[i], i)} Hz 增益（dB）`,
     });
     slider.addEventListener("input", () => setGain(i, Number(slider.value)));
@@ -377,17 +377,50 @@ function removeCurve(profile) {
 
 function addCurrent() {
   const gains = normalizeGains(store.settings?.eq);
-  promptDialog("保存当前 EQ", "设备曲线名称", "", async (name) => {
-    if ([...name].length > NAME_LIMIT) rejectDialog(`名称不能超过 ${NAME_LIMIT} 个字符`);
-    if (userCurves().some((profile) => profile.name === name)) rejectDialog("已存在同名设备曲线，请换一个名称");
-    // 默认拿名称当匹配关键词：名字就是设备名时，切到这台设备会自动套用。
+  const nameInput = el("input", {
+    id: "eq-device-add-name", type: "text", placeholder: "例如：客厅 DAC、蓝牙耳机",
+    maxlength: String(NAME_LIMIT), autocomplete: "off",
+  });
+  const kindSel = el("select", { id: "eq-device-add-kind" },
+    ...Object.entries(DEVICE_LABELS).map(([value, label]) => el("option", { value }, label)),
+  );
+  const kwInput = el("input", {
+    id: "eq-device-add-keywords", type: "text", autocomplete: "off",
+    placeholder: "输出设备名包含这些词时自动套用（留空则用曲线名称）",
+  });
+  const submit = async (button) => {
+    const name = nameInput.value.trim();
+    const fail = (message, focus) => { toast(message, "error"); focus?.focus(); button.disabled = false; };
+    if (!name) return fail("请先填写曲线名称", nameInput);
+    if ([...name].length > NAME_LIMIT) return fail(`名称不能超过 ${NAME_LIMIT} 个字符`, nameInput);
+    if (userCurves().some((profile) => profile.name === name)) return fail("已存在同名设备曲线，请换一个名称", nameInput);
+    const keywords = parseKeywords(kwInput.value.trim() || name);
+    if (keywords.length > KEYWORD_LIMIT) return fail(`匹配关键词最多 ${KEYWORD_LIMIT} 个`, kwInput);
+    button.disabled = true;
+    // 没手填关键词时默认拿名称当匹配关键词：名字就是设备名时，切到这台设备会自动套用。
     const profile = newProfile({
-      id: userProfileId("device", await newUuid()), name, scope: "device", gains, matchNames: [name],
+      id: userProfileId("device", await newUuid()), name, scope: "device", gains,
+      kind: kindSel.value, matchNames: keywords,
     });
-    if (!(await commit([...userProfiles(store.settings), profile]))) return;
-    toast(`已保存「${name}」的 EQ`);
+    if (!(await commit([...userProfiles(store.settings), profile]))) { button.disabled = false; return; }
+    closeModal();
+    toast(`已保存设备曲线「${name}」`);
     select(profile.id);
-  }, "例如：客厅 DAC、蓝牙耳机");
+  };
+  const saveButton = el("button", { class: "btn primary", type: "button", onclick: (event) => submit(event.currentTarget) }, "保存");
+  const body = el("div", {},
+    el("div", { class: "form-row" }, el("label", { for: "eq-device-add-name" }, "曲线名称"), nameInput),
+    el("div", { class: "form-row" }, el("label", { for: "eq-device-add-kind" }, "设备外形"), kindSel),
+    el("div", { class: "form-row" }, el("label", { for: "eq-device-add-keywords" }, "匹配关键词"), kwInput),
+    el("p", { class: "muted", style: "font-size:12px;line-height:1.6" },
+      "保存后可继续在下方编辑器拖曲线微调；匹配关键词命中当前输出设备名时自动套用。"),
+    el("div", { class: "modal-actions" },
+      el("button", { class: "btn", type: "button", onclick: closeModal }, "取消"),
+      saveButton,
+    ),
+  );
+  openModal("保存当前 EQ", body);
+  nameInput.focus();
 }
 
 function useCurrentDevice() {
